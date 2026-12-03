@@ -65,15 +65,14 @@ Decisions (2026-12-03):
 | 13. Native changed files | A native command's `{files}` argument expands to the changed files in the rule's scope; with none, the rule is clean without running. | In progress (`feat/native-changed-files`) |
 | 14. Python presets | Shipped rules: import-linter `acyclic_siblings` (no cycles between sibling packages), ruff complexity on changed files, a ruff TID251 banned-API template, and pyrefly `import-cycle` once pyrefly 1.6.0 is released. | Planned |
 | 15. Judge engine | `engine = "judge"`: a rubric of one or two sentences, `[needs]`, a `claude -p` backend, and findings kept only when the quoted text sits at the cited `path:line`. `gate pre-push` skips rules with needs; `gate pr` runs them. No replay proof yet. | In progress (`feat/judge-engine`) |
-| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | Planned; needs approval, it spends model calls |
+| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | In progress: decision model first |
 | 17. `init` | Detect the tools a repo already uses, propose presets, write config from templates, and offer personal mode (`.oncebitten/` in `.git/info/exclude`). | Planned |
 | 18. Rules from review comments | Turn recurring review comments into rules: deterministic themes become ast-grep, native or diff rules; the rest become judge rules. | Planned |
-| 19. `pr check` | A read-only check that the recorded verify sha matches the PR head. | On hold: the PR harness's `verify --check` covers it |
+| 19. `pr check` | A read-only check that the recorded verify sha matches the PR head. | Dropped: the verify record is a PR-loop concern; the PR harness's `verify --check` covers it, and `gate pr` in CI enforces oncebitten's rules |
 
-Open questions:
+Replay proofs for judge rules (proposed): a decision-model backend answers the same input with the same probabilities, so one replay proves its rule at no cost; `claude -p` samples and costs money per call, so its rules stay exempt until step 16 shows whether k runs are needed.
 
-- docs/gate.md says exceptions apply before the baseline; `gate::run` applies the baseline first. Which is intended?
-- Should judge rules get a replay proof that runs the model k times, or only step 16's precision gate?
+Step 16 runs the local decision model first; `claude -p` joins the comparison only with approval of the spend.
 
 ## Experiments
 
