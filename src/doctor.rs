@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
+use crate::baseline;
 use crate::config::{self, Inputs, Platform};
 use crate::engine::native::{find_on_path, spawn_path};
 use crate::exceptions;
@@ -193,6 +194,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
                 lines.extend(rules_and_proofs(inputs));
             }
             lines.extend(exception_lines(repo));
+            lines.extend(baseline_lines(repo));
         }
         None => lines.push(fail(
             "repository",
@@ -495,6 +497,27 @@ fn triage_hosts(loaded: &config::Loaded) -> Vec<Line> {
             )
         })
         .collect()
+}
+
+/// One warning per baseline entry the gate ignores; nothing when there are none.
+fn baseline_lines(repo: &Path) -> Vec<Line> {
+    let check = "baseline";
+    match baseline::read_all(repo, false) {
+        Ok(found) => baseline::ignored(&found)
+            .map(|entry| {
+                warn(
+                    check,
+                    format!("entry for {} is ignored", entry.rule),
+                    format!("delete it; {}", baseline::NATIVE_HINT),
+                )
+            })
+            .collect(),
+        Err(error) => vec![fail(
+            check,
+            format!("{error:#}"),
+            "correct the baseline file or run oncebitten baseline update",
+        )],
+    }
 }
 
 fn exception_lines(repo: &Path) -> Vec<Line> {

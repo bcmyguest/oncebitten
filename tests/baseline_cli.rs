@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_oncebitten-checker");
 const CALL: &str = "datetime.datetime.utcnow()";
+const PRINT: &str = "print(z)";
 const NATIVE: &str = r#"id = "git-fails"
 description = "fails while git rejects the flag"
 mode = "block"
@@ -119,7 +120,7 @@ fn update_drops_fixed_violations() {
 }
 
 #[test]
-fn update_records_native_rules_by_id_and_skips_diff_rules() {
+fn update_skips_native_and_diff_rules() {
     let repo = utcnow_repo();
     repo.add_rule("git-fails", NATIVE);
     repo.add_rule(
@@ -135,12 +136,15 @@ require_changed = ["docs/diagram.md"]
     );
     repo.commit_all("rules");
 
-    update(&repo);
+    let output = repo.run(&["baseline", "update"], &[]);
 
-    assert_eq!(
-        read_baseline(&repo),
-        json!({ "entries": [{ "rule": "git-fails" }] })
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("git-fails fired and was not baselined"),
+        "{}",
+        both(&output)
     );
+    assert_eq!(read_baseline(&repo), json!({ "entries": [] }));
 }
 
 #[test]
@@ -183,8 +187,11 @@ fn local_baseline_path(repo: &Repo) -> PathBuf {
 #[test]
 fn update_splits_local_rule_entries_into_the_local_file() {
     let repo = utcnow_repo();
-    repo.add_local_rule("git-fails", NATIVE);
-    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    repo.add_local_example("py-no-print", "active");
+    repo.write(
+        "src/a.py",
+        &format!("import datetime\nz = {CALL}\n{PRINT}\n"),
+    );
     repo.commit_all("violations");
 
     update(&repo);
@@ -196,7 +203,14 @@ fn update_splits_local_rule_entries_into_the_local_file() {
     );
     let local: Value =
         serde_json::from_str(&fs::read_to_string(local_baseline_path(&repo)).unwrap()).unwrap();
-    assert_eq!(local, json!({ "entries": [{ "rule": "local/git-fails" }] }));
+    assert_eq!(
+        local,
+        json!({ "entries": [{
+            "rule": "local/py-no-print",
+            "path": "src/a.py",
+            "sha256": proof::text_sha256(PRINT),
+        }] })
+    );
 }
 
 #[test]
@@ -213,10 +227,21 @@ fn update_creates_no_local_file_without_local_entries() {
 #[test]
 fn update_ignores_the_local_file_even_for_a_hand_made_local_rule() {
     let repo = utcnow_repo();
-    let dir = ".oncebitten/rules.local/git-fails";
-    repo.write(&format!("{dir}/rule.toml"), NATIVE);
-    repo.write(&format!("{dir}/fixtures/bad.diff"), "bad\n");
-    repo.write(&format!("{dir}/fixtures/fixed.diff"), "fixed\n");
+    repo.write("src/a.py", &format!("{PRINT}\n"));
+    repo.commit_all("violation");
+    let dir = ".oncebitten/rules.local/py-no-print";
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/py-no-print");
+    for file in ["check.yml", "fixtures/bad.py", "fixtures/fixed.py"] {
+        repo.write(
+            &format!("{dir}/{file}"),
+            &fs::read_to_string(example.join(file)).unwrap(),
+        );
+    }
+    let toml = fs::read_to_string(example.join("rule.toml")).unwrap();
+    repo.write(
+        &format!("{dir}/rule.toml"),
+        &toml.replace("\"proposed\"", "\"active\""),
+    );
     let gitignore = repo.project().join(".oncebitten").join(".gitignore");
     let _ = fs::remove_file(&gitignore);
 
