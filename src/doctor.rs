@@ -16,7 +16,9 @@ use crate::gate;
 use crate::hooks::{self, Scope};
 use crate::host::{Host, ALL_HOSTS};
 use crate::lockfile;
+use crate::needs;
 use crate::proof::Validity;
+use crate::registry::Resolved;
 use crate::rule::{Check, Status};
 use crate::rules::{self, Failure};
 use crate::signal::ALL_SIGNALS;
@@ -402,6 +404,9 @@ fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
     let mut programs: Vec<(&str, &str)> = Vec::new();
     let mut replay_needed = false;
     for entry in active {
+        if !entry.rule.needs.is_empty() {
+            lines.push(needs_line(entry));
+        }
         if let Check::Native { command } = &entry.rule.check {
             if let Some(program) = command.first() {
                 if !programs.iter().any(|(seen, _)| seen == program) {
@@ -435,6 +440,21 @@ fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
         lines.push(tool(DOCKER, "replay builds its sandbox image with it"));
     }
     lines
+}
+
+/// `ok` when the rule's `[needs]` are met, else `warn`. Pre-push and check skip
+/// such a rule; `gate pr` runs it and exits 2 while a need is unmet.
+fn needs_line(entry: &Resolved) -> Line {
+    let check = format!("needs {}", entry.id);
+    let missing = needs::unmet(&entry.rule.needs);
+    if missing.is_empty() {
+        return ok(check, format!("met: {}", needs::describe(&entry.rule.needs)));
+    }
+    warn(
+        check,
+        format!("not met: {}", missing.join("; ")),
+        "make the missing tool or host available; pre-push and check skip this rule meanwhile",
+    )
 }
 
 /// `ok` when `program` is on PATH, else `warn` with its install command.

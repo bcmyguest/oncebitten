@@ -78,7 +78,7 @@ fn is_local(entry: &Entry) -> bool {
 }
 
 /// The baseline entry for a finding, or `None` for a finding that is never
-/// baselined: a diff-engine finding, which belongs to one change.
+/// baselined: a diff or judge finding, which belongs to one change.
 pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
     match check {
         Check::AstGrep { .. } => Some(Entry {
@@ -91,7 +91,7 @@ pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Op
             path: None,
             sha256: None,
         }),
-        Check::Diff { .. } | Check::Steer(_) => None,
+        Check::Diff { .. } | Check::Judge { .. } | Check::Steer(_) => None,
     }
 }
 

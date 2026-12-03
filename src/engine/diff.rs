@@ -40,7 +40,7 @@ pub fn check_globs(patterns: &[String]) -> Result<(), String> {
     glob_set(patterns).map(|_| ())
 }
 
-fn glob_set(patterns: &[String]) -> Result<GlobSet, String> {
+pub fn glob_set(patterns: &[String]) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = GlobBuilder::new(pattern)

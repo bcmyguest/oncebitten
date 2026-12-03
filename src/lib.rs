@@ -18,6 +18,7 @@ pub mod host;
 pub mod intent;
 pub mod lifecycle;
 pub mod lockfile;
+pub mod needs;
 pub mod proof;
 pub mod proposals;
 pub mod registry;

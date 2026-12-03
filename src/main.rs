@@ -903,6 +903,9 @@ fn run_check(base: &str) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let code = match check::run(&inputs, base) {
         Ok(ran) => {
+            for warning in &ran.warnings {
+                eprintln!("warning: {warning}");
+            }
             let code = report_checks(&ran.checked);
             report_excepted(ran.excepted);
             code
