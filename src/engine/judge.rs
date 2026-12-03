@@ -127,7 +127,16 @@ fn collect(
         let diff = sources::git(
             &inputs.vars,
             repo,
-            &["diff", "--no-color", "--no-ext-diff", CONTEXT_LINES, from, to, "--", path.as_str()],
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                CONTEXT_LINES,
+                from,
+                to,
+                "--",
+                path.as_str(),
+            ],
         )?;
         let lines = new_side_lines(&diff);
         if !lines.is_empty() {
@@ -215,8 +224,8 @@ fn ask(rubric: &str, input: &str) -> Result<Vec<Reported>> {
     let captured = ProcessRunner
         .run(&invocation, workdir.path(), TIMEOUT)
         .map_err(anyhow::Error::from)?;
-    let structured = claude_structured_output(&captured.stdout)
-        .context("malformed judge output")?;
+    let structured =
+        claude_structured_output(&captured.stdout).context("malformed judge output")?;
     let answer: Answer =
         serde_json::from_value(structured).context("malformed judge output: wrong shape")?;
     Ok(answer.findings)

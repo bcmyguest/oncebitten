@@ -166,9 +166,7 @@ fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
         Check::Steer(_) => {
             Outcome::CouldNotRun("steer rules have nothing to check in git".to_owned())
         }
-        Check::Judge { .. } => {
-            Outcome::CouldNotRun("judge rules run only in gate pr".to_owned())
-        }
+        Check::Judge { .. } => Outcome::CouldNotRun("judge rules run only in gate pr".to_owned()),
     }
 }
 

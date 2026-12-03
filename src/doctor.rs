@@ -448,7 +448,10 @@ fn needs_line(entry: &Resolved) -> Line {
     let check = format!("needs {}", entry.id);
     let missing = needs::unmet(&entry.rule.needs);
     if missing.is_empty() {
-        return ok(check, format!("met: {}", needs::describe(&entry.rule.needs)));
+        return ok(
+            check,
+            format!("met: {}", needs::describe(&entry.rule.needs)),
+        );
     }
     warn(
         check,
