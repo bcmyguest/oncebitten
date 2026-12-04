@@ -14,7 +14,8 @@ pub const CONFIG_FILE: &str = "config.toml";
 /// The `.git/info/exclude` line of personal mode.
 pub const PERSONAL_EXCLUDE: &str = ".oncebitten/";
 
-const CONFIG_HEADER: &str = "# oncebitten project config; settings: docs/configuration.md\n";
+const CONFIG_TEMPLATE: &str =
+    "# oncebitten project config; settings: docs/configuration.md\n\n[rules]\nuse_examples = []\n";
 const PRE_COMMIT_CONFIGS: [&str; 3] = [
     ".pre-commit-config.yaml",
     ".pre-commit-config.yml",
@@ -178,7 +179,7 @@ pub fn merged_config(
 ) -> Result<Option<(String, Vec<String>)>> {
     let mut doc: DocumentMut = match existing {
         Some(text) => text.parse().context("parsing the project config")?,
-        None => CONFIG_HEADER
+        None => CONFIG_TEMPLATE
             .parse()
             .context("parsing the config template")?,
     };

@@ -45,6 +45,9 @@ fn yes_enables_the_presets_for_the_detected_tools() {
             "rust-no-unwrap"
         ]
     );
+    assert!(config(&repo)
+        .unwrap()
+        .starts_with("# oncebitten project config"));
     let listed = stdout(&repo.run(&["rules", "list"], &[]));
     for id in [
         "examples/py-complexity",
