@@ -563,3 +563,346 @@ fn pr_ignores_the_local_baseline_and_pre_push_honours_it() {
     assert_eq!(code(&pr), 1, "{}", both(&pr));
     assert_eq!(code(&push), 0, "{}", both(&push));
 }
+
+fn pr_json(repo: &Repo) -> (std::process::Output, serde_json::Value) {
+    let output = repo.run(&["gate", "pr", "--base", "main", "--format", "json"], &[]);
+    let report = serde_json::from_str(&stdout(&output))
+        .unwrap_or_else(|error| panic!("{error}: {}", both(&output)));
+    (output, report)
+}
+
+#[test]
+fn json_clean_pr_reports_every_rule_clean() {
+    let repo = gated_repo();
+    repo.write("src/app.py", "x = 2\n");
+    repo.commit_all("change");
+    let base = repo.git(&["rev-parse", "main"]);
+
+    let (output, report) = pr_json(&repo);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["stage"], "pr");
+    assert_eq!(report["range"]["from"], base.as_str());
+    assert_eq!(report["range"]["to"], "HEAD");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(
+        report["rules"],
+        serde_json::json!([{ "id": "py-utcnow", "outcome": "clean" }])
+    );
+    assert_eq!(report["proofs"], serde_json::json!([]));
+}
+
+#[test]
+fn json_new_violation_reports_a_relative_path_and_line() {
+    let repo = gated_repo();
+    repo.write("src/app.py", BAD);
+    repo.commit_all("bad");
+
+    let (output, report) = pr_json(&repo);
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    assert_eq!(report["exit_code"], 1);
+    let rule = &report["rules"][0];
+    assert_eq!(rule["id"], "py-utcnow");
+    assert_eq!(rule["outcome"], "fired");
+    assert_eq!(rule["findings"][0]["path"], "src/app.py");
+    assert_eq!(rule["findings"][0]["line"], 2);
+}
+
+#[test]
+fn json_stdout_holds_only_the_document() {
+    let repo = gated_repo();
+    repo.write("src/app.py", BAD);
+    repo.commit_all("bad");
+
+    let (output, report) = pr_json(&repo);
+
+    let text = stdout(&output);
+    assert!(text.trim_start().starts_with('{'), "{}", both(&output));
+    assert_eq!(
+        text.trim_end(),
+        serde_json::to_string_pretty(&report).unwrap()
+    );
+}
+
+#[test]
+fn json_missing_proof_exits_2_with_a_proof_entry() {
+    let repo = gated_repo();
+    fs::remove_file(repo.rule_dir("py-utcnow").join(PROOF_FILE)).unwrap();
+    repo.commit_all("drop proof");
+
+    let (output, report) = pr_json(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    assert_eq!(report["exit_code"], 2);
+    let proof = &report["proofs"][0];
+    assert_eq!(proof["id"], "py-utcnow");
+    assert_eq!(proof["status"], "missing");
+    assert_eq!(proof["reason"], serde_json::Value::Null);
+    assert!(
+        proof["message"]
+            .as_str()
+            .unwrap()
+            .contains("no replay proof"),
+        "{report}"
+    );
+}
+
+#[test]
+fn json_native_rule_without_its_binary_could_not_run() {
+    let repo = gated_repo();
+    repo.add_rule(
+        "absent",
+        r#"id = "absent"
+description = "runs a tool that is not installed"
+mode = "block"
+status = "active"
+engine = "native"
+command = ["oncebitten-no-such-tool"]
+fired_exit_codes = [1]
+"#,
+    );
+    repo.commit_all("native");
+
+    let (output, report) = pr_json(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    let rule = report["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["id"] == "absent")
+        .unwrap();
+    assert_eq!(rule["outcome"], "could-not-run");
+    assert!(
+        rule["reason"]
+            .as_str()
+            .unwrap()
+            .contains("oncebitten-no-such-tool"),
+        "{report}"
+    );
+}
+
+#[test]
+fn json_pre_push_over_all_tracked_files() {
+    let repo = Repo::new();
+    repo.add_example("py-utcnow", "active");
+    prove(&repo, "py-utcnow");
+    repo.write("src/old.py", BAD);
+    repo.commit_all("base");
+
+    let output = repo.run(&["gate", "pre-push", "--format", "json"], &[]);
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    assert_eq!(report["stage"], "pre-push");
+    assert_eq!(report["range"], "all-tracked");
+}
+
+#[test]
+fn json_run_failure_prints_errors() {
+    let repo = gated_repo();
+    repo.write(".oncebitten/baseline.json", "not json");
+    repo.commit_all("broken");
+
+    let (output, report) = pr_json(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["stage"], "pr");
+    assert_eq!(report["exit_code"], 2);
+    assert!(!report["errors"].as_array().unwrap().is_empty(), "{report}");
+}
+
+fn pr_sarif(repo: &Repo) -> (std::process::Output, serde_json::Value) {
+    let output = repo.run(&["gate", "pr", "--base", "main", "--format", "sarif"], &[]);
+    let log = serde_json::from_str(&stdout(&output))
+        .unwrap_or_else(|error| panic!("{error}: {}", both(&output)));
+    (output, log)
+}
+
+#[test]
+fn sarif_clean_pr_lists_the_rule_and_no_results() {
+    let repo = gated_repo();
+    repo.write("src/app.py", "x = 2\n");
+    repo.commit_all("change");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(log["version"], "2.1.0");
+    let run = &log["runs"][0];
+    assert_eq!(run["results"], serde_json::json!([]));
+    assert_eq!(
+        run["tool"]["driver"]["rules"],
+        serde_json::json!([{ "id": "py-utcnow" }])
+    );
+    assert_eq!(run["invocations"][0]["exitCode"], 0);
+    assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+}
+
+#[test]
+fn sarif_new_violation_has_a_location() {
+    let repo = gated_repo();
+    repo.write("src/app.py", BAD);
+    repo.commit_all("bad");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    let run = &log["runs"][0];
+    assert_eq!(run["invocations"][0]["exitCode"], 1);
+    let result = &run["results"][0];
+    assert_eq!(result["ruleId"], "py-utcnow");
+    let location = &result["locations"][0]["physicalLocation"];
+    assert_eq!(location["artifactLocation"]["uri"], "src/app.py");
+    assert_eq!(location["region"]["startLine"], 2);
+}
+
+#[test]
+fn sarif_stdout_holds_only_the_document() {
+    let repo = gated_repo();
+    repo.write("src/app.py", BAD);
+    repo.commit_all("bad");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(
+        stdout(&output).trim_end(),
+        serde_json::to_string_pretty(&log).unwrap()
+    );
+}
+
+#[test]
+fn sarif_native_rule_without_its_binary_is_an_execution_notification() {
+    let repo = gated_repo();
+    repo.add_rule(
+        "absent",
+        r#"id = "absent"
+description = "runs a tool that is not installed"
+mode = "block"
+status = "active"
+engine = "native"
+command = ["oncebitten-no-such-tool"]
+fired_exit_codes = [1]
+"#,
+    );
+    repo.commit_all("native");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    let invocation = &log["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], false);
+    let notification = invocation["toolExecutionNotifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|notification| notification["associatedRule"]["id"] == "absent")
+        .unwrap();
+    assert_eq!(notification["level"], "error");
+    assert!(
+        notification["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("oncebitten-no-such-tool"),
+        "{log}"
+    );
+}
+
+#[test]
+fn sarif_run_failure_prints_errors() {
+    let repo = gated_repo();
+    repo.write(".oncebitten/baseline.json", "not json");
+    repo.commit_all("broken");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    assert_eq!(log["version"], "2.1.0");
+    let run = &log["runs"][0];
+    assert_eq!(run["results"], serde_json::json!([]));
+    let invocation = &run["invocations"][0];
+    assert_eq!(invocation["exitCode"], 2);
+    assert_eq!(invocation["executionSuccessful"], false);
+    assert_eq!(
+        invocation["toolExecutionNotifications"][0]["level"],
+        "error"
+    );
+}
+
+#[test]
+fn sarif_missing_proof_is_a_configuration_notification() {
+    let repo = gated_repo();
+    fs::remove_file(repo.rule_dir("py-utcnow").join(PROOF_FILE)).unwrap();
+    repo.commit_all("drop proof");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    let notification = &log["runs"][0]["invocations"][0]["toolConfigurationNotifications"][0];
+    assert_eq!(notification["level"], "error");
+    assert_eq!(notification["associatedRule"]["id"], "py-utcnow");
+    assert!(
+        notification["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no replay proof"),
+        "{log}"
+    );
+}
+
+#[test]
+fn sarif_expired_exception_is_a_configuration_warning() {
+    let repo = gated_repo();
+    repo.write(
+        ".oncebitten/exceptions.toml",
+        "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2000-01-01\"\n",
+    );
+    repo.write("src/legacy/old.py", BAD);
+    repo.commit_all("legacy");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    let notifications = log["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+        .as_array()
+        .unwrap();
+    assert_eq!(notifications.len(), 1, "{log}");
+    assert_eq!(notifications[0]["level"], "warning");
+    assert_eq!(
+        notifications[0]["message"]["text"],
+        "expired exception: py-utcnow on src/legacy/** until 2000-01-01: legacy code"
+    );
+}
+
+#[test]
+fn sarif_run_properties_hold_stage_range_and_counts() {
+    let repo = gated_repo();
+    repo.write(
+        ".oncebitten/exceptions.toml",
+        "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2999-01-01\"\n",
+    );
+    repo.write("src/legacy/old.py", BAD);
+    repo.write("src/app.py", BAD);
+    write_baseline(
+        &repo,
+        serde_json::json!([{
+            "rule": "py-utcnow",
+            "path": "src/app.py",
+            "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
+        }]),
+    );
+    repo.commit_all("known and excepted");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let properties = &log["runs"][0]["properties"];
+    assert_eq!(properties["stage"], "pr");
+    assert_eq!(properties["known"], 1);
+    assert_eq!(properties["excepted"], 1);
+    assert!(properties["range"]["from"].is_string(), "{log}");
+    assert!(properties["range"]["to"].is_string(), "{log}");
+}
