@@ -88,7 +88,7 @@ No verdict is ever printed with exit 2.
 
 ## Background mode
 
-`capture` starts `oncebitten triage <id> --queue` (a hidden flag) when a cluster reaches its threshold. It takes the cluster's triage lock, queues the answer, prints nothing and exits 2 on any failure, after storing the error in a `failed: <error>` row. `oncebitten proposals list` prints each cluster whose latest row is such a failure to stderr, with the host asked and the retry command; a later run of the cluster, or a queued proposal, clears the line. The row's `host` is the host asked, which differs from the `started` row's capturing host when the default target answered for it. See [proposals.md](proposals.md#background-triage).
+`capture` starts `oncebitten triage <id> --queue` (a hidden flag) when a cluster reaches its threshold. It takes the cluster's triage lock, queues the answer, prints nothing and exits 2 on any failure, after storing the error as a `failed: <error>` outcome: it rewrites the run's `started` row in place, keeping its `ts`, or adds a row when the cluster's latest row is not `started`. `oncebitten proposals list` prints each cluster whose latest row is such a failure to stderr, with the host asked and the retry command; a later run of the cluster, or a queued proposal, clears the line. The row's `host` becomes the host asked, which differs from the capturing host when the default target answered for it. See [proposals.md](proposals.md#background-triage).
 
 ## Daily budget
 
@@ -99,8 +99,10 @@ Each triage run is two host calls for claude and codex, so `triage.max_per_day` 
 | `started` | `capture` when it spawns `triage --queue`; manual `triage <id>` | yes |
 | `skipped: budget` | `capture` when the day's runs reach the cap; spawns nothing | no |
 | `spawn-failed` | `capture` when the `triage --queue` child cannot start | no |
-| `failed: <error>` | the `triage --queue` child when it exits 2; the error is one line, cut to 300 characters | no; the run's `started` row already counted |
+| `failed: <error>` | the `triage --queue` child when it exits 2, in place of its `started` row; the error is one line, cut to 300 characters | the day's first 3 do not; each later one does |
 
-The day is the local calendar day. `capture` counts `started` rows since local midnight, then spawns or skips each due cluster. The `--queue` child writes no `started` row, so one background run counts once. Manual `triage <id>` runs past the cap and prints `warning: triage budget spent: N of M runs today` to stderr; it still counts as a run.
+The day is the local calendar day. `capture` counts `started` rows since local midnight, then spawns or skips each due cluster. The `--queue` child writes no `started` row, so one background run counts once. A failed background run gives its slot back, so a transient host error does not cost a run. The first 3 failures of a local day are free; from the fourth on each failure counts again, so a host that fails every time starts at most `max_per_day + 3` background runs a day. `capture` never starts a cluster again after its run failed: a cluster starts once, when it reaches its threshold, and the budget pickup only takes clusters whose latest row is `skipped: budget`. Retry a failed cluster with `oncebitten triage <id>`.
+
+Manual `triage <id>` runs past the cap and prints `warning: triage budget spent: N of M runs today` to stderr; it still counts as a run, and a manual run that fails keeps its `started` row.
 
 A cluster skipped for budget gets one `skipped: budget` row. The next `capture` in the same repo, once the day's runs fall under the cap, starts it: oldest skip first, and only while its latest row is still the skip. A cluster with a proposal or rejection is never picked up again. `triggers.session` filters background starts in both paths (see [configuration.md](configuration.md)).

@@ -816,7 +816,7 @@ fn a_claimed_run_that_fails_to_spawn_gives_its_budget_back() {
 }
 
 #[test]
-fn a_failed_run_keeps_its_budget_spent_and_is_listed_until_a_later_run() {
+fn a_failed_run_gives_its_budget_back_and_is_listed_until_a_later_run() {
     let store = Store::open_in_memory().unwrap();
     store
         .claim_triage_run("c1", Some("claude"), 100, 0, 1)
@@ -826,7 +826,7 @@ fn a_failed_run_keeps_its_budget_spent_and_is_listed_until_a_later_run() {
         .record_triage_failure("c1", Some("codex"), 200, "could not run:\n  host said no")
         .unwrap();
 
-    assert_eq!(store.triage_runs_since(0).unwrap(), 1);
+    assert_eq!(store.triage_runs_since(0).unwrap(), 0);
     let failures = store.triage_failures().unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].cluster, "c1");
@@ -848,4 +848,66 @@ fn a_stored_triage_error_is_cut_to_300_characters() {
         .unwrap();
     let failures = store.triage_failures().unwrap();
     assert_eq!(failures[0].error.chars().count(), 300);
+}
+
+#[test]
+fn a_failed_background_run_rewrites_its_started_row_and_frees_the_slot() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .claim_triage_run("c1", Some("claude"), 100, 0, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.claim_triage_run("c2", None, 100, 0, 1).unwrap(), None);
+    store
+        .record_triage_failure("c1", Some("claude"), 200, "host said no")
+        .unwrap();
+    let failures = store.triage_failures().unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].ts, 100);
+    assert!(store
+        .claim_triage_run("c2", None, 300, 0, 1)
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn a_failure_without_a_started_row_adds_a_row_and_keeps_earlier_runs() {
+    use oncebitten::store::TriageOutcome;
+    let store = Store::open_in_memory().unwrap();
+    store
+        .record_triage("c1", Some("claude"), 100, TriageOutcome::Started)
+        .unwrap();
+    store
+        .record_triage("c1", Some("claude"), 150, TriageOutcome::SkippedBudget)
+        .unwrap();
+    store
+        .record_triage_failure("c1", Some("claude"), 200, "host said no")
+        .unwrap();
+    assert_eq!(store.triage_runs_since(0).unwrap(), 1);
+    assert_eq!(store.triage_failures().unwrap()[0].ts, 200);
+}
+
+#[test]
+fn failures_past_the_free_allowance_spend_the_budget_again() {
+    use oncebitten::store::TRIAGE_FREE_FAILURES;
+    const MAX: u32 = 2;
+    let store = Store::open_in_memory().unwrap();
+    let mut started = 0;
+    for n in 0..20 {
+        let cluster = format!("c{n}");
+        if store
+            .claim_triage_run(&cluster, Some("claude"), 100, 0, MAX)
+            .unwrap()
+            .is_none()
+        {
+            break;
+        }
+        started += 1;
+        store
+            .record_triage_failure(&cluster, Some("claude"), 100, "host said no")
+            .unwrap();
+    }
+    assert_eq!(started, i64::from(MAX) + TRIAGE_FREE_FAILURES);
+    assert_eq!(store.triage_runs_since(0).unwrap(), i64::from(MAX));
+    assert_eq!(store.triage_runs_since(101).unwrap(), 0);
 }
