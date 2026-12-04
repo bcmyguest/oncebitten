@@ -113,7 +113,20 @@ const HARNESS_TAGS: &[&str] = &[
     "local-command-stderr",
     "local-command-caveat",
     "user-prompt-submit-hook",
+    "cross-session-message",
+    "pasted_content",
 ];
+
+/// Tags that wrap a message relayed from another agent or session. A prompt
+/// that opens with one is relayed even when its close tag was cut off.
+const RELAY_TAGS: &[&str] = &[
+    "cross-session-message",
+    "agent-message",
+    "task-notification",
+];
+
+/// Prompt prefixes that mark a relayed frame when config names none.
+pub const DEFAULT_RELAY_MARKERS: &[&str] = &["[ai-collab]"];
 
 /// `text` with every closed harness block removed. An unclosed tag stays as text.
 fn strip_harness_blocks(text: &str) -> String {
@@ -138,9 +151,45 @@ fn strip_harness_blocks(text: &str) -> String {
     out
 }
 
+/// `text` without fenced code blocks and `>` quoted lines: pasted material, not typed words.
+fn strip_quoted(text: &str) -> String {
+    let mut out = String::new();
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || trimmed.starts_with('>') {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether `text` opens with a relayed frame: a relay tag, or one of `markers`.
+pub fn is_relayed<M: AsRef<str>>(text: &str, markers: &[M]) -> bool {
+    let start = text.trim_start();
+    let tagged = RELAY_TAGS.iter().any(|tag| {
+        start
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_prefix(tag))
+            .is_some_and(|after| after.starts_with(['>', ' ', '\n', '\t']))
+    });
+    tagged
+        || markers.iter().any(|marker| {
+            let marker = marker.as_ref().trim();
+            !marker.is_empty() && start.starts_with(marker)
+        })
+}
+
 /// Phrases in `lexicon` that `text` contains, lowercased, in lexicon order, once each.
 pub fn matched_phrases<P: AsRef<str>>(text: &str, lexicon: &[P]) -> Vec<String> {
-    let lowered = normalize_apostrophes(&strip_harness_blocks(text).to_lowercase());
+    let typed = strip_quoted(&strip_harness_blocks(text));
+    let lowered = normalize_apostrophes(&typed.to_lowercase());
     let mut found: Vec<String> = Vec::new();
     for phrase in lexicon {
         let phrase = normalize_apostrophes(&phrase.as_ref().trim().to_lowercase());
@@ -169,6 +218,7 @@ pub fn derive_configured<P: AsRef<str>, R: AsRef<str>>(
 ) -> Vec<Signal> {
     let mut signals = Vec::new();
     match event.kind.as_str() {
+        KIND_PROMPT if is_relayed(&event.summary, &[] as &[&str]) => {}
         KIND_PROMPT => {
             let phrases = matched_phrases(&event.summary, lexicon);
             if !phrases.is_empty() {

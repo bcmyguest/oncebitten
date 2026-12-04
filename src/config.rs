@@ -251,6 +251,8 @@ pub struct Capture {
     pub extra_correction_phrases: Vec<String>,
     /// Command prefixes that count as test runs, next to the built-in runners.
     pub test_commands: Vec<String>,
+    /// Prompt prefixes that mark text another agent or tool relayed, never a user correction.
+    pub relayed_prompt_markers: Vec<String>,
 }
 
 impl Default for Capture {
@@ -262,6 +264,10 @@ impl Default for Capture {
                 .collect(),
             extra_correction_phrases: Vec::new(),
             test_commands: Vec::new(),
+            relayed_prompt_markers: crate::signal::DEFAULT_RELAY_MARKERS
+                .iter()
+                .map(|marker| (*marker).to_owned())
+                .collect(),
         }
     }
 }
@@ -391,6 +397,14 @@ impl Config {
             .any(|c| c.trim().is_empty())
         {
             bail!("capture.test_commands must not hold a blank command");
+        }
+        if self
+            .capture
+            .relayed_prompt_markers
+            .iter()
+            .any(|m| m.trim().is_empty())
+        {
+            bail!("capture.relayed_prompt_markers must not hold a blank marker");
         }
         let per_host = [
             (Host::Claude, &self.triage.claude),

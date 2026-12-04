@@ -13,6 +13,9 @@ use crate::store::{self, Store};
 const HISTORY_LIMIT: usize = 500;
 pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const TRIAGE_ENV: &str = "ONCEBITTEN_TRIAGE";
+/// Set by a launcher to say who writes this session's prompts: `agent` for
+/// every prompt, `agent-brief` for the session's first prompt only.
+pub const PROMPT_SOURCE_ENV: &str = "ONCEBITTEN_PROMPT_SOURCE";
 /// Windows process creation flags that free the triage child from the hook's
 /// console and Ctrl+C group.
 #[cfg(windows)]
@@ -31,7 +34,46 @@ pub fn run_with<P: AsRef<str>>(
     ts: i64,
     lexicon: &[P],
 ) -> Result<Option<i64>> {
-    record(host, payload, db, ts, lexicon, &[], None)
+    record(
+        host,
+        payload,
+        db,
+        ts,
+        lexicon,
+        &[],
+        None,
+        &Provenance::default(),
+    )
+}
+
+/// Who wrote a session's prompts, as far as capture can tell. A relayed or
+/// agent-written prompt is never a user correction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Provenance {
+    /// Prompt prefixes that mark a relayed frame.
+    pub relay_markers: Vec<String>,
+    /// Every prompt in this process comes from an agent.
+    pub agent_prompts: bool,
+    /// The session's first prompt comes from an agent: a task brief.
+    pub agent_brief: bool,
+}
+
+impl Provenance {
+    /// From `capture.relayed_prompt_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
+    pub fn new(relay_markers: Vec<String>, source: Option<&str>) -> Self {
+        Provenance {
+            relay_markers,
+            agent_prompts: source == Some("agent"),
+            agent_brief: source == Some("agent-brief"),
+        }
+    }
+
+    fn typed_by_user(&self, event: &store::NewEvent, history: &[store::StoredEvent]) -> bool {
+        let first = !history.iter().any(|past| past.kind == signal::KIND_PROMPT);
+        !(self.agent_prompts
+            || (self.agent_brief && first)
+            || signal::is_relayed(&event.summary, &self.relay_markers))
+    }
 }
 
 /// `run_with`, and first deletes events older than `ttl_days` before `ts`.
@@ -44,6 +86,30 @@ pub fn run_expiring<P: AsRef<str>>(
     test_commands: &[String],
     ttl_days: u32,
 ) -> Result<Option<i64>> {
+    run_provenanced(
+        host,
+        payload,
+        db,
+        ts,
+        lexicon,
+        test_commands,
+        ttl_days,
+        &Provenance::default(),
+    )
+}
+
+/// `run_expiring`, dropping user corrections from prompts `provenance` says the user did not type.
+#[allow(clippy::too_many_arguments)]
+pub fn run_provenanced<P: AsRef<str>>(
+    host: &str,
+    payload: &str,
+    db: &Path,
+    ts: i64,
+    lexicon: &[P],
+    test_commands: &[String],
+    ttl_days: u32,
+    provenance: &Provenance,
+) -> Result<Option<i64>> {
     record(
         host,
         payload,
@@ -52,9 +118,11 @@ pub fn run_expiring<P: AsRef<str>>(
         lexicon,
         test_commands,
         Some(ttl_days),
+        provenance,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record<P: AsRef<str>>(
     host: &str,
     payload: &str,
@@ -63,6 +131,7 @@ fn record<P: AsRef<str>>(
     lexicon: &[P],
     test_commands: &[String],
     ttl_days: Option<u32>,
+    provenance: &Provenance,
 ) -> Result<Option<i64>> {
     let host = Host::parse(host)?;
     let Some(event) = host::normalize(host, payload, ts)? else {
@@ -73,7 +142,10 @@ fn record<P: AsRef<str>>(
         store.expire(ts - i64::from(days) * DAY_MS)?;
     }
     let history = store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?;
-    let signals = signal::derive_configured(&event, &history, lexicon, test_commands);
+    let mut signals = signal::derive_configured(&event, &history, lexicon, test_commands);
+    if event.kind == signal::KIND_PROMPT && !provenance.typed_by_user(&event, &history) {
+        signals.retain(|s| s.kind != signal::USER_CORRECTION);
+    }
     let capture = store::Capture {
         git_head: event.repo.as_deref().and_then(git_head),
         tool_use_id: tool_use_id(payload),
@@ -128,7 +200,21 @@ pub fn run_from_process(host: &str) -> Result<()> {
         .collect();
     let test_commands = loaded.config.capture.test_commands;
     let ttl_days = loaded.config.evidence.ttl_days;
-    let recorded = run_expiring(host, &payload, &db, ts, &lexicon, &test_commands, ttl_days)?;
+    let source = std::env::var(PROMPT_SOURCE_ENV).ok();
+    let provenance = Provenance::new(
+        loaded.config.capture.relayed_prompt_markers,
+        source.as_deref(),
+    );
+    let recorded = run_provenanced(
+        host,
+        &payload,
+        &db,
+        ts,
+        &lexicon,
+        &test_commands,
+        ttl_days,
+        &provenance,
+    )?;
     if let (Some(event_id), true) = (recorded, loaded.config.triage.background) {
         if let Err(error) = start_background_triage(
             &db,

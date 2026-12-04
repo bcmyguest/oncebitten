@@ -1,6 +1,6 @@
 # Configuration
 
-Every setting has a key in a TOML file and an environment variable, except `forge` and the two `capture` lists, which are TOML only. The **Env variable** column names the variable. Keys marked *stored only* are parsed and validated; no command reads them yet.
+Every setting has a key in a TOML file and an environment variable, except `forge` and the `capture` lists, which are TOML only. The **Env variable** column names the variable. Keys marked *stored only* are parsed and validated; no command reads them yet.
 
 ## Precedence
 
@@ -36,6 +36,7 @@ The home directory is `HOME`. On Windows, which sets no `HOME` by default, it fa
 | `capture.correction_phrases` | none (TOML only) | the built-in list in `src/signal.rs` | Replaces the correction lexicon that `user-correction` matches. Must list at least one phrase. Blank phrases fail the load. |
 | `capture.extra_correction_phrases` | none (TOML only) | `[]` | Adds phrases to the lexicon in effect. Same validation as above. |
 | `capture.test_commands` | none (TOML only) | `[]` | Command prefixes that count as test runs for `test-fail-then-pass`, next to `cargo test`, `pytest`, `npm test`, `vitest`, `jest` and `go test`. Blank entries fail the load. |
+| `capture.relayed_prompt_markers` | none (TOML only) | `["[ai-collab]"]` | Prompt prefixes that mark a frame another agent or tool relayed; such a prompt never raises `user-correction`. Blank entries fail the load. See [capture.md](capture.md). |
 | `evidence.ttl_days` | none (TOML only) | `30` | Days a captured event lives. `capture` deletes older events unless a waiting proposal names them. Must be at least 1. Evidence is temporary; see [evidence.md](evidence.md). |
 | `corrections.lexicon` | none (TOML only) | `address review`, `review feedback`, `review follow-up`, `fix lint`, `fix clippy`, `fix fmt`, `fix typo`, `fix tests`, `fix ci`, `nit` | Subject phrases (whole words, any case) that mark a pull request or range commit as a correction. Blank phrases fail the load. See [corrections.md](corrections.md). |
 | `corrections.ignore` | none (TOML only) | lockfiles, `*.min.js`, `*.snap`, `*.svg`, `dist/`, `generated/`, `vendor/` | Globs of paths whose rewrites never count. |
