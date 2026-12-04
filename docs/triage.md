@@ -88,7 +88,7 @@ No verdict is ever printed with exit 2.
 
 ## Background mode
 
-`capture` starts `oncebitten triage <id> --queue` (a hidden flag) when a cluster reaches its threshold. It takes the cluster's triage lock, queues the answer, prints nothing and exits 2 on any failure, after storing the error as a `failed: <error>` outcome: it rewrites the run's `started` row in place, keeping its `ts`, or adds a row when the cluster's latest row is not `started`. `oncebitten proposals list` prints each cluster whose latest row is such a failure to stderr, with the host asked and the retry command; a later run of the cluster, or a queued proposal, clears the line. The row's `host` becomes the host asked, which differs from the capturing host when the default target answered for it. See [proposals.md](proposals.md#background-triage).
+`capture` starts `oncebitten triage <id> --queue` (a hidden flag) when a cluster reaches its threshold. It takes the cluster's triage lock, queues the answer, prints nothing and exits 2 on any failure, after storing the error as a `failed: <error>` outcome: it rewrites the run's `started` row in place, keeping its `ts`, or adds a row when the cluster's latest row is not `started`. `oncebitten proposals list` prints each cluster of the current repository whose latest row is such a failure to stderr (`--all`: of every repository), with the host asked and the retry command; a later run of the cluster, or a queued proposal, clears the line. The row's `host` becomes the host asked, which differs from the capturing host when the default target answered for it. See [proposals.md](proposals.md#background-triage).
 
 ## Daily budget
 
