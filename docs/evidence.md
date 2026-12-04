@@ -14,6 +14,7 @@ Each signal maps to a class and a key. Signals with the same key form one cluste
 | `test-fail-then-pass` | `test-fail-then-pass` | tool + normalized command | mined |
 | `revert` | `revert` | tool + normalized command | mined |
 | `user-correction` | `user-correction` | prompt text | stated |
+| `review-comment` | `review-comment` | theme shape + theme key | review |
 
 - Normalization is the one `repeat-failure` uses: whitespace collapsed, digits, paths and hex replaced with `<n>`, `<path>` and `<hex>`.
 - A cluster id is the first 12 hex digits of the SHA-256 of its key, so the same mistake has the same id on every machine.
@@ -24,6 +25,7 @@ Each signal maps to a class and a key. Signals with the same key form one cluste
 - Signals on one event are one occurrence. A `tool-failure` and the `repeat-failure` on the same event count once.
 - Occurrences in one session are correlated. `sessions` counts distinct (host, session id) pairs; that is the independent occurrence count.
 - A mined cluster is a candidate from 2 sessions, a stated cluster from 1: a user who says "never" needs to say it only once.
+- A review cluster is a candidate from 2 sessions; each pull request is one session. [review-comments.md](review-comments.md) covers how `review-comments` records themes.
 
 ## Provenance
 

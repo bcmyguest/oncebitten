@@ -11,7 +11,7 @@ use crate::signal;
 use crate::store::{self, Store};
 
 const HISTORY_LIMIT: usize = 500;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const TRIAGE_ENV: &str = "ONCEBITTEN_TRIAGE";
 /// Windows process creation flags that free the triage child from the hook's
 /// console and Ctrl+C group.

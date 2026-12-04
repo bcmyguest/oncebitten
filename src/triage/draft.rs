@@ -21,6 +21,8 @@ const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
 const CORPUS_DIR: &str = "corpus";
 const EVENT_EXTENSION: &str = "json";
+/// The `[needs].model` a judge draft declares; `needs::MODELS` lists the known ones.
+const JUDGE_MODEL: &str = "claude-p";
 
 /// The rule a triage call drafts beside its verdict. Every optional key may be
 /// absent or `null`; the schema lists them all so strict hosts accept it.
@@ -49,6 +51,12 @@ pub struct Draft {
     /// A prompt steer draft's trigger regex, matched against the user's prompt.
     #[serde(default, deserialize_with = "empty_string_as_none")]
     pub prompt: Option<String>,
+    /// A judge draft's rubric: the rule the model checks.
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub rubric: Option<String>,
+    /// A judge draft's globs: the changed files the model reads.
+    #[serde(default, deserialize_with = "empty_vec_as_none")]
+    pub files: Option<Vec<String>>,
     pub bad: DraftFile,
     pub fixed: DraftFile,
     #[serde(default, deserialize_with = "empty_vec_as_none")]
@@ -73,6 +81,8 @@ pub enum Engine {
     Native,
     #[serde(rename = "steer")]
     Steer,
+    #[serde(rename = "judge")]
+    Judge,
 }
 
 /// `rule.toml` as a proposal writes it. Field order matches docs/rules.md.
@@ -95,9 +105,21 @@ struct RuleToml<'a> {
     when_changed: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     require_changed: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rubric: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<&'a [String]>,
     /// Tables come last so TOML writes them after the scalar keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     steer: Option<SteerToml<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs: Option<NeedsToml>,
+}
+
+/// A judge rule's `[needs]` table.
+#[derive(Serialize)]
+struct NeedsToml {
+    model: &'static str,
 }
 
 /// A steer rule's `[steer]` table. A steer draft always informs.
@@ -302,7 +324,10 @@ impl Draft {
             fired_output_contains: self.fired_output_contains.as_deref(),
             when_changed: self.when_changed.as_deref(),
             require_changed: self.require_changed.as_deref(),
+            rubric: self.rubric.as_deref().map(str::trim),
+            files: self.files.as_deref(),
             steer: steer_table(self),
+            needs: (self.engine == Engine::Judge).then_some(NeedsToml { model: JUDGE_MODEL }),
         };
         write_file(&dir.join(RULE_FILE), &toml::to_string(&rule)?)?;
         if let Some(check) = &self.check {
@@ -364,6 +389,9 @@ impl Draft {
         if self.prompt.is_some() && !matches!(self.engine, Engine::Steer) {
             bail!("only a steer draft takes `prompt`");
         }
+        if (self.rubric.is_some() || self.files.is_some()) && self.engine != Engine::Judge {
+            bail!("only a judge draft takes `rubric` and `files`");
+        }
         match self.engine {
             Engine::Steer => {
                 if self.check.is_some() || globs || native_keys {
@@ -419,6 +447,19 @@ impl Draft {
                     Some(codes) if !codes.is_empty() && !codes.contains(&0) => {}
                     _ => bail!("a native draft needs non-zero `fired_exit_codes`"),
                 }
+            }
+            Engine::Judge => {
+                if self.check.is_some() || globs || native_keys {
+                    bail!("a judge draft takes only `rubric` and `files`");
+                }
+                let Some(rubric) = &self.rubric else {
+                    bail!("a judge draft needs `rubric`");
+                };
+                bounded_text("rubric", rubric)?;
+                let Some(files) = &self.files else {
+                    bail!("a judge draft needs `files`");
+                };
+                diff::check_globs(files).map_err(anyhow::Error::msg)?;
             }
         }
         Ok(())
