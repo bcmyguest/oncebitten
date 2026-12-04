@@ -821,3 +821,78 @@ fn sarif_run_failure_prints_errors() {
         "error"
     );
 }
+
+#[test]
+fn sarif_missing_proof_is_a_configuration_notification() {
+    let repo = gated_repo();
+    fs::remove_file(repo.rule_dir("py-utcnow").join(PROOF_FILE)).unwrap();
+    repo.commit_all("drop proof");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    let notification = &log["runs"][0]["invocations"][0]["toolConfigurationNotifications"][0];
+    assert_eq!(notification["level"], "error");
+    assert_eq!(notification["associatedRule"]["id"], "py-utcnow");
+    assert!(
+        notification["message"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no replay proof"),
+        "{log}"
+    );
+}
+
+#[test]
+fn sarif_expired_exception_is_a_configuration_warning() {
+    let repo = gated_repo();
+    repo.write(
+        ".oncebitten/exceptions.toml",
+        "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2000-01-01\"\n",
+    );
+    repo.write("src/legacy/old.py", BAD);
+    repo.commit_all("legacy");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    let notifications = log["runs"][0]["invocations"][0]["toolConfigurationNotifications"]
+        .as_array()
+        .unwrap();
+    assert_eq!(notifications.len(), 1, "{log}");
+    assert_eq!(notifications[0]["level"], "warning");
+    assert_eq!(
+        notifications[0]["message"]["text"],
+        "expired exception: py-utcnow on src/legacy/** until 2000-01-01: legacy code"
+    );
+}
+
+#[test]
+fn sarif_run_properties_hold_stage_range_and_counts() {
+    let repo = gated_repo();
+    repo.write(
+        ".oncebitten/exceptions.toml",
+        "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2999-01-01\"\n",
+    );
+    repo.write("src/legacy/old.py", BAD);
+    repo.write("src/app.py", BAD);
+    write_baseline(
+        &repo,
+        serde_json::json!([{
+            "rule": "py-utcnow",
+            "path": "src/app.py",
+            "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
+        }]),
+    );
+    repo.commit_all("known and excepted");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let properties = &log["runs"][0]["properties"];
+    assert_eq!(properties["stage"], "pr");
+    assert_eq!(properties["known"], 1);
+    assert_eq!(properties["excepted"], 1);
+    assert!(properties["range"]["from"].is_string(), "{log}");
+    assert!(properties["range"]["to"].is_string(), "{log}");
+}
