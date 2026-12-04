@@ -102,7 +102,10 @@ fn judge_rule_with_invalid_files_glob_is_rejected() {
 
 #[test]
 fn judge_rule_in_steer_mode_is_rejected() {
-    let toml = JUDGE.replace("status = \"active\"\n", "status = \"active\"\nmode = \"steer\"\n");
+    let toml = JUDGE.replace(
+        "status = \"active\"\n",
+        "status = \"active\"\nmode = \"steer\"\n",
+    );
 
     assert!(error_of(&toml).contains("needs mode = \"block\""));
 }

@@ -6,6 +6,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 
 use common::{both, code, stderr, stdout, Repo};
+use oncebitten::engine::judge::MAX_INPUT_BYTES;
 use tempfile::TempDir;
 
 const HOOKS_OFF: &str = r#"{"disableAllHooks": true}"#;
@@ -15,8 +16,10 @@ rubric = \"A new numeric constant that sets behaviour cites where its value came
 files = [\"**/*.py\"]\n\n[needs]\nmodel = \"claude-p\"\n";
 const BASE: &str = "x = 1\n";
 const CHANGED: &str = "x = 1\nTIMEOUT = 30\n";
-const FIRED: &str = r#"{"path":"src/app.py","line":2,"quote":"TIMEOUT = 30","why":"The 30 has no source note."}"#;
-const UNGROUNDED: &str = r#"{"path":"src/app.py","line":1,"quote":"TIMEOUT = 30","why":"Cited the wrong line."}"#;
+const FIRED: &str =
+    r#"{"path":"src/app.py","line":2,"quote":"TIMEOUT = 30","why":"The 30 has no source note."}"#;
+const UNGROUNDED: &str =
+    r#"{"path":"src/app.py","line":1,"quote":"TIMEOUT = 30","why":"Cited the wrong line."}"#;
 
 fn reply(findings: &str) -> String {
     format!(
@@ -233,9 +236,13 @@ fn pr_could_not_run_over_the_input_cap_without_calling_the_model() {
     assert_eq!(code(&repo.run(&["rules", "sync"], &[])), 0);
     repo.commit_all("base");
     repo.git(&["checkout", "-q", "-b", "feature"]);
-    let big: String = (0..2_000)
-        .map(|n| format!("VALUE_{n:05} = {n}\n"))
-        .collect();
+    let mut big = String::new();
+    for n in 0.. {
+        if big.len() > MAX_INPUT_BYTES {
+            break;
+        }
+        big.push_str(&format!("VALUE_{n:05} = {n}\n"));
+    }
     repo.write("src/app.py", &big);
     repo.commit_all("big");
     let fake = FakeClaude::new();
@@ -245,7 +252,7 @@ fn pr_could_not_run_over_the_input_cap_without_calling_the_model() {
 
     assert_eq!(code(&output), 2, "{}", both(&output));
     assert!(
-        stderr(&output).contains("over the 100000-byte cap"),
+        stderr(&output).contains(&format!("over the {MAX_INPUT_BYTES}-byte cap")),
         "{}",
         both(&output)
     );

@@ -487,7 +487,10 @@ fn build_needs(file: &Path, raw: Option<RawNeeds>, engine: Engine) -> Result<Nee
     }
     if let Some(model) = &raw.model {
         if engine != Engine::Judge {
-            return Err(invalid(file, "[needs].model is only for engine = \"judge\""));
+            return Err(invalid(
+                file,
+                "[needs].model is only for engine = \"judge\"",
+            ));
         }
         if !crate::needs::MODELS.iter().any(|(name, _)| name == model) {
             let known: Vec<&str> = crate::needs::MODELS.iter().map(|(name, _)| *name).collect();
