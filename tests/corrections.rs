@@ -361,3 +361,52 @@ fn the_cli_reads_a_pull_request_through_gh_and_a_dry_run_records_nothing() {
     let listed = repo.run(&["evidence", "list", "--all"], &env);
     assert_eq!(stdout(&listed).trim(), "", "a dry run stores no evidence");
 }
+
+#[test]
+fn a_squash_merge_on_main_joins_its_pull_requests_session() {
+    for history_first in [false, true] {
+        let repo = Repo::new();
+        repo.write("src/load.rs", LOAD);
+        repo.commit_all("feat: add load");
+        repo.git(&["checkout", "-q", "-b", "work"]);
+        repo.write("src/load.rs", &LOAD.replace("(path)", "(&path)"));
+        let borrowed = repo.commit_all("refactor: borrow the path");
+        repo.write("src/load.rs", LOAD_FIXED);
+        let fixed = repo.commit_all("fix: name the missing file");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--squash", "work"]);
+        repo.commit_all("fix: name the missing file (#7)");
+        let gh = FakeForge::new("gh");
+        gh.set("reply", &format!("{borrowed}\n{fixed}\n"));
+        let path = std::env::join_paths(
+            std::iter::once(gh.program().parent().unwrap().to_path_buf()).chain(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            ),
+        )
+        .unwrap();
+        let appdata = repo.root.path().join("appdata");
+        let env = [
+            ("PATH", path.to_str().unwrap()),
+            ("APPDATA", appdata.to_str().unwrap()),
+            ("LOCALAPPDATA", appdata.to_str().unwrap()),
+        ];
+        let mut runs = [vec!["corrections", "7"], vec!["corrections", "--history"]];
+        if history_first {
+            runs.reverse();
+        }
+        for args in &runs {
+            let output = repo.run(args, &env);
+            assert_eq!(code(&output), 0, "{output:?}");
+        }
+
+        let listed = stdout(&repo.run(&["evidence", "list", "--all"], &env));
+        let unwrap = listed
+            .lines()
+            .find(|l| l.contains("Avoid `.unwrap()`"))
+            .unwrap_or_else(|| panic!("{listed}"));
+        assert!(
+            unwrap.contains("sessions=1  occurrences=2"),
+            "history_first={history_first}: {listed}"
+        );
+    }
+}

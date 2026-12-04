@@ -156,6 +156,15 @@ pub fn render(report: &Report, dry_run: bool) -> String {
             marked.commit.subject
         ));
     }
+    out.push_str(&render_themes(report, dry_run));
+    out
+}
+
+/// The run's themes: in a dry run each theme with the commits that raised
+/// it, otherwise each recorded theme's cluster and what was queued.
+pub fn render_themes(report: &Report, dry_run: bool) -> String {
+    let mut out = String::new();
+    let short = |sha: &str| sha[..7.min(sha.len())].to_owned();
     if dry_run {
         let mut grouped: Vec<(&Theme, BTreeSet<String>)> = Vec::new();
         for theme in &report.themes {

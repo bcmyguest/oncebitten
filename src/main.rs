@@ -93,6 +93,9 @@ enum Command {
         /// Print the themes and write nothing, not even the cursor
         #[arg(long)]
         dry_run: bool,
+        /// Harvest review comments only, not each pull request's commit-history corrections
+        #[arg(long, conflicts_with = "pr")]
+        no_corrections: bool,
     },
     /// Review rules triage drafted: list, show, accept or reject
     Proposals {
@@ -418,7 +421,8 @@ fn main() -> Result<()> {
             since,
             limit,
             dry_run,
-        } => run_review_comments(pr, since.as_deref(), limit, dry_run),
+            no_corrections,
+        } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
         Command::Proposals { action } => run_proposals(action),
         Command::Init {
             yes,
@@ -778,16 +782,19 @@ struct ReviewRun<'a> {
     store: Option<&'a Store>,
     prove: &'a dyn Fn(&Rule) -> proof::Replayed,
     now: i64,
+    corrections: bool,
 }
 
 /// Reads one pull request's review comments, or harvests every pull request
 /// closed in the window, through the forge CLI. Comments stay in memory.
+/// With `corrections`, a harvest mines each pull request's commits too.
 /// Expired evidence goes first.
 fn run_review_comments(
     pr: Option<u64>,
     since: Option<&str>,
     limit: Option<usize>,
     dry_run: bool,
+    corrections: bool,
 ) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
@@ -813,6 +820,7 @@ fn run_review_comments(
         store: store.as_ref(),
         prove: &prove,
         now,
+        corrections: corrections && pr.is_none(),
     };
     match pr {
         Some(pr) => review_one(&run, pr),
@@ -864,20 +872,48 @@ fn read_only_review_cursor(inputs: &Inputs, source: &str) -> Result<Option<(i64,
     }
 }
 
+/// Reads one pull request's review comments and, with `run.corrections`,
+/// its commit-history corrections; prints both sources' themes.
 fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
     let comments = run.forge.review_comments(pr)?;
     let themes = reviews::themes(&comments, run.tracked);
     let reviewers = comments.iter().filter(|c| reviews::is_reviewer(c)).count();
+    let mined = run
+        .corrections
+        .then(|| {
+            corrections::cli::run(
+                run.inputs,
+                &CorrectionScope::Pr(pr),
+                run.store,
+                run.prove,
+                run.now,
+            )
+            .with_context(|| format!("reading the commit corrections of pull request #{pr}"))
+        })
+        .transpose()?;
+    let counts = match &mined {
+        Some(report) => format!(
+            "; {} commits, {} correction themes",
+            report.scan.commits,
+            report.themes.len()
+        ),
+        None => String::new(),
+    };
     println!(
-        "PR #{pr}: {} comments, {} from reviewers, {} themes",
+        "PR #{pr}: {} comments, {} from reviewers, {} themes{counts}",
         comments.len(),
         reviewers,
         themes.len()
     );
+    let corrections_text = mined
+        .as_ref()
+        .map(|report| corrections::cli::render_themes(report, run.store.is_none()))
+        .unwrap_or_default();
     let Some(store) = run.store else {
         for theme in &themes {
             println!("{:<10}  {}", theme.tool(), theme.text);
         }
+        print!("{corrections_text}");
         return Ok(());
     };
     let learned = reviews::learn(
@@ -916,6 +952,7 @@ fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
             Some(Err(error)) => eprintln!("warning: {id} not queued: {error}"),
         }
     }
+    print!("{corrections_text}");
     Ok(())
 }
 

@@ -11,7 +11,11 @@ The command reads the PR through `gh api` (inline comments, top-level comments a
 
 ## Harvest closed pull requests
 
-Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls.
+Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls. One scheduled job learns from both sources: each pull request's review comments and the corrections in its commits (a line one commit of the pull request added and a later one rewrote), as `oncebitten corrections <pr>` finds them ([corrections.md](corrections.md)).
+
+```sh
+oncebitten review-comments --no-corrections     # review comments only
+```
 
 ```sh
 oncebitten review-comments --dry-run            # list the window and its themes, write nothing
@@ -28,7 +32,15 @@ oncebitten review-comments --limit 20           # the 20 oldest; the next run go
 
 The list comes from `gh pr list --state closed --search "closed:>=<time>" --json number,closedAt`. When 1000 or more pull requests match, the command exits 2 and asks for a later `--since` instead of dropping the oldest.
 
-The cursor is one row per repo source (the `origin` URL without credentials) in the `review_cursors` table of the events database: the close time and number of the last pull request read. It holds no comment text and never expires. After each pull request is read, the cursor moves to it, and it only moves forward, so a rerun with no new closed pull requests reads nothing, and a failed run resumes after the last pull request it read. `--dry-run` reads the cursor and writes nothing. Rereading a pull request through `--since` is harmless: its comments are already recorded.
+The cursor is one row per repo source (the `origin` URL without credentials) in the `review_cursors` table of the events database: the close time and number of the last pull request read. It holds no comment text and never expires. After each pull request is read, the cursor moves to it, and it only moves forward, so a rerun with no new closed pull requests reads nothing, and a failed run resumes after the last pull request it read. `--dry-run` reads the cursor and writes nothing, for comments and corrections alike. Rereading a pull request through `--since` is harmless: its comments and its corrections are already recorded.
+
+Each `PR #n` line counts both sources, then lists the comment themes and the correction themes:
+
+```
+PR #7: 4 comments, 2 from reviewers, 1 themes; 3 commits, 2 correction themes
+```
+
+Reading a pull request's commits fetches `refs/pull/<n>/head` when they are missing locally. When that fails, the harvest stops at that pull request, as for a comment read error; `--no-corrections` gets past it.
 
 The output depends only on the forge's answers, the cursor and the clock (for `<N>d` and `<N>w`). Comments added to a pull request after the harvest read it are missed; `oncebitten review-comments <pr>` reads them.
 
@@ -71,7 +83,7 @@ systemctl --user enable --now oncebitten-harvest.timer
 
 ## What it keeps
 
-Comment bodies stay in memory. The store keeps one evidence event per theme:
+Comment bodies stay in memory. The store keeps one evidence event per theme (correction themes are recorded under host `commits`, as [corrections.md](corrections.md#sessions-provenance-and-dedupe) describes):
 
 | Field | Value |
 | --- | --- |
