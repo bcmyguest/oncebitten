@@ -162,7 +162,7 @@ pub fn terminal_safe(text: &str) -> String {
 
 fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
     let rule = &resolved.rule;
-    let missing = needs::unmet(&rule.needs);
+    let missing = needs::unmet(resolved);
     if !missing.is_empty() {
         return Outcome::CouldNotRun(format!("needs unmet: {}", missing.join("; ")));
     }

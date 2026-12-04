@@ -5,6 +5,9 @@ use oncebitten::engine::{astgrep, diff, native, Outcome};
 use oncebitten::rule::{load_rule, Check, Rule, Status};
 use tempfile::TempDir;
 
+/// Set to `1` to fail, not skip, a preset test whose tool is missing.
+const REQUIRE_PRESET_TOOLS: &str = "ONCEBITTEN_REQUIRE_PRESET_TOOLS";
+
 fn example(id: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
@@ -178,10 +181,15 @@ fn rust_no_unwrap_crate_that_fails_to_compile_could_not_run() {
     );
 }
 
-/// Python presets need their tool on PATH; without it the test reports a skip.
+/// Python presets need their tool on PATH; without it the test reports a skip,
+/// or fails when [`REQUIRE_PRESET_TOOLS`] is `1`, as in CI.
 fn tool_missing(program: &str) -> bool {
     let missing = native::find_on_path(program).is_none();
     if missing {
+        assert!(
+            std::env::var(REQUIRE_PRESET_TOOLS).as_deref() != Ok("1"),
+            "{program} is not on PATH and {REQUIRE_PRESET_TOOLS}=1"
+        );
         eprintln!("skipped: {program} is not on PATH");
     }
     missing

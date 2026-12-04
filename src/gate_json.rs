@@ -55,6 +55,7 @@ enum OutcomeView {
     Fired { findings: Vec<FindingView> },
     CouldNotRun { reason: String },
     Clean,
+    Skipped { reason: String },
 }
 
 #[derive(Serialize)]
@@ -79,7 +80,17 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
         stage: stage_name(stage),
         range: range(&report.range),
         exit_code: report.exit_code(stage),
-        rules: report.checked.iter().map(rule).collect(),
+        rules: report
+            .checked
+            .iter()
+            .map(rule)
+            .chain(report.skipped.iter().map(|(id, reason)| RuleView {
+                id: id.clone(),
+                outcome: OutcomeView::Skipped {
+                    reason: reason.clone(),
+                },
+            }))
+            .collect(),
         proofs: report
             .proofs
             .iter()
@@ -88,7 +99,12 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
         known: report.known,
         excepted: report.excepted,
         expired_exceptions: report.expired.iter().map(exceptions::describe).collect(),
-        warnings: report.warnings.clone(),
+        warnings: report
+            .skipped
+            .iter()
+            .map(|(id, reason)| gate::skip_warning(id, reason))
+            .chain(report.warnings.iter().cloned())
+            .collect(),
     }
 }
 

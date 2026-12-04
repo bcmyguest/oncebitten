@@ -393,3 +393,102 @@ fn pr_prints_the_model_why_without_escapes_or_a_workflow_command_line() {
         "{printed:?}"
     );
 }
+
+fn except(repo: &Repo, paths: &str) {
+    repo.write(
+        ".oncebitten/exceptions.toml",
+        &format!(
+            "[[exception]]\nrule = \"py-constant-source\"\npaths = [{paths}]\nreason = \"judge input too large\"\nexpires = \"2999-01-01\"\n"
+        ),
+    );
+    repo.commit_all("except");
+}
+
+#[test]
+fn pr_exception_on_every_path_clears_a_judge_rule_that_could_not_run() {
+    let repo = judged_repo();
+    except(&repo, "\"**\"");
+    let fake = FakeClaude::new();
+    fake.set_reply("this is not json");
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        stderr(&output).contains(
+            "warning: judge py-constant-source could not run and is excepted on every path: malformed judge output"
+        ),
+        "{}",
+        both(&output)
+    );
+    assert!(
+        stderr(&output).contains("1 violation(s) excepted"),
+        "{}",
+        both(&output)
+    );
+}
+
+#[test]
+fn pr_exception_on_some_paths_leaves_a_judge_rule_that_could_not_run() {
+    let repo = judged_repo();
+    except(&repo, "\"src/**\"");
+    let fake = FakeClaude::new();
+    fake.set_reply("this is not json");
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+}
+
+#[test]
+fn pre_push_json_lists_a_skipped_judge_rule() {
+    let repo = judged_repo();
+
+    let output = repo.run(
+        &["gate", "pre-push", "--base", "main", "--format", "json"],
+        &[],
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(
+        report["rules"],
+        serde_json::json!([{
+            "id": "py-constant-source",
+            "outcome": "skipped",
+            "reason": "needs model claude-p"
+        }])
+    );
+    assert_eq!(
+        report["warnings"],
+        serde_json::json!(["py-constant-source skipped: needs model claude-p"])
+    );
+}
+
+#[test]
+fn pre_push_sarif_lists_a_skipped_judge_rule_with_a_notification() {
+    let repo = judged_repo();
+
+    let output = repo.run(
+        &["gate", "pre-push", "--base", "main", "--format", "sarif"],
+        &[],
+    );
+    let log: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let run = &log["runs"][0];
+    assert_eq!(
+        run["tool"]["driver"]["rules"],
+        serde_json::json!([{ "id": "py-constant-source" }])
+    );
+    let invocation = &run["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true);
+    assert_eq!(
+        invocation["toolExecutionNotifications"],
+        serde_json::json!([{
+            "level": "warning",
+            "message": { "text": "py-constant-source skipped: needs model claude-p" },
+            "associatedRule": { "id": "py-constant-source" }
+        }])
+    );
+}

@@ -448,7 +448,7 @@ fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
 /// such a rule; `gate pr` runs it and exits 2 while a need is unmet.
 fn needs_line(entry: &Resolved) -> Line {
     let check = format!("needs {}", entry.id);
-    let missing = needs::unmet(&entry.rule.needs);
+    let missing = needs::unmet(entry);
     if missing.is_empty() {
         return ok(
             check,

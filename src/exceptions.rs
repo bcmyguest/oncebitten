@@ -273,6 +273,30 @@ pub fn apply(
     (checked, excepted)
 }
 
+/// Clears each could-not-run outcome whose rule a live exception covers on
+/// every path (`**`). Returns the cleared rule ids and their reasons.
+pub fn waive(
+    checked: &mut [Checked],
+    exceptions: &[Exception],
+    today: Date,
+) -> Vec<(String, String)> {
+    let mut waived = Vec::new();
+    for item in checked.iter_mut() {
+        let Outcome::CouldNotRun(reason) = &item.outcome else {
+            continue;
+        };
+        if exceptions.iter().any(|exception| {
+            exception.is_live(today)
+                && exception.rule == item.id
+                && exception.paths.iter().any(|glob| glob == EVERY_PATH)
+        }) {
+            waived.push((item.id.clone(), reason.clone()));
+            item.outcome = Outcome::Clean;
+        }
+    }
+    waived
+}
+
 pub fn describe(exception: &Exception) -> String {
     format!(
         "{} on {} until {}: {}",
