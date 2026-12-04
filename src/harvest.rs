@@ -84,8 +84,8 @@ pub fn search_bound(from_ms: i64) -> Result<String> {
     Ok(timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-/// The pull requests in `window`, oldest close first, the first `limit` of them.
-pub fn pending(prs: &[ClosedPr], window: Window, limit: Option<usize>) -> Vec<ClosedPr> {
+/// The pull requests in `window`, oldest close first.
+pub fn pending(prs: &[ClosedPr], window: Window) -> Vec<ClosedPr> {
     let mut out: Vec<ClosedPr> = prs
         .iter()
         .copied()
@@ -94,7 +94,6 @@ pub fn pending(prs: &[ClosedPr], window: Window, limit: Option<usize>) -> Vec<Cl
         .collect();
     out.sort_by_key(|pr| Cursor::from(*pr));
     out.dedup();
-    out.truncate(limit.unwrap_or(usize::MAX));
     out
 }
 
@@ -146,10 +145,10 @@ mod tests {
             NOW,
         );
         let numbers = |list: Vec<ClosedPr>| list.iter().map(|p| p.number).collect::<Vec<_>>();
-        assert_eq!(numbers(pending(&prs, after, None)), [4, 9]);
+        assert_eq!(numbers(pending(&prs, after)), [4, 9]);
         assert_eq!(
-            numbers(pending(&prs, window(Some(0), None, NOW), Some(3))),
-            [2, 3, 4]
+            numbers(pending(&prs, window(Some(0), None, NOW))),
+            [2, 3, 4, 9]
         );
     }
 

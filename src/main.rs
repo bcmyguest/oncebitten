@@ -814,17 +814,16 @@ fn review_harvest(run: &ReviewRun, since: Option<&str>, limit: Option<usize>) ->
         .transpose()?;
     let window = harvest::window(since_ms, cursor, run.now);
     let bound = harvest::search_bound(window.from_ms)?;
-    let pending = harvest::pending(&run.forge.closed_prs(&bound)?, window, limit);
+    let mut pending = harvest::pending(&run.forge.closed_prs(&bound)?, window);
+    let total = pending.len();
+    pending.truncate(limit.unwrap_or(total));
+    let reading = pending.len();
     match window.after {
         Some(after) => println!(
-            "{source}: {} pull requests closed after #{} ({bound})",
-            pending.len(),
+            "{source}: {total} pull requests closed after #{} ({bound}), reading {reading}",
             after.pr
         ),
-        None => println!(
-            "{source}: {} pull requests closed since {bound}",
-            pending.len()
-        ),
+        None => println!("{source}: {total} pull requests closed since {bound}, reading {reading}"),
     }
     for pr in pending {
         review_one(run, pr.number)?;

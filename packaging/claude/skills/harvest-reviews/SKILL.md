@@ -17,7 +17,7 @@ Run from the repository:
 oncebitten review-comments --dry-run
 ```
 
-The first line names the window: `N pull requests closed since <time>` on a first harvest (90 days back), `N pull requests closed after #<pr>` after one. Each `PR #n` line counts comments and themes, followed by the theme sentences. A dry run writes nothing, the cursor included.
+The first line names the window and how many pull requests the run reads: `N pull requests closed since <time>, reading M` on a first harvest (90 days back), `N pull requests closed after #<pr> (<time>), reading M` after one. Each `PR #n` line counts comments and themes, followed by the theme sentences. A dry run writes nothing, the cursor included.
 
 To pick the window yourself, add `--since 30d`, `--since 2w` or `--since 2026-11-01`; `--since` rereads its whole window and ignores the cursor. To read in batches, add `--limit 20`; the next run goes on from there.
 

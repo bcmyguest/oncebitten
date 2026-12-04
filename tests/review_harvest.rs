@@ -117,7 +117,7 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
     assert!(
-        text.contains("2 pull requests closed since 2020-01-01T00:00:00Z"),
+        text.contains("2 pull requests closed since 2020-01-01T00:00:00Z, reading 2"),
         "{text}"
     );
     let order: Vec<&str> = text.lines().filter(|l| l.starts_with("PR #")).collect();
@@ -135,6 +135,10 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
     assert!(
+        text.contains("2 pull requests closed since 2020-01-01T00:00:00Z, reading 1"),
+        "{text}"
+    );
+    assert!(
         text.contains("PR #11:") && !text.contains("PR #12:"),
         "{text}"
     );
@@ -142,7 +146,10 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     let output = repo.run(&["review-comments"], &env);
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
-    assert!(text.contains("1 pull requests closed after #11"), "{text}");
+    assert!(
+        text.contains("1 pull requests closed after #11 (2026-11-10T10:00:00Z), reading 1"),
+        "{text}"
+    );
     assert!(
         text.contains("PR #12:") && !text.contains("PR #11:"),
         "{text}"
@@ -152,7 +159,10 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     let output = repo.run(&["review-comments"], &env);
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
-    assert!(text.contains("0 pull requests closed after #12"), "{text}");
+    assert!(
+        text.contains("0 pull requests closed after #12 (2026-11-20T10:00:00Z), reading 0"),
+        "{text}"
+    );
 
     let calls = fake.calls();
     assert_eq!(calls.len(), 16, "{calls:?}");
