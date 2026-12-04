@@ -19,6 +19,7 @@ const DEFAULT_DECIDE_URL: &str = "http://127.0.0.1:8000";
 const DEFAULT_MIN_PRECISION_PERCENT: u8 = 90;
 const DEFAULT_CHURN_DAYS: u32 = 14;
 const DEFAULT_CHURN_COMMITS: u32 = 20;
+const DEFAULT_MIN_CO_CHANGE_PERCENT: u8 = 50;
 const DEFAULT_CORRECTION_SUBJECTS: &[&str] = &[
     "address review",
     "review feedback",
@@ -303,6 +304,8 @@ pub struct Corrections {
     pub churn_days: u32,
     /// ...and at most this many commits back counts as an embedded fix.
     pub churn_commits: u32,
+    /// "When A changes, update B" needs B in at least this share of A's commits.
+    pub min_co_change_percent: u8,
 }
 
 fn owned(list: &[&str]) -> Vec<String> {
@@ -318,6 +321,7 @@ impl Default for Corrections {
             embedded_phrases: owned(DEFAULT_EMBEDDED_PHRASES),
             churn_days: DEFAULT_CHURN_DAYS,
             churn_commits: DEFAULT_CHURN_COMMITS,
+            min_co_change_percent: DEFAULT_MIN_CO_CHANGE_PERCENT,
         }
     }
 }
@@ -376,6 +380,9 @@ impl Config {
         }
         if !self.judge.decide_url.starts_with("http://") {
             bail!("judge.decide_url must start with http://");
+        }
+        if self.corrections.min_co_change_percent > 100 {
+            bail!("corrections.min_co_change_percent must be at most 100");
         }
         if self.capture.correction_phrases.is_empty() {
             bail!("capture.correction_phrases must list at least one phrase");
