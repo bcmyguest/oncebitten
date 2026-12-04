@@ -69,3 +69,10 @@ required-features = ["intent"]
 
 [dev-dependencies]
 jsonschema = { version = "0.64.1", default-features = false }
+
+# Each tests/*.rs file links into its own binary; full debug info made a fresh target/ 11 GB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
