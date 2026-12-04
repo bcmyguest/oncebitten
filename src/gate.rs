@@ -17,6 +17,7 @@ use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
 use crate::needs;
+use crate::precision;
 use crate::proof::{self, Validity};
 use crate::registry::Resolved;
 use crate::replay::Verdict;
@@ -113,14 +114,31 @@ pub fn run_with_forge(
             )
         })
         .collect();
+    let settings = config::load(inputs)
+        .map_err(Failure::CouldNotRun)?
+        .config
+        .judge;
     let skipped = match stage {
         Stage::PrePush => skipped_needs(&gated),
-        Stage::Pr => Vec::new(),
+        Stage::Pr => inactive_judges(&gated, &settings),
     };
     let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, stage == Stage::Pr);
     let mut waived = 0;
     if stage == Stage::Pr {
-        let mut judged = run_judges(inputs, &repo, &range, &gated, &changed, &mut warnings);
+        let active: Vec<&Resolved> = gated
+            .iter()
+            .copied()
+            .filter(|resolved| !skipped.iter().any(|(id, _)| *id == resolved.id))
+            .collect();
+        let mut judged = run_judges(
+            inputs,
+            &repo,
+            &range,
+            &active,
+            &changed,
+            &settings,
+            &mut warnings,
+        );
         for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
             warnings.push(format!(
                 "judge {id} could not run and is excepted on every path: {}",
@@ -171,6 +189,18 @@ fn skipped_needs(gated: &[&Resolved]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The gated judge rules whose precision gate has not passed, which `pr` skips, and why.
+fn inactive_judges(gated: &[&Resolved], settings: &config::Judge) -> Vec<(String, String)> {
+    gated
+        .iter()
+        .filter(|resolved| matches!(resolved.rule.check, Check::Judge { .. }))
+        .filter_map(|resolved| {
+            precision::inactive_reason(&resolved.rule, settings)
+                .map(|reason| (resolved.id.clone(), reason))
+        })
+        .collect()
+}
+
 /// Runs the judge rules among `gated` on the range's changed paths. Their
 /// findings never enter the baseline.
 fn run_judges(
@@ -179,6 +209,7 @@ fn run_judges(
     range: &Range,
     gated: &[&Resolved],
     changed: &[String],
+    settings: &config::Judge,
     warnings: &mut Vec<String>,
 ) -> Vec<Checked> {
     gated
@@ -186,7 +217,9 @@ fn run_judges(
         .filter(|resolved| matches!(resolved.rule.check, Check::Judge { .. }))
         .map(|resolved| {
             let judged = match range {
-                Range::Diff { from, to } => judge::run(inputs, repo, from, to, resolved, changed),
+                Range::Diff { from, to } => {
+                    judge::run(inputs, repo, from, to, resolved, changed, settings)
+                }
                 Range::AllTracked => Judged {
                     outcome: Outcome::CouldNotRun(
                         "judge rules need a commit range; pass --base".to_owned(),

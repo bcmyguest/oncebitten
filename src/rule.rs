@@ -113,6 +113,7 @@ struct RawRule {
     require_changed: Option<Vec<String>>,
     rubric: Option<String>,
     files: Option<Vec<String>>,
+    bad_lines: Option<Vec<usize>>,
     needs: Option<RawNeeds>,
     steer: Option<RawSteer>,
 }
@@ -159,6 +160,8 @@ pub struct Rule {
     /// A native rule's `files` globs; `None` selects every changed path.
     pub files: Option<Vec<String>>,
     pub needs: Needs,
+    /// A judge rule's lines of `fixtures/bad.*` that break the rubric; empty when not given.
+    pub bad_lines: Vec<usize>,
     pub file: PathBuf,
 }
 
@@ -396,6 +399,10 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
     if raw.steer.is_some() && raw.engine != Engine::Steer {
         return Err(invalid(file, "[steer] is only for engine = \"steer\""));
     }
+    if raw.engine != Engine::Judge && raw.bad_lines.is_some() {
+        return Err(invalid(file, "bad_lines is only for engine = \"judge\""));
+    }
+    let bad_lines = raw.bad_lines.unwrap_or_default();
     if raw.engine != Engine::Judge && raw.rubric.is_some() {
         return Err(invalid(file, "rubric is only for engine = \"judge\""));
     }
@@ -462,6 +469,9 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
             if needs.model.is_none() {
                 return Err(invalid(file, "engine = \"judge\" needs [needs].model"));
             }
+            if bad_lines.contains(&0) {
+                return Err(invalid(file, "bad_lines are 1-based line numbers"));
+            }
             Check::Judge { rubric, files }
         }
         Engine::Steer => {
@@ -496,6 +506,7 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
         fired_output_contains: raw.fired_output_contains,
         files,
         needs,
+        bad_lines,
         file: file.to_path_buf(),
     })
 }
@@ -517,13 +528,12 @@ fn build_needs(file: &Path, raw: Option<RawNeeds>, engine: Engine) -> Result<Nee
                 "[needs].model is only for engine = \"judge\"",
             ));
         }
-        if !crate::needs::MODELS.iter().any(|(name, _)| name == model) {
-            let known: Vec<&str> = crate::needs::MODELS.iter().map(|(name, _)| *name).collect();
+        if !crate::needs::MODELS.contains(&model.as_str()) {
             return Err(invalid(
                 file,
                 format!(
                     "[needs].model `{model}` is unknown; expected {}",
-                    known.join(", ")
+                    crate::needs::MODELS.join(", ")
                 ),
             ));
         }

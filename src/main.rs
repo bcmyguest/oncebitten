@@ -20,6 +20,7 @@ use oncebitten::hooks::{self, Scope};
 use oncebitten::host::Host;
 use oncebitten::init;
 use oncebitten::lifecycle;
+use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded};
 use oncebitten::replay::openshell::OpenShell;
@@ -160,6 +161,23 @@ enum Command {
         /// Run the checker on the host without a sandbox; reports only, writes no proof
         #[arg(long)]
         local: bool,
+    },
+    /// Measure judge rules against their fixtures and corpus
+    Judge {
+        #[command(subcommand)]
+        action: JudgeAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum JudgeAction {
+    /// Score a judge rule's fixtures and corpus on a backend; exit 0 gate passes, 1 fails, 2 could not run
+    Eval {
+        /// The rule directory, holding rule.toml
+        dir: PathBuf,
+        /// Backend to ask (default: the rule's [needs].model); only the rule's own backend writes precision.json
+        #[arg(long)]
+        backend: Option<String>,
     },
 }
 
@@ -393,7 +411,77 @@ fn main() -> Result<()> {
             gateway,
             local,
         } => run_replay(rule.as_deref(), stale, checker, gateway, local),
+        Command::Judge {
+            action: JudgeAction::Eval { dir, backend },
+        } => run_judge_eval(&dir, backend.as_deref()),
     }
+}
+
+fn run_judge_eval(dir: &Path, backend: Option<&str>) -> Result<()> {
+    match judge_eval(dir, backend) {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("oncebitten judge eval: {error:#}");
+            std::process::exit(2)
+        }
+    }
+}
+
+fn judge_eval(dir: &Path, backend: Option<&str>) -> Result<i32> {
+    let inputs = Inputs::from_process()?;
+    let settings = config::load(&inputs)?.config.judge;
+    let rule = oncebitten::rule::load_rule(dir)?;
+    let Check::Judge { .. } = rule.check else {
+        anyhow::bail!("{} is not a judge rule", rule.id);
+    };
+    let own = rule.needs.model.as_deref().unwrap_or_default();
+    let backend = backend.unwrap_or(own);
+    if !oncebitten::needs::MODELS.contains(&backend) {
+        anyhow::bail!(
+            "unknown backend `{backend}`; expected {}",
+            oncebitten::needs::MODELS.join(", ")
+        );
+    }
+    if let Some(reason) = oncebitten::needs::model_unmet(backend, &settings) {
+        anyhow::bail!("{reason}");
+    }
+    let answered = precision::evaluate(&rule, backend, &settings)?;
+    for answer in &answered {
+        let expected = if answer.case.should_fire {
+            "fire"
+        } else {
+            "clean"
+        };
+        println!(
+            "{}: expected {expected}{}, reported lines {:?}",
+            answer.case.path,
+            if answer.case.expected_lines.is_empty() {
+                String::new()
+            } else {
+                format!(" on {:?}", answer.case.expected_lines)
+            },
+            answer.fired_lines
+        );
+    }
+    let scores = precision::score(&answered);
+    let passes = precision::passes(&scores, settings.min_precision_percent);
+    println!(
+        "{} on {backend}: {} cases, precision {}, recall {}, line accuracy {}; gate (precision >= {}%) {}",
+        rule.id,
+        scores.cases,
+        precision::percent(scores.precision),
+        precision::percent(scores.recall),
+        precision::percent(scores.line_accuracy),
+        settings.min_precision_percent,
+        if passes { "passes" } else { "fails" }
+    );
+    if backend == own {
+        let path = precision::write(&rule, backend, scores)?;
+        println!("wrote {}", path.display());
+    } else {
+        println!("the rule names backend `{own}`, not `{backend}`; wrote no precision record");
+    }
+    Ok(if passes { 0 } else { 1 })
 }
 
 fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {

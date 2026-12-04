@@ -65,14 +65,14 @@ Decisions (2026-12-03):
 | 13. Native changed files | A native command's `{files}` argument expands to the changed files in the rule's scope; with none, the rule is clean without running. Native rules are never baselined: an exception or the tool's own baseline silences them. | Done (PR #56) |
 | 14. Python presets | Shipped rules: import-linter `acyclic_siblings` (no cycles between sibling packages), ruff complexity on changed files, a ruff TID251 banned-API template, and pyrefly `import-cycle` once pyrefly 1.6.0 is released. | Done (PR #58); pyrefly waits for 1.6.0 |
 | 15. Judge engine | `engine = "judge"`: a rubric of one or two sentences, `[needs]`, a `claude -p` backend, and findings kept only when the quoted text sits at the cited `path:line`. `gate pre-push` skips rules with needs; `gate pr` runs them. No replay proof yet. | Done (PR #57) |
-| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | Planned: decision model first |
+| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | In review (PR #64): `hs-decide` backend, `judge eval`, `precision.json` and the gate (`judge.min_precision_percent`, default 90) built. hs-decide measured on `py-constant-source`: precision 25%, recall 100%, line accuracy 50% on 6 cases, so its gate fails. `claude -p` column not measured: spend not approved |
 | 17. `init` | Detect the tools a repo already uses, propose presets, write config from templates, and offer personal mode (`.oncebitten/` in `.git/info/exclude`). | Done (PR #61) |
 | 18. Rules from review comments | Turn recurring review comments into rules: deterministic themes become ast-grep, native or diff rules; the rest become judge rules. | Planned: judge drafts wait for step 16; storage of review comments is undecided |
 | 19. `pr check` | A read-only check that the recorded verify sha matches the PR head. | Dropped: the verify record is a PR-loop concern; the PR harness's `verify --check` covers it, and `gate pr` in CI enforces oncebitten's rules |
 
 Replay proofs for judge rules (proposed): a decision-model backend answers the same input with the same probabilities, so one replay proves its rule at no cost; `claude -p` samples and costs money per call, so its rules stay exempt until step 16 shows whether k runs are needed.
 
-Step 16 runs the local decision model first; `claude -p` joins the comparison only with approval of the spend.
+Step 16 ran the local decision model first ([measurements](rules.md#precision-gate)); `claude -p` joins the comparison only with approval of the spend, through `oncebitten judge eval <rule dir> --backend claude-p`. One replay per rule as a proof for the decision model stays a proposal: the precision record covers activation, not replay.
 
 ## Experiments
 
