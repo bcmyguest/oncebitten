@@ -310,8 +310,16 @@ fn cluster_text(input: &PromptInput, context: &str, turns: &str) -> String {
         input.occurrences.len()
     ));
     for occurrence in input.occurrences.iter().take(MAX_OCCURRENCES) {
+        let cut = if occurrence.summary.len() > MAX_SUMMARY_BYTES {
+            format!(
+                " (cut for this prompt: {MAX_SUMMARY_BYTES} of {} bytes shown; the store holds the full text, so do not call the evidence truncated)",
+                occurrence.summary.len()
+            )
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "- host={} ts={} signals={} summary={}\n",
+            "- host={} ts={} signals={} summary={}{cut}\n",
             occurrence.host,
             occurrence.ts,
             occurrence.signals.join(","),
