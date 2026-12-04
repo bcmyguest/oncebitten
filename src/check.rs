@@ -18,6 +18,9 @@ pub const RULES_PREFIX: &str = ".oncebitten/rules/";
 pub const LOCAL_RULES_PREFIX: &str = ".oncebitten/rules.local/";
 // A visible marker, because GitHub Actions trims leading whitespace before matching `::`.
 const CONTINUATION: &str = "\n  | ";
+/// GitHub Actions' legacy workflow command prefix, and the inert form it becomes.
+const LEGACY_COMMAND: &str = "##[";
+const LEGACY_COMMAND_SPLIT: &str = "# #[";
 
 pub struct Checked {
     pub id: String,
@@ -147,9 +150,10 @@ pub fn format_finding(id: &str, finding: &Finding) -> String {
     })
 }
 
-/// `text` with control characters other than `\n` replaced and each
-/// continuation line prefixed, so tool or model output cannot drive a
-/// terminal or start a CI workflow command such as `::error::`.
+/// `text` with control characters other than `\n` replaced, each
+/// continuation line prefixed and `##[` split, so tool or model output cannot
+/// drive a terminal or start a CI workflow command such as `::error::` or a
+/// legacy `##[error]`, which GitHub Actions matches anywhere in a line.
 pub fn terminal_safe(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -157,12 +161,13 @@ pub fn terminal_safe(text: &str) -> String {
             c if c.is_control() => char::REPLACEMENT_CHARACTER.to_string(),
             c => c.to_string(),
         })
-        .collect()
+        .collect::<String>()
+        .replace(LEGACY_COMMAND, LEGACY_COMMAND_SPLIT)
 }
 
 fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
     let rule = &resolved.rule;
-    let missing = needs::unmet(&rule.needs);
+    let missing = needs::unmet(resolved);
     if !missing.is_empty() {
         return Outcome::CouldNotRun(format!("needs unmet: {}", missing.join("; ")));
     }

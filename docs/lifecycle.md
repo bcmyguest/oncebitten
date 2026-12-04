@@ -26,6 +26,7 @@ expires = "2027-03-31"           # required, YYYY-MM-DD, last day it applies (UT
 - Globs use the diff engine's syntax: `*` stays within one directory, `**` crosses directories.
 - An exception is live through its `expires` date and expired from the next day. An expired exception covers nothing.
 - `check`, `gate pre-push` and `gate pr` drop findings a live exception covers and print `<n> violation(s) excepted by .oncebitten/exceptions.toml` to stderr. `gate` prints `warning: expired exception: <rule> on <paths> until <date>: <reason>` for each expired one.
+- At `gate pr`, a live exception with `"**"` in `paths` also clears a judge rule that could not run (input over the size cap, a timeout, malformed model output), which no finding-level exception can reach. The gate prints `warning: judge <id> could not run and is excepted on every path: <reason>` and counts it as one excepted violation. A could-not-run judge rule with no such exception still exits 2.
 - `baseline update` leaves excepted findings out of the baseline, so they fail the gate again once the exception expires.
 - A missing file means no exceptions. A file that does not parse, or an entry with a missing or empty key, an invalid glob or an invalid date, exits 2 in `check`, `gate` and `baseline update`.
 - The gate reads the file from the pull request's checkout. Review a change to it like a change to the rules.

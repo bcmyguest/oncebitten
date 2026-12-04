@@ -1,6 +1,9 @@
 //! `gate --format sarif`: the gate's decisions as one SARIF 2.1.0 log with a
 //! single run. See docs/gate.md "Machine-readable output".
 
+use std::path::Path;
+
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 
 use crate::engine::Outcome;
@@ -11,6 +14,14 @@ use crate::gate_json::{self, RangeView};
 pub const SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
 pub const SARIF_VERSION: &str = "2.1.0";
+/// The SARIF base id for the repository root that every result uri is relative to.
+pub const SRCROOT: &str = "%SRCROOT%";
+/// RFC 3986 unreserved characters stay literal in a path segment; every other byte is encoded.
+const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 #[derive(Serialize)]
 pub struct Log {
@@ -77,8 +88,10 @@ struct PhysicalLocation {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ArtifactLocation {
     uri: String,
+    uri_base_id: &'static str,
 }
 
 #[derive(Serialize)]
@@ -126,7 +139,12 @@ pub fn report(report: &Report, stage: Stage) -> Log {
             id: item.id.clone(),
         })
         .collect();
-    for (id, _) in &report.proofs {
+    for id in report
+        .proofs
+        .iter()
+        .map(|(id, _)| id)
+        .chain(report.skipped.iter().map(|(id, _)| id))
+    {
         if !rules.iter().any(|rule| rule.id == *id) {
             rules.push(RuleRef { id: id.clone() });
         }
@@ -146,7 +164,8 @@ pub fn report(report: &Report, stage: Stage) -> Log {
                         .map(|path| Location {
                             physical_location: PhysicalLocation {
                                 artifact_location: ArtifactLocation {
-                                    uri: path.to_string_lossy().into_owned(),
+                                    uri: uri(path),
+                                    uri_base_id: SRCROOT,
                                 },
                                 region: finding.line.map(|line| Region {
                                     start_line: line,
@@ -162,6 +181,12 @@ pub fn report(report: &Report, stage: Stage) -> Log {
         }
     }
     let successful = execution.is_empty();
+    execution.extend(
+        report
+            .skipped
+            .iter()
+            .map(|(id, reason)| notification("warning", &gate::skip_warning(id, reason), id)),
+    );
     execution.extend(report.warnings.iter().map(|warning| Notification {
         level: "warning",
         message: text(warning),
@@ -267,4 +292,13 @@ fn notification(level: &'static str, message: &str, rule: &str) -> Notification 
             id: rule.to_owned(),
         }),
     }
+}
+
+/// A relative URI reference for a repo-relative `/`-separated path, each segment percent-encoded.
+pub fn uri(path: &Path) -> String {
+    path.to_string_lossy()
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, SEGMENT).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
 }

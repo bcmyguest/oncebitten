@@ -379,3 +379,21 @@ fn a_finding_prints_without_control_characters_or_a_line_starting_a_workflow_com
         "{printed:?}"
     );
 }
+
+#[test]
+fn a_finding_prints_no_legacy_workflow_command_anywhere_in_a_line() {
+    let finding = Finding {
+        path: None,
+        line: None,
+        message: "see ##[error]forged and ###[warning]too".to_owned(),
+        text: None,
+    };
+
+    let printed = oncebitten::check::format_finding("lint", &finding);
+
+    assert!(!printed.contains("##["), "{printed:?}");
+    assert!(
+        printed.contains("forged") && printed.contains("too"),
+        "{printed:?}"
+    );
+}

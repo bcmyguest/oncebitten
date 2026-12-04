@@ -1,6 +1,9 @@
 use std::fs;
+use std::net::TcpListener;
 use std::path::PathBuf;
 
+use oncebitten::needs;
+use oncebitten::registry::{Layer, Resolved};
 use oncebitten::rule::{load_rule, Check, Needs, Rule};
 use tempfile::TempDir;
 
@@ -173,4 +176,46 @@ fn rubric_on_a_native_rule_is_rejected() {
                 engine = \"native\"\ncommand = [\"ruff\", \"check\"]\nrubric = \"Cite constants.\"\n";
 
     assert!(error_of(toml).contains("rubric is only for engine = \"judge\""));
+}
+
+fn network_rule(host: &str, layer: Layer) -> Resolved {
+    let toml = format!(
+        "id = \"py-constant-source\"\ndescription = \"Lint.\"\nstatus = \"active\"\n\
+engine = \"native\"\ncommand = [\"true\"]\n\n[needs]\nnetwork = [\"{host}\"]\n"
+    );
+    Resolved {
+        id: "py-constant-source".to_owned(),
+        layer,
+        rule: load(&toml),
+    }
+}
+
+#[test]
+fn network_need_of_a_project_rule_is_checked() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+
+    let missing = needs::unmet(&network_rule(&host, Layer::Project));
+
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn network_need_of_a_synced_rule_is_unmet_without_connecting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+
+    let missing = needs::unmet(&network_rule(&host, Layer::Source("team".to_owned())));
+
+    assert_eq!(
+        missing,
+        vec![format!(
+            "network {host}: not checked for a rule from source `team`; only project and local rules may name hosts"
+        )]
+    );
+    assert!(
+        listener.accept().is_err(),
+        "a synced rule opened a connection"
+    );
 }

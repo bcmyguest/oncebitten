@@ -76,7 +76,7 @@ pub fn run(
     let Check::Judge { rubric, files } = &resolved.rule.check else {
         return could_not_run(format!("{} is not a judge rule", resolved.id));
     };
-    let missing = needs::unmet(&resolved.rule.needs);
+    let missing = needs::unmet(resolved);
     if !missing.is_empty() {
         return could_not_run(format!("needs unmet: {}", missing.join("; ")));
     }

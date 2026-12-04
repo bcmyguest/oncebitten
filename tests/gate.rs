@@ -11,6 +11,8 @@ use oncebitten::rule::load_rule;
 const CHECKER: &str = env!("CARGO_BIN_EXE_oncebitten-checker");
 const BAD: &str = "import datetime\nstamp = datetime.datetime.utcnow()\n";
 const OTHER_BAD: &str = "import datetime\nwhen = datetime.utcnow()\n";
+/// The OASIS SARIF 2.1.0 schema, errata 01, vendored unchanged.
+const SARIF_SCHEMA: &str = include_str!("fixtures/sarif-schema-2.1.0.json");
 
 /// Writes a proof for a project rule. The local runner stands in for the
 /// sandbox here; tests/proof.rs covers the real OpenShell path.
@@ -716,10 +718,74 @@ fn json_run_failure_prints_errors() {
 }
 
 fn pr_sarif(repo: &Repo) -> (std::process::Output, serde_json::Value) {
-    let output = repo.run(&["gate", "pr", "--base", "main", "--format", "sarif"], &[]);
+    sarif(repo, &["gate", "pr", "--base", "main", "--format", "sarif"])
+}
+
+/// Runs a gate command with `--format sarif` and checks its log against the SARIF schema.
+fn sarif(repo: &Repo, args: &[&str]) -> (std::process::Output, serde_json::Value) {
+    let output = repo.run(args, &[]);
     let log = serde_json::from_str(&stdout(&output))
         .unwrap_or_else(|error| panic!("{error}: {}", both(&output)));
+    let schema: serde_json::Value = serde_json::from_str(SARIF_SCHEMA).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&log)
+        .map(|error| format!("{} at {}", error, error.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}\n{log:#}");
     (output, log)
+}
+
+#[test]
+fn sarif_uri_percent_encodes_each_path_segment() {
+    let repo = gated_repo();
+    repo.write("src/my dir/100% a#1.py", BAD);
+    repo.commit_all("odd name");
+
+    let (output, log) = pr_sarif(&repo);
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    let location = &log["runs"][0]["results"][0]["locations"][0]["physicalLocation"];
+    assert_eq!(
+        location["artifactLocation"],
+        serde_json::json!({ "uri": "src/my%20dir/100%25%20a%231.py", "uriBaseId": "%SRCROOT%" })
+    );
+}
+
+#[test]
+fn sarif_pre_push_skipped_rule_validates_against_the_schema() {
+    let repo = gated_repo();
+    repo.add_rule(
+        "online",
+        r#"id = "online"
+description = "needs a host"
+mode = "block"
+status = "active"
+engine = "native"
+command = ["oncebitten-no-such-tool"]
+fired_exit_codes = [1]
+
+[needs]
+network = ["example.invalid:443"]
+"#,
+    );
+    repo.commit_all("needs");
+
+    let (output, log) = sarif(
+        &repo,
+        &["gate", "pre-push", "--base", "main", "--format", "sarif"],
+    );
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let rules = &log["runs"][0]["tool"]["driver"]["rules"];
+    assert!(
+        rules
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["id"] == "online"),
+        "{log}"
+    );
 }
 
 #[test]

@@ -1073,6 +1073,9 @@ fn run_gate(stage: GateStage) -> Result<()> {
         };
         eprintln!("{level}: {}", gate::describe(id, validity));
     }
+    for (id, reason) in &report.skipped {
+        eprintln!("warning: {}", gate::skip_warning(id, reason));
+    }
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }

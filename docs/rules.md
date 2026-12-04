@@ -144,7 +144,7 @@ model = "claude-p"
 - Answer: `{"findings":[{"path":"...","line":12,"quote":"...","why":"..."}]}`. An empty list is clean. Output that does not parse or does not match that shape is could-not-run.
 - Grounding: a finding is kept only when its trimmed `quote` is at least 3 characters long (`MIN_QUOTE_CHARS`; a shorter quote such as `=` matches almost any line) and a substring of the new-side line `line` of `path` in the input the model received. Any other finding is dropped, and the gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)`.
 - Outcome: fired with one finding per kept report (path, line, `why` as the message, `quote` as the text), clean when none is kept, or could-not-run with the reason.
-- Output: `check` and `gate` print each finding and could-not-run reason with control characters other than newline replaced by U+FFFD and each continuation line prefixed with `  | `, so model or tool output cannot drive the terminal or start a GitHub Actions `::` workflow command.
+- Output: `check` and `gate` print each finding and could-not-run reason with control characters other than newline replaced by U+FFFD and each continuation line prefixed with `  | `, and every `##[` split to `# #[`, so model or tool output cannot drive the terminal or start a GitHub Actions `::` or legacy `##[` workflow command.
 - Proofs: judge rules are exempt from replay proofs, like native rules. `replay` does not prove them, and `gate pr` does not require a `proof.json`. A per-rule precision gate that would prove them is planned and not built.
 - Baseline: judge findings are never baselined; `baseline update` skips judge rules.
 
@@ -161,7 +161,9 @@ network = ["api.example.invalid:443"]    # optional; host:port entries
 | Need | Met when |
 |---|---|
 | `model = "claude-p"` | `claude` is on `PATH` |
-| `network = ["host:port"]` | a TCP connection to each entry succeeds within 3 seconds |
+| `network = ["host:port"]` | a TCP connection to each entry succeeds within 3 seconds; a rule from a synced source never meets it (see below) |
+
+`doctor` and `gate pr` open those connections. A rule from a `[[rules.sources]]` repository is third-party input, so oncebitten never connects to a host it names: its `network` need is unmet with `network <host:port>: not checked for a rule from source \`<name>\`; only project and local rules may name hosts`. To run such a rule, copy it into `.oncebitten/rules/` after reviewing the hosts. Project, local and shipped example rules are checked as above.
 
 Every rule with `[needs]` is skipped by `gate pre-push` and `check`, which print `<id> skipped: needs <need>` as a warning. Only `gate pr` runs it. At `gate pr`, an unmet need is could-not-run (exit 2). `oncebitten doctor` lists the needs of each active rule and whether they are met.
 

@@ -16,6 +16,7 @@ use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
+use crate::needs;
 use crate::proof::{self, Validity};
 use crate::registry::Resolved;
 use crate::replay::Verdict;
@@ -54,6 +55,8 @@ pub struct Report {
     pub expired: Vec<Exception>,
     /// Problems that did not stop the gate, such as an unreadable pull request.
     pub warnings: Vec<String>,
+    /// Gated rules this stage did not run, with the reason: `pre-push` skips rules with `[needs]`.
+    pub skipped: Vec<(String, String)>,
 }
 
 /// Builds the forge backend for a kind, running its CLI from a directory.
@@ -110,19 +113,22 @@ pub fn run_with_forge(
             )
         })
         .collect();
-    if stage == Stage::PrePush {
-        warnings.extend(check::skipped_needs(gated.iter().copied()));
-    }
+    let skipped = match stage {
+        Stage::PrePush => skipped_needs(&gated),
+        Stage::Pr => Vec::new(),
+    };
     let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, stage == Stage::Pr);
+    let mut waived = 0;
     if stage == Stage::Pr {
-        checked.extend(run_judges(
-            inputs,
-            &repo,
-            &range,
-            &gated,
-            &changed,
-            &mut warnings,
-        ));
+        let mut judged = run_judges(inputs, &repo, &range, &gated, &changed, &mut warnings);
+        for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
+            warnings.push(format!(
+                "judge {id} could not run and is excepted on every path: {}",
+                check::terminal_safe(&reason)
+            ));
+            waived += 1;
+        }
+        checked.extend(judged);
         accept_attachments(
             inputs,
             &repo,
@@ -134,6 +140,7 @@ pub fn run_with_forge(
     }
     let (checked, known) = apply_baseline(checked, &gated, &repo, &baseline);
     let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
+    let excepted = excepted + waived;
     let expired = exceptions
         .into_iter()
         .filter(|exception| !exception.is_live(today))
@@ -146,7 +153,22 @@ pub fn run_with_forge(
         excepted,
         expired,
         warnings,
+        skipped,
     })
+}
+
+/// The gated rules with `[needs]`, which `pre-push` skips, and why.
+fn skipped_needs(gated: &[&Resolved]) -> Vec<(String, String)> {
+    gated
+        .iter()
+        .filter(|resolved| !resolved.rule.needs.is_empty())
+        .map(|resolved| {
+            (
+                resolved.id.clone(),
+                format!("needs {}", needs::describe(&resolved.rule.needs)),
+            )
+        })
+        .collect()
 }
 
 /// Runs the judge rules among `gated` on the range's changed paths. Their
@@ -293,8 +315,9 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
             }
             Outcome::CouldNotRun(reason) => {
                 return Err(Failure::CouldNotRun(anyhow!(
-                    "{}: could not run: {reason}",
-                    item.id
+                    "{}: could not run: {}",
+                    item.id,
+                    check::terminal_safe(&reason)
                 )))
             }
         }
@@ -363,6 +386,11 @@ pub fn proof_validity(rule: &Rule) -> Validity {
 /// their toolchain or model. The gate still runs them.
 pub fn needs_proof(check: &Check) -> bool {
     !matches!(check, Check::Native { .. } | Check::Judge { .. })
+}
+
+/// `<id> skipped: <reason>`, the warning for a rule the stage did not run.
+pub fn skip_warning(id: &str, reason: &str) -> String {
+    format!("{id} skipped: {reason}")
 }
 
 pub fn describe(id: &str, validity: &Validity) -> String {
