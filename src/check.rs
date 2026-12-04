@@ -9,13 +9,15 @@ use crate::needs;
 use crate::registry::Resolved;
 use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
-use crate::sources::git;
+use crate::sources::{git, git_bytes};
 
 /// The project's rule directories. Their `fixtures/bad.*` exist to violate
 /// the rule, so `check` and the gate never scan them.
 pub const RULES_PREFIX: &str = ".oncebitten/rules/";
 /// The local rule layer, treated the same way.
 pub const LOCAL_RULES_PREFIX: &str = ".oncebitten/rules.local/";
+// A visible marker, because GitHub Actions trims leading whitespace before matching `::`.
+const CONTINUATION: &str = "\n  | ";
 
 pub struct Checked {
     pub id: String,
@@ -85,16 +87,24 @@ pub fn git_paths(inputs: &Inputs, repo: &Path, args: &[&str]) -> Result<Vec<Stri
 }
 
 /// Runs `git -c core.quotePath=false <args>` in `repo` and returns the
-/// NUL-separated paths in its output. `args` must include `-z`, so names
+/// NUL-separated paths in its output, untrimmed. `args` must include `-z`, so names
 /// with tabs or newlines arrive intact. Each path is repo-relative and `/`-separated.
+/// A name that is not UTF-8 is an error, so it cannot slip past a rule unchecked.
 pub fn git_names(inputs: &Inputs, repo: &Path, args: &[&str]) -> Result<Vec<String>> {
     let mut full = vec!["-c", "core.quotePath=false"];
     full.extend_from_slice(args);
-    Ok(git(&inputs.vars, repo, &full)?
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-        .collect())
+    git_bytes(&inputs.vars, repo, &full)?
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            String::from_utf8(name.to_vec()).map_err(|_| {
+                anyhow!(
+                    "changed path {:?} is not UTF-8",
+                    String::from_utf8_lossy(name)
+                )
+            })
+        })
+        .collect()
 }
 
 /// One warning per active block rule that declares `[needs]`, for the stages
@@ -130,11 +140,24 @@ pub fn exit_code(checked: &[Checked]) -> i32 {
 }
 
 pub fn format_finding(id: &str, finding: &Finding) -> String {
-    match (&finding.path, finding.line) {
+    terminal_safe(&match (&finding.path, finding.line) {
         (Some(path), Some(line)) => format!("{id}: {}:{line}: {}", path.display(), finding.message),
         (Some(path), None) => format!("{id}: {}: {}", path.display(), finding.message),
         (None, _) => format!("{id}: {}", finding.message),
-    }
+    })
+}
+
+/// `text` with control characters other than `\n` replaced and each
+/// continuation line prefixed, so tool or model output cannot drive a
+/// terminal or start a CI workflow command such as `::error::`.
+pub fn terminal_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => CONTINUATION.to_owned(),
+            c if c.is_control() => char::REPLACEMENT_CHARACTER.to_string(),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {

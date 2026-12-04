@@ -1,4 +1,6 @@
-use oncebitten::engine::judge::{ground, new_side_lines, NewLine, Reported, Source};
+use oncebitten::engine::judge::{
+    ground, new_side_lines, NewLine, Reported, Source, MIN_QUOTE_CHARS,
+};
 
 const DIFF: &str = concat!(
     "diff --git a/src/app.py b/src/app.py\n",
@@ -99,4 +101,35 @@ fn ground_drops_a_quote_on_an_unchanged_context_line() {
 
     assert!(findings.is_empty());
     assert_eq!(dropped, 1);
+}
+
+#[test]
+fn new_side_lines_keeps_reading_a_hunk_past_an_empty_context_line() {
+    let diff = "@@ -1,3 +1,3 @@\n a = 1\n\n-b = 2\n+b = 3\n";
+
+    assert_eq!(
+        new_side_lines(diff),
+        vec![
+            line(1, "a = 1", false),
+            line(2, "", false),
+            line(3, "b = 3", true)
+        ]
+    );
+}
+
+#[test]
+fn ground_drops_a_quote_shorter_than_the_minimum() {
+    let short = "TIMEOUT = 30"
+        .chars()
+        .take(MIN_QUOTE_CHARS - 1)
+        .collect::<String>();
+    let reports = vec![
+        reported("src/app.py", 3, "="),
+        reported("src/app.py", 3, &short),
+    ];
+
+    let (findings, dropped) = ground(reports, &source());
+
+    assert!(findings.is_empty());
+    assert_eq!(dropped, 2);
 }

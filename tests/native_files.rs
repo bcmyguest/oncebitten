@@ -285,3 +285,42 @@ fn check_is_clean_when_no_changed_file_is_in_scope() {
     assert_eq!(code(&output), 0, "{}", common::both(&output));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
 }
+
+#[test]
+fn check_passes_a_committed_name_with_a_leading_space_to_the_native_command() {
+    let repo = Repo::new();
+    repo.write("README.md", "docs\n");
+    repo.add_rule(
+        "lint",
+        &native_toml(&echo_files_command_toml(), "files = [\"**/*.py\"]\n"),
+    );
+    repo.commit_all("baseline");
+    repo.write(" bad.py", "x = 1\n");
+    repo.commit_all("add bad");
+
+    let output = repo.run(&["check", "--base", "HEAD~1"], &[]);
+
+    assert_eq!(code(&output), 1, "{}", common::both(&output));
+    assert!(stdout(&output).contains(" bad.py"), "{}", stdout(&output));
+}
+
+#[test]
+fn a_finding_prints_without_control_characters_or_a_line_starting_a_workflow_command() {
+    let finding = Finding {
+        path: None,
+        line: None,
+        message: "out\u{1b}]8;;x\u{7}\r\n::error::forged\n##ok".to_owned(),
+        text: None,
+    };
+
+    let printed = oncebitten::check::format_finding("lint", &finding);
+
+    assert!(
+        !printed.chars().any(|c| c.is_control() && c != '\n'),
+        "{printed:?}"
+    );
+    assert!(
+        printed.lines().skip(1).all(|line| line.starts_with("  | ")),
+        "{printed:?}"
+    );
+}

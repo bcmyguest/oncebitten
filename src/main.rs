@@ -1234,7 +1234,11 @@ fn report_checks(checked: &[Checked]) -> i32 {
                     println!("{}", check::format_finding(&item.id, finding));
                 }
             }
-            Outcome::CouldNotRun(reason) => eprintln!("{}: could not run: {reason}", item.id),
+            Outcome::CouldNotRun(reason) => eprintln!(
+                "{}: could not run: {}",
+                item.id,
+                check::terminal_safe(reason)
+            ),
         }
     }
     check::exit_code(checked)
