@@ -194,7 +194,8 @@ pub struct Rejection {
 
 /// What a `triage_runs` row records. `Started` spends one run of the daily
 /// budget; `SkippedBudget` marks a capture that spawned nothing; `SpawnFailed`
-/// marks a run that never started and so spends nothing.
+/// marks a run that never started and so spends nothing. A failed run's row
+/// holds [`TRIAGE_FAILED_PREFIX`] and its error instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriageOutcome {
     Started,
@@ -215,6 +216,10 @@ impl TriageOutcome {
 /// Prefix of the `triage_runs.outcome` a failed background run writes; the
 /// error text follows it.
 pub const TRIAGE_FAILED_PREFIX: &str = "failed: ";
+/// Failed runs a day that give their budget slot back; each later failure
+/// counts, so a host that always fails starts at most `max_per_day` plus this
+/// many background runs a day.
+pub const TRIAGE_FREE_FAILURES: i64 = 3;
 /// Longest error text stored with a failed run, in characters.
 const TRIAGE_ERROR_MAX_CHARS: usize = 300;
 
@@ -1015,8 +1020,9 @@ impl Store {
     }
 
     /// Records that a triage run of `cluster` failed with `error`, on one line
-    /// cut to [`TRIAGE_ERROR_MAX_CHARS`]. This is a row of its own: the run's
-    /// `started` row stays, so the failure still spends the daily budget.
+    /// cut to [`TRIAGE_ERROR_MAX_CHARS`]. When the cluster's latest row is the
+    /// run's `started` row, the failure rewrites it in place and keeps its `ts`,
+    /// so the run gives its budget slot back; otherwise it adds a row.
     pub fn record_triage_failure(
         &self,
         cluster: &str,
@@ -1026,10 +1032,26 @@ impl Store {
     ) -> Result<()> {
         let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
         let text: String = line.chars().take(TRIAGE_ERROR_MAX_CHARS).collect();
-        self.conn.execute(
-            "INSERT INTO triage_runs (ts, cluster, host, outcome) VALUES (?1, ?2, ?3, ?4)",
-            params![ts, cluster, host, format!("{TRIAGE_FAILED_PREFIX}{text}")],
-        )?;
+        let outcome = format!("{TRIAGE_FAILED_PREFIX}{text}");
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let latest: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, outcome FROM triage_runs WHERE cluster = ?1 ORDER BY id DESC LIMIT 1",
+                [cluster],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match latest {
+            Some((id, started)) if started == TriageOutcome::Started.as_str() => tx.execute(
+                "UPDATE triage_runs SET host = ?2, outcome = ?3 WHERE id = ?1",
+                params![id, host, outcome],
+            )?,
+            _ => tx.execute(
+                "INSERT INTO triage_runs (ts, cluster, host, outcome) VALUES (?1, ?2, ?3, ?4)",
+                params![ts, cluster, host, outcome],
+            )?,
+        };
+        tx.commit()?;
         Ok(())
     }
 
@@ -1069,11 +1091,7 @@ impl Store {
         max: u32,
     ) -> Result<Option<i64>> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let spent: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM triage_runs WHERE outcome = ?1 AND ts >= ?2",
-            params![TriageOutcome::Started.as_str(), since],
-            |row| row.get(0),
-        )?;
+        let spent = triage_spent(&tx, since)?;
         if !within_budget(spent, max) {
             return Ok(None);
         }
@@ -1095,13 +1113,10 @@ impl Store {
         Ok(())
     }
 
-    /// Triage runs started at or after `since` (ms). Skipped rows do not count.
+    /// Budget spent at or after `since` (ms): `started` rows, plus failed rows
+    /// past the first [`TRIAGE_FREE_FAILURES`]. Skipped rows do not count.
     pub fn triage_runs_since(&self, since: i64) -> Result<i64> {
-        Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM triage_runs WHERE outcome = ?1 AND ts >= ?2",
-            params![TriageOutcome::Started.as_str(), since],
-            |row| row.get(0),
-        )?)
+        triage_spent(&self.conn, since)
     }
 
     /// The repo an event was captured in, or `None` for an unknown id or an
@@ -1303,6 +1318,24 @@ pub fn day_start_ms(now_ms: i64, zone: &TimeZone) -> Result<i64> {
     let date = now.to_zoned(zone.clone()).date();
     let midnight = date.at(0, 0, 0, 0).to_zoned(zone.clone())?;
     Ok(midnight.timestamp().as_millisecond())
+}
+
+/// The budget `triage_runs_since` reports, on `conn` so a claim counts inside
+/// its own transaction.
+fn triage_spent(conn: &Connection, since: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(outcome = ?1), 0) \
+           + MAX(0, COALESCE(SUM(substr(outcome, 1, ?3) = ?4), 0) - ?5) \
+         FROM triage_runs WHERE ts >= ?2",
+        params![
+            TriageOutcome::Started.as_str(),
+            since,
+            TRIAGE_FAILED_PREFIX.len() as i64,
+            TRIAGE_FAILED_PREFIX,
+            TRIAGE_FREE_FAILURES,
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 /// Whether `spent` triage runs leave room under the daily `max`.
