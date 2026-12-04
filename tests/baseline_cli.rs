@@ -139,12 +139,26 @@ require_changed = ["docs/diagram.md"]
     let output = repo.run(&["baseline", "update"], &[]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("git-fails fired and was not baselined"),
-        "{}",
-        both(&output)
-    );
+    assert!(!both(&output).contains("git-fails"), "{}", both(&output));
     assert_eq!(read_baseline(&repo), json!({ "entries": [] }));
+}
+
+#[test]
+fn update_succeeds_when_a_native_rule_cannot_run() {
+    let repo = utcnow_repo();
+    repo.add_rule(
+        "missing-tool",
+        &NATIVE
+            .replace("git-fails", "missing-tool")
+            .replace("\"git\", \"--no-such-flag\"", "\"oncebitten-no-such-tool\""),
+    );
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    repo.commit_all("rules");
+
+    let output = repo.run(&["baseline", "update"], &[]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(read_baseline(&repo)["entries"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -165,10 +179,10 @@ fn update_writes_nothing_when_a_rule_could_not_run() {
     let repo = utcnow_repo();
     repo.add_rule(
         "broken",
-        &NATIVE
-            .replace("git-fails", "broken")
-            .replace("\"git\"", "\"oncebitten-no-such-program\""),
+        "id = \"broken\"\ndescription = \"unparseable check\"\nmode = \"block\"\n\
+         status = \"active\"\nengine = \"ast-grep\"\nlanguage = \"python\"\n",
     );
+    repo.write(".oncebitten/rules/broken/check.yml", "rule: [\n");
     repo.commit_all("broken");
 
     let output = repo.run(&["baseline", "update"], &[]);
