@@ -18,6 +18,7 @@ use oncebitten::gate_sarif;
 use oncebitten::hits;
 use oncebitten::hooks::{self, Scope};
 use oncebitten::host::Host;
+use oncebitten::init;
 use oncebitten::lifecycle;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded};
@@ -78,6 +79,18 @@ enum Command {
     Proposals {
         #[command(subcommand)]
         action: ProposalsAction,
+    },
+    /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
+    Init {
+        /// Write without asking
+        #[arg(long)]
+        yes: bool,
+        /// Personal mode: add `.oncebitten/` to `.git/info/exclude` so the config stays out of git
+        #[arg(long)]
+        personal: bool,
+        /// Print the plan and write nothing
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
     },
     /// Inspect the layered configuration
     Config {
@@ -351,6 +364,11 @@ fn main() -> Result<()> {
         Command::Evidence { action } => run_evidence(action),
         Command::Triage { id, host, queue } => run_triage(&id, host.as_deref(), queue),
         Command::Proposals { action } => run_proposals(action),
+        Command::Init {
+            yes,
+            personal,
+            dry_run,
+        } => run_init(yes, personal, dry_run),
         Command::Config { action } => run_config(action),
         Command::Hooks { action } => run_hooks(action),
         Command::Rules { action } => run_rules(action),
@@ -376,6 +394,88 @@ fn main() -> Result<()> {
             local,
         } => run_replay(rule.as_deref(), stale, checker, gateway, local),
     }
+}
+
+fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
+    if let Err(error) = init_repo(yes, personal, dry_run) {
+        eprintln!("oncebitten init: {error:#}");
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    let root = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let plan = init::plan(&root);
+    if plan.tools.is_empty() {
+        println!("detected: nothing");
+    }
+    for tool in &plan.tools {
+        println!("detected: {} ({})", tool.name, tool.evidence);
+    }
+    for preset in &plan.presets {
+        println!("preset: {} for {}", preset.id, preset.reason);
+    }
+    for note in &plan.notes {
+        println!("note: {note}");
+    }
+    let config_path = init::config_path(&root);
+    let existing = match std::fs::read_to_string(&config_path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context(format!("reading {}", config_path.display())),
+    };
+    let ids: Vec<&str> = plan.presets.iter().map(|preset| preset.id).collect();
+    let config = init::merged_config(existing.as_deref(), &ids)?;
+    let personal =
+        personal || (!yes && !dry_run && confirm("Personal mode: keep .oncebitten/ out of git?")?);
+    let exclude = if personal {
+        if init::project_dir_tracked(&inputs, &root)? {
+            eprintln!("warning: git already tracks files in .oncebitten/; the exclude line does not untrack them");
+        }
+        let path = init::exclude_path(&inputs, &root)?;
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        init::excluded(&current).map(|text| (path, text))
+    } else {
+        None
+    };
+    if config.is_none() && exclude.is_none() {
+        println!("nothing to write");
+        return Ok(());
+    }
+    let verb = if dry_run { "would write" } else { "write" };
+    if let Some((_, added)) = &config {
+        println!(
+            "{verb}: {} rules.use_examples += {}",
+            config_path.display(),
+            added.join(", ")
+        );
+    }
+    if let Some((path, _)) = &exclude {
+        println!("{verb}: {} += {}", path.display(), init::PERSONAL_EXCLUDE);
+    }
+    if dry_run || !(yes || confirm("Write these files?")?) {
+        return Ok(());
+    }
+    if let Some((text, _)) = &config {
+        init::write(&config_path, text)?;
+    }
+    if let Some((path, text)) = &exclude {
+        init::write(path, text)?;
+    }
+    println!("done; next: oncebitten doctor, then oncebitten check");
+    Ok(())
+}
+
+/// Asks a yes/no question on stderr; anything but `y` or `yes`, end of input included, is no.
+fn confirm(question: &str) -> Result<bool> {
+    eprint!("{question} [y/N] ");
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .context("reading the answer")?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 fn run_triage(id: &str, host: Option<&str>, queue: bool) -> Result<()> {

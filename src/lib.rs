@@ -16,6 +16,7 @@ pub mod gate_sarif;
 pub mod hits;
 pub mod hooks;
 pub mod host;
+pub mod init;
 #[cfg(feature = "intent")]
 pub mod intent;
 pub mod lifecycle;

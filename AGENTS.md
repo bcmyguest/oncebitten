@@ -34,11 +34,12 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/baseline.rs`: `.oncebitten/baseline.json` and the gitignored `baseline.local.json` (entries of `local/` rules) entries, matching, reading (union outside CI) and writing. `gate::current_baseline` backs `baseline update`.
 - `src/exceptions.rs`: `.oncebitten/exceptions.toml`: parsing, expiry, matching findings, appending entries. Applied by `check`, `gate` and `baseline update`.
 - `src/lifecycle.rs`: `rules retire` and `rules rollback`: in-place `rule.toml` status edits for project and local rules.
+- `src/init.rs`: `oncebitten init` tool detection, preset choice, config merge and personal-mode exclude line. `tests/init.rs` covers it.
 - `src/doctor.rs`: `oncebitten doctor` read-only checks. Reuses the config, lockfile, rule, proof, exception, hook and store loaders.
 - `src/forge.rs`: `Forge` trait (find open PR, open PR, read PR text) with `gh`, `glab` and `az repos` backends, chosen from the `forge` key or the `origin` remote. `tests/support/fake_forge.rs`: the `fake-forge` test binary, copied as `gh`, `glab` or `az`. `tests/forge.rs` covers it. `tests/support/fake_host.rs`: the `fake-host` test binary, copied as `claude` (`claude.cmd` on Windows); `tests/triage_cli_host.rs` runs the CLI against it.
 - `src/delivery.rs`: `proposals deliver` (PR commit or rules-repo branch). `tests/delivery.rs` covers it. `docs/proposals.md` has the flow.
 - `src/attachments.rs`: pure matcher for attachment links in PR text; `gate pr` uses it for diff rules. `tests/gate_attachments.rs`.
-- `src/main.rs`: CLI (`config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`).
+- `src/main.rs`: CLI (`init`, `config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`).
 - `src/lib.rs`: library root.
 - `src/store.rs`: SQLite event store (`events`, `signals`, `rejections`, `proposals`, `decisions`, `steer_pending`). Events expire; see `docs/evidence.md`.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.
