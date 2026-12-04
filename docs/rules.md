@@ -167,6 +167,29 @@ Every rule with `[needs]` is skipped by `gate pre-push` and `check`, which print
 
 Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with valid globs, `mode = "block"` and `[needs].model`. An unknown model, a `network` entry without a port, `model` on a non-judge rule, `[needs]` on an ast-grep, diff or steer rule, and `rubric` or `files` on a non-judge rule are errors.
 
+## Init
+
+`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example: those need a committed proof in CI (see [gate.md](gate.md)).
+
+| Tool | Found by | Preset |
+|---|---|---|
+| ruff | `ruff.toml`, `.ruff.toml`, `[tool.ruff]` in `pyproject.toml`, or `ruff` in the pre-commit config | `py-complexity`, `py-banned-api` |
+| import-linter | `.importlinter`, `[importlinter]` in `setup.cfg`, or `[tool.importlinter]` in `pyproject.toml` | `py-acyclic-siblings` when the config names an `acyclic-siblings` contract; otherwise a note |
+| clippy | `Cargo.toml`, `clippy.toml` or `.clippy.toml` | `rust-no-unwrap` |
+| eslint | `eslint.config.*`, `.eslintrc*`, or `"eslint"` in `package.json` | none; a note |
+| pre-commit or prek | `.pre-commit-config.yaml`, `.pre-commit-config.yml` or `prek.toml` | none; a note when it lacks the `oncebitten-gate` hook |
+| python, node | `pyproject.toml`, `package.json` | none |
+
+Personal mode adds `.oncebitten/` to the repository's `info/exclude` (`git rev-parse --git-path info/exclude`), so the config and rules stay out of git on this clone. Files git already tracks there stay tracked; `init` warns.
+
+Without flags, `init` asks whether to use personal mode, prints the files it would change and asks before writing; an answer other than `y` or `yes` writes nothing.
+
+| Flag | Effect |
+|---|---|
+| `--yes` | Write without asking; personal mode only with `--personal` |
+| `--personal` | Personal mode, without asking |
+| `--dry-run` | Print the plan and write nothing; conflicts with `--yes` |
+
 ## Local rules
 
 `.oncebitten/rules.local/<id>/` is your own rule layer. The rule directory format is the same as a project rule's. `rules sync` and a triage draft write add `rules.local/` and `baseline.local.json` to `.oncebitten/.gitignore`, so neither is committed. A source named `local` is a config error: the name is reserved.
@@ -196,6 +219,7 @@ Git runs through the `git` binary.
 
 | Command | Does | Exit |
 |---|---|---|
+| `oncebitten init [--yes] [--personal] [--dry-run]` | Detect the repository's tools and enable the shipped presets that fit (see [Init](#init)) | 0 written, nothing to write, or declined; 2 not a git repository or an unreadable config |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
 | `oncebitten rules list [--ci]` | Print `id  mode  status  origin` per rule | 0; 1 on rule errors; 2 when the check cannot run |
