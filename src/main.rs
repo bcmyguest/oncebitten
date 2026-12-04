@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -15,6 +16,7 @@ use oncebitten::forge;
 use oncebitten::gate::{self, Stage};
 use oncebitten::gate_json;
 use oncebitten::gate_sarif;
+use oncebitten::harvest;
 use oncebitten::hits;
 use oncebitten::hooks::{self, Scope};
 use oncebitten::host::Host;
@@ -77,11 +79,17 @@ enum Command {
         #[arg(long, hide = true)]
         queue: bool,
     },
-    /// Read a pull request's review comments now, record their recurring themes as evidence and queue proposals; exit 0 done, 2 error
+    /// Read review comments now, record their recurring themes as evidence and queue proposals: one pull request, or without a number every pull request closed since the last harvest; exit 0 done, 2 error
     ReviewComments {
-        /// Pull request number on the `origin` forge
-        pr: u64,
-        /// Print the themes and write nothing
+        /// Pull request number on the `origin` forge; omit to harvest closed pull requests
+        pr: Option<u64>,
+        /// Harvest pull requests closed since `<N>d`, `<N>w`, a date or an RFC 3339 timestamp, instead of since the cursor (first harvest: 90 days)
+        #[arg(long, conflicts_with = "pr")]
+        since: Option<String>,
+        /// Read at most this many pull requests, oldest first; the next harvest goes on from there
+        #[arg(long, conflicts_with = "pr")]
+        limit: Option<usize>,
+        /// Print the themes and write nothing, not even the cursor
         #[arg(long)]
         dry_run: bool,
     },
@@ -390,7 +398,12 @@ fn main() -> Result<()> {
         }
         Command::Evidence { action } => run_evidence(action),
         Command::Triage { id, host, queue } => run_triage(&id, host.as_deref(), queue),
-        Command::ReviewComments { pr, dry_run } => run_review_comments(pr, dry_run),
+        Command::ReviewComments {
+            pr,
+            since,
+            limit,
+            dry_run,
+        } => run_review_comments(pr, since.as_deref(), limit, dry_run),
         Command::Proposals { action } => run_proposals(action),
         Command::Init {
             yes,
@@ -734,15 +747,106 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Reads pull request `pr`'s comments through the forge CLI, keeps them in
-/// memory only, and records the themes. Expired evidence goes first.
-fn run_review_comments(pr: u64, dry_run: bool) -> Result<()> {
+/// What every pull request of one `review-comments` run shares. `store` is
+/// None in a dry run.
+struct ReviewRun<'a> {
+    inputs: &'a Inputs,
+    repo: &'a Path,
+    forge: &'a dyn forge::Forge,
+    tracked: &'a BTreeSet<String>,
+    store: Option<&'a Store>,
+    prove: &'a dyn Fn(&Rule) -> proof::Replayed,
+    now: i64,
+}
+
+/// Reads one pull request's review comments, or harvests every pull request
+/// closed in the window, through the forge CLI. Comments stay in memory.
+/// Expired evidence goes first.
+fn run_review_comments(
+    pr: Option<u64>,
+    since: Option<&str>,
+    limit: Option<usize>,
+    dry_run: bool,
+) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
     let loaded = config::load(&inputs)?;
     let kind = forge::select(loaded.config.forge, forge::origin_url(&repo)?.as_deref())?;
-    let comments = forge::backend(kind, &repo).review_comments(pr)?;
-    let themes = reviews::themes(&comments, &reviews::tracked_paths(&repo)?);
+    let backend = forge::backend(kind, &repo);
+    let tracked = reviews::tracked_paths(&repo)?;
+    let now = now_millis()?;
+    let store = if dry_run {
+        None
+    } else {
+        let store = open_store(&inputs)?;
+        store.expire(now - i64::from(loaded.config.evidence.ttl_days) * capture::DAY_MS)?;
+        Some(store)
+    };
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let run = ReviewRun {
+        inputs: &inputs,
+        repo: &repo,
+        forge: backend.as_ref(),
+        tracked: &tracked,
+        store: store.as_ref(),
+        prove: &prove,
+        now,
+    };
+    match pr {
+        Some(pr) => review_one(&run, pr),
+        None => review_harvest(&run, since, limit),
+    }
+}
+
+/// Reads the pull requests closed in the harvest window, oldest first, and
+/// moves the cursor past each one read. A failure stops the harvest; the
+/// next run resumes after the last pull request read.
+fn review_harvest(run: &ReviewRun, since: Option<&str>, limit: Option<usize>) -> Result<()> {
+    let source = reviews::source(run.repo)?;
+    let cursor = match run.store {
+        Some(store) => store.review_cursor(&source)?,
+        None => read_only_review_cursor(run.inputs, &source)?,
+    };
+    let cursor = cursor.map(|(closed_ms, pr)| harvest::Cursor { closed_ms, pr });
+    let since_ms = since
+        .map(|text| harvest::parse_since(text, run.now))
+        .transpose()?;
+    let window = harvest::window(since_ms, cursor, run.now);
+    let bound = harvest::search_bound(window.from_ms)?;
+    let pending = harvest::pending(&run.forge.closed_prs(&bound)?, window, limit);
+    match window.after {
+        Some(after) => println!(
+            "{source}: {} pull requests closed after #{} ({bound})",
+            pending.len(),
+            after.pr
+        ),
+        None => println!(
+            "{source}: {} pull requests closed since {bound}",
+            pending.len()
+        ),
+    }
+    for pr in pending {
+        review_one(run, pr.number)?;
+        if let Some(store) = run.store {
+            store.advance_review_cursor(&source, pr.closed_ms, pr.number)?;
+        }
+    }
+    Ok(())
+}
+
+/// The harvest cursor without creating, migrating or writing the store.
+fn read_only_review_cursor(inputs: &Inputs, source: &str) -> Result<Option<(i64, u64)>> {
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    match store::probe(&path)? {
+        store::Probe::Current => Store::open_read_only(&path)?.review_cursor(source),
+        _ => Ok(None),
+    }
+}
+
+fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
+    let comments = run.forge.review_comments(pr)?;
+    let themes = reviews::themes(&comments, run.tracked);
     let reviewers = comments.iter().filter(|c| reviews::is_reviewer(c)).count();
     println!(
         "PR #{pr}: {} comments, {} from reviewers, {} themes",
@@ -750,18 +854,15 @@ fn run_review_comments(pr: u64, dry_run: bool) -> Result<()> {
         reviewers,
         themes.len()
     );
-    if dry_run {
+    let Some(store) = run.store else {
         for theme in &themes {
             println!("{:<10}  {}", theme.tool(), theme.text);
         }
         return Ok(());
-    }
-    let store = open_store(&inputs)?;
-    let now = now_millis()?;
-    store.expire(now - i64::from(loaded.config.evidence.ttl_days) * capture::DAY_MS)?;
-    let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
-    let learned = reviews::learn(&store, &inputs, &repo, pr, &comments, &themes, &prove, now)?;
+    };
+    let learned = reviews::learn(
+        store, run.inputs, run.repo, pr, &comments, &themes, run.prove, run.now,
+    )?;
     if !learned.is_empty() {
         println!(
             "{:<10}  {:<3}  {:<12}  {:<15}  text",

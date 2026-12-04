@@ -23,6 +23,9 @@ const GH_REVIEW_ENDPOINTS: [&str; 3] = [
     "repos/{owner}/{repo}/issues/{n}/comments",
     "repos/{owner}/{repo}/pulls/{n}/reviews",
 ];
+/// `closed_prs` asks for this many pull requests and fails when it gets them
+/// all, rather than drop the oldest.
+pub const CLOSED_FETCH_CAP: usize = 1000;
 /// Projects each comment to the fields `ReviewComment` reads, one JSON object
 /// per line, so the rest of the payload never reaches oncebitten.
 const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), \
@@ -94,6 +97,13 @@ pub struct ReviewComment {
     pub bot: bool,
 }
 
+/// A merged or closed pull request and when it closed, as unix ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedPr {
+    pub number: u64,
+    pub closed_ms: i64,
+}
+
 pub trait Forge {
     /// The open pull request whose source branch is `branch`, if any.
     fn find_open(&self, branch: &str) -> Result<Option<Pr>>;
@@ -104,6 +114,12 @@ pub trait Forge {
     fn review_comments(&self, number: u64) -> Result<Vec<ReviewComment>> {
         let _ = number;
         bail!("reading review comments is implemented for GitHub (`gh`) only")
+    }
+    /// Every merged or closed pull request that closed at or after `since`,
+    /// an RFC 3339 UTC timestamp in whole seconds.
+    fn closed_prs(&self, since: &str) -> Result<Vec<ClosedPr>> {
+        let _ = since;
+        bail!("listing closed pull requests is implemented for GitHub (`gh`) only")
     }
 }
 
@@ -246,6 +262,13 @@ struct GhPr {
 }
 
 #[derive(Deserialize)]
+struct GhClosed {
+    number: u64,
+    #[serde(rename = "closedAt")]
+    closed_at: String,
+}
+
+#[derive(Deserialize)]
 struct GhView {
     body: String,
     comments: Vec<GhComment>,
@@ -314,6 +337,43 @@ impl Forge for GitHub {
             }
         }
         Ok(out)
+    }
+
+    fn closed_prs(&self, since: &str) -> Result<Vec<ClosedPr>> {
+        let search = format!("closed:>={since}");
+        let cap = CLOSED_FETCH_CAP.to_string();
+        let text = self.0.run(&[
+            "pr",
+            "list",
+            "--state",
+            "closed",
+            "--search",
+            &search,
+            "--json",
+            "number,closedAt",
+            "--limit",
+            &cap,
+        ])?;
+        let prs: Vec<GhClosed> = serde_json::from_str(&text).context("parsing gh pr list")?;
+        if prs.len() >= CLOSED_FETCH_CAP {
+            bail!(
+                "{CLOSED_FETCH_CAP} or more pull requests closed since {since}; pass a later --since"
+            );
+        }
+        prs.into_iter()
+            .map(|pr| {
+                let closed: jiff::Timestamp = pr.closed_at.parse().with_context(|| {
+                    format!(
+                        "PR #{}: closedAt `{}` is not a timestamp",
+                        pr.number, pr.closed_at
+                    )
+                })?;
+                Ok(ClosedPr {
+                    number: pr.number,
+                    closed_ms: closed.as_millisecond(),
+                })
+            })
+            .collect()
     }
 }
 

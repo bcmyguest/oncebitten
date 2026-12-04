@@ -9,6 +9,66 @@ oncebitten review-comments 57             # record themes, queue proposals
 
 The command reads the PR through `gh api` (inline comments, top-level comments and review summaries). GitLab and Azure DevOps exit 2 with "reading review comments is implemented for GitHub (`gh`) only". Exit 0 done, 2 error.
 
+## Harvest closed pull requests
+
+Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls.
+
+```sh
+oncebitten review-comments --dry-run            # list the window and its themes, write nothing
+oncebitten review-comments                      # since the cursor; a first harvest reads 90 days
+oncebitten review-comments --since 30d          # or 2w, 2026-11-01, 2026-11-01T12:00:00Z
+oncebitten review-comments --limit 20           # the 20 oldest; the next run goes on from there
+```
+
+| Run | Window |
+| --- | --- |
+| first, no `--since` | pull requests closed in the last 90 days |
+| later, no `--since` | pull requests closed after the cursor |
+| `--since <when>` | pull requests closed at or after `<when>`, cursor ignored; `<N>d` and `<N>w` count back from now, a date is its UTC midnight |
+
+The list comes from `gh pr list --state closed --search "closed:>=<time>" --json number,closedAt`. When 1000 or more pull requests match, the command exits 2 and asks for a later `--since` instead of dropping the oldest.
+
+The cursor is one row per repo source (the `origin` URL without credentials) in the `review_cursors` table of the events database: the close time and number of the last pull request read. It holds no comment text and never expires. After each pull request is read, the cursor moves to it, and it only moves forward, so a rerun with no new closed pull requests reads nothing, and a failed run resumes after the last pull request it read. `--dry-run` reads the cursor and writes nothing. Rereading a pull request through `--since` is harmless: its comments are already recorded.
+
+The output depends only on the forge's answers, the cursor and the clock (for `<N>d` and `<N>w`). Comments added to a pull request after the harvest read it are missed; `oncebitten review-comments <pr>` reads them.
+
+The Claude Code plugin ships the `/oncebitten:harvest-reviews` skill: it previews, harvests and walks the user through the queued proposals, and never accepts one without the user's word.
+
+## Schedule a harvest
+
+The evidence store and the proposal queue live on the machine that runs the command, so schedule the harvest there, in a checkout whose `gh` is signed in. A CI runner would lose both after the job. Kodus runs Saturday at midnight; so do these.
+
+cron (`crontab -e`; cron's `PATH` is short, so name the binaries' directories):
+
+```
+0 0 * * 6 cd /path/to/repo && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin oncebitten review-comments >> $HOME/.local/state/oncebitten-harvest.log 2>&1
+```
+
+systemd user timer, `~/.config/systemd/user/oncebitten-harvest.service` and `.timer`:
+
+```ini
+# oncebitten-harvest.service
+[Service]
+Type=oneshot
+WorkingDirectory=%h/path/to/repo
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/oncebitten review-comments
+
+# oncebitten-harvest.timer
+[Timer]
+OnCalendar=Sat 00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user enable --now oncebitten-harvest.timer
+```
+
+`Persistent=true` runs a missed harvest at the next boot; the cursor lets a late run miss nothing. `ExecStart` needs the absolute path: systemd does not search `Environment=PATH`. On macOS, a launchd agent with `StartCalendarInterval` runs the same command. A scheduled harvest only queues: review the proposals with `oncebitten proposals list`, or ask the agent to run the skill.
+
 ## What it keeps
 
 Comment bodies stay in memory. The store keeps one evidence event per theme:

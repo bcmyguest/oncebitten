@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS steer_pending (
     PRIMARY KEY (session, rule)
 );
 ";
+/// The last pull request a `review-comments` harvest read, per repo source:
+/// its close time and number. Never expires; it holds no comment text.
+const REVIEW_CURSORS: &str = "
+CREATE TABLE IF NOT EXISTS review_cursors (
+    repo TEXT PRIMARY KEY,
+    closed_ms INTEGER NOT NULL,
+    pr INTEGER NOT NULL
+);
+";
 const DELIVERY_COLUMNS: [&str; 3] = ["target", "commit_sha", "pr_url"];
 /// Columns `proposals list` and `show` read the baseline hits from. Databases
 /// created before they existed get each one on open, as `add_hits_columns`.
@@ -409,6 +418,7 @@ impl Store {
         migrate(&conn)?;
         conn.execute_batch(QUEUE)?;
         conn.execute_batch(STEER_PENDING)?;
+        conn.execute_batch(REVIEW_CURSORS)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -733,6 +743,41 @@ impl Store {
         tx.execute("DELETE FROM steer_pending WHERE session = ?1", [session])?;
         tx.commit()?;
         Ok(rules)
+    }
+
+    /// The harvest cursor of `repo`: close time (unix ms) and number of the
+    /// last pull request harvested. None before the first harvest, and in a
+    /// read-only store written before the table existed.
+    pub fn review_cursor(&self, repo: &str) -> Result<Option<(i64, u64)>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_cursors')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        let row: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT closed_ms, pr FROM review_cursors WHERE repo = ?1",
+                [repo],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(closed_ms, pr)| (closed_ms, pr.unsigned_abs())))
+    }
+
+    /// Moves `repo`'s harvest cursor to (`closed_ms`, `pr`) when that is later
+    /// than the stored one; an earlier position leaves it as it is.
+    pub fn advance_review_cursor(&self, repo: &str, closed_ms: i64, pr: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO review_cursors (repo, closed_ms, pr) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(repo) DO UPDATE SET closed_ms = excluded.closed_ms, pr = excluded.pr \
+             WHERE (excluded.closed_ms, excluded.pr) > (review_cursors.closed_ms, review_cursors.pr)",
+            params![repo, closed_ms, i64::try_from(pr)?],
+        )?;
+        Ok(())
     }
 
     /// Queues a triage result. Returns false when the cluster already has one.
