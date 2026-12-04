@@ -43,7 +43,8 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/delivery.rs`: `proposals deliver` (PR commit or rules-repo branch). `tests/delivery.rs` covers it. `docs/proposals.md` has the flow.
 - `src/attachments.rs`: pure matcher for attachment links in PR text; `gate pr` uses it for diff rules. `tests/gate_attachments.rs`.
 - `src/precision.rs`: judge precision: cases from a rule's fixtures and corpus, scores, `precision.json`, and the gate `gate pr` and `doctor` apply. `src/engine/decide.rs`: the `hs-decide` judge backend (`POST /v1/systemone`). `bench/judge/Dockerfile`: the CPU hs-decide-1-flash server. `tests/judge_precision.rs` covers them with a fake server.
-- `src/main.rs`: CLI (`init`, `config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`, `judge eval`).
+- `src/suggest.rs`: `oncebitten suggest`: guidance files, rule summaries, the prompt and schema, the read-only claude and codex calls, candidate parsing, duplicate checks and queueing as `suggestion` evidence. `tests/suggest_cli.rs` runs the CLI against the `fake-host` binary; `docs/suggest.md` has the flow.
+- `src/main.rs`: CLI (`init`, `suggest`, `config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`, `judge eval`).
 - `src/lib.rs`: library root.
 - `src/store.rs`: SQLite event store (`events`, `signals`, `rejections`, `proposals`, `decisions`, `steer_pending`). Events expire; see `docs/evidence.md`.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.
