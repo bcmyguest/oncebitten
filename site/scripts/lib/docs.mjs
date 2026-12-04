@@ -61,6 +61,13 @@ export const PAGES = [
     description: 'One-shot host verdicts on an evidence cluster, hooks-off proof and host support.',
   },
   {
+    slug: 'review-comments',
+    source: 'docs/review-comments.md',
+    group: 'Guides',
+    title: 'Review comments',
+    description: 'Recurring review comment themes as evidence and rule proposals.',
+  },
+  {
     slug: 'proposals',
     source: 'docs/proposals.md',
     group: 'Guides',

@@ -16,6 +16,18 @@ const AZURE_HOST_SUFFIX: &str = ".visualstudio.com";
 const GH: &str = "gh";
 const GLAB: &str = "glab";
 const AZ: &str = "az";
+/// The `gh api` endpoints that hold a pull request's review text: inline
+/// review comments, top-level comments and review summaries.
+const GH_REVIEW_ENDPOINTS: [&str; 3] = [
+    "repos/{owner}/{repo}/pulls/{n}/comments",
+    "repos/{owner}/{repo}/issues/{n}/comments",
+    "repos/{owner}/{repo}/pulls/{n}/reviews",
+];
+/// Projects each comment to the fields `ReviewComment` reads, one JSON object
+/// per line, so the rest of the payload never reaches oncebitten.
+const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), \
+     path: .path, line: (.line // .original_line), hunk: .diff_hunk, \
+     author: (.user.login // \"\"), bot: (.user.type == \"Bot\")}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,11 +76,35 @@ pub struct PrText {
     pub comments: Vec<String>,
 }
 
+/// One review comment as the forge returns it. `path`, `line` and `hunk` are
+/// set on inline comments only; `hunk` is the diff hunk ending at `line`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ReviewComment {
+    pub id: String,
+    pub body: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub line: Option<u64>,
+    #[serde(default)]
+    pub hunk: Option<String>,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub bot: bool,
+}
+
 pub trait Forge {
     /// The open pull request whose source branch is `branch`, if any.
     fn find_open(&self, branch: &str) -> Result<Option<Pr>>;
     fn open(&self, pr: &NewPr) -> Result<Pr>;
     fn read(&self, number: u64) -> Result<PrText>;
+    /// Every review comment, top-level comment and review summary on pull
+    /// request `number`.
+    fn review_comments(&self, number: u64) -> Result<Vec<ReviewComment>> {
+        let _ = number;
+        bail!("reading review comments is implemented for GitHub (`gh`) only")
+    }
 }
 
 /// The host part of a git remote URL: `https://host/...`, `ssh://user@host/...`
@@ -261,6 +297,23 @@ impl Forge for GitHub {
             description: view.body,
             comments: view.comments.into_iter().map(|c| c.body).collect(),
         })
+    }
+
+    fn review_comments(&self, number: u64) -> Result<Vec<ReviewComment>> {
+        let mut out = Vec::new();
+        for endpoint in GH_REVIEW_ENDPOINTS {
+            let endpoint = endpoint.replace("{n}", &number.to_string());
+            let text = self
+                .0
+                .run(&["api", "--paginate", &endpoint, "--jq", GH_REVIEW_JQ])?;
+            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                out.push(
+                    serde_json::from_str(line)
+                        .with_context(|| format!("parsing gh api {endpoint}"))?,
+                );
+            }
+        }
+        Ok(out)
     }
 }
 

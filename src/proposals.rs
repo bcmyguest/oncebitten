@@ -488,6 +488,12 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
             rule.status.as_str()
         );
     }
+    if matches!(rule.check, Check::Judge { .. }) {
+        bail!(
+            "rule `{}` is a judge rule; it stays proposed until its precision gate passes (roadmap step 16)",
+            rule.id
+        );
+    }
     match proof::validity(&rule) {
         Validity::Valid => {}
         Validity::Missing => {

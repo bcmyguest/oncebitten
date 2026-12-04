@@ -608,3 +608,58 @@ fn the_prompt_documents_the_prompt_steer_draft() {
         .unwrap()
         .contains(&"prompt".into()));
 }
+
+fn judge_draft() -> serde_json::Value {
+    let draft = with(diff_draft(), "engine", "judge".into());
+    let draft = with(draft, "when_changed", serde_json::Value::Null);
+    let draft = with(draft, "require_changed", serde_json::Value::Null);
+    let draft = with(
+        draft,
+        "rubric",
+        "Explain why a constant has its value.".into(),
+    );
+    let draft = with(draft, "files", serde_json::json!(["**/*.rs"]));
+    let draft = with(
+        draft,
+        "bad",
+        serde_json::json!({"name": "bad.rs", "content": "const N: u8 = 9;\n"}),
+    );
+    with(
+        draft,
+        "fixed",
+        serde_json::json!({"name": "fixed.rs", "content": "// One per core.\nconst N: u8 = 9;\n"}),
+    )
+}
+
+#[test]
+fn a_judge_draft_writes_a_rule_that_needs_a_model() {
+    let answer = verdict::parse_answer(&answer(&judge_draft().to_string())).unwrap();
+    let dir = TempDir::new().unwrap();
+    let written = answer.draft.unwrap().write(dir.path()).unwrap();
+    let rule = rule::load_rule(&written).unwrap();
+    assert_eq!(
+        rule.check,
+        Check::Judge {
+            rubric: "Explain why a constant has its value.".into(),
+            files: vec!["**/*.rs".into()],
+        }
+    );
+    let text = std::fs::read_to_string(written.join("rule.toml")).unwrap();
+    assert!(
+        text.contains("[needs]") && text.contains("model = \"claude-p\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn judge_keys_belong_to_judge_drafts_only() {
+    let no_rubric = with(judge_draft(), "rubric", serde_json::Value::Null);
+    let no_files = with(judge_draft(), "files", serde_json::Value::Null);
+    let rubric_on_diff = with(diff_draft(), "rubric", "Explain it.".into());
+    for draft in [no_rubric, no_files, rubric_on_diff] {
+        assert!(
+            verdict::parse_answer(&answer(&draft.to_string())).is_err(),
+            "{draft}"
+        );
+    }
+}

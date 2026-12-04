@@ -114,6 +114,7 @@ oncebitten hooks install --host claude --scope user   # capture and steer hooks;
 oncebitten hooks uninstall --host claude --scope user
 oncebitten evidence list          # mistake clusters seen in 2+ sessions, or stated once
 oncebitten evidence reject <id> --reason "one-off"
+oncebitten review-comments <pr>   # recurring review comment themes become proposals
 oncebitten stats [--since <days>] [--json]   # read-only funnel: signals to clusters to drafts to decisions
 ```
 

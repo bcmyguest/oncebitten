@@ -3,12 +3,15 @@ use std::collections::BTreeSet;
 use anyhow::{bail, Result};
 
 use crate::signal::{
-    normalize_command, REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION,
+    normalize_command, REPEAT_FAILURE, REVERT, REVIEW_COMMENT, TEST_FAIL_THEN_PASS, TOOL_FAILURE,
+    USER_CORRECTION,
 };
 use crate::store::{hex_sha256, Decision, Outcome, Rejection, SignalRow, Store, StoredEvent};
 
 pub const MINED_MIN_SESSIONS: usize = 2;
 pub const STATED_MIN_SESSIONS: usize = 1;
+/// A review theme recurs when reviewers raise it on two pull requests.
+pub const REVIEW_MIN_SESSIONS: usize = 2;
 pub const CLASS_FAILURE: &str = "failure";
 const ID_LEN: usize = 12;
 
@@ -16,6 +19,8 @@ const ID_LEN: usize = 12;
 pub enum Source {
     Mined,
     Stated,
+    /// Pull request review comments; each pull request is one session.
+    Review,
 }
 
 impl Source {
@@ -23,6 +28,7 @@ impl Source {
         match self {
             Source::Mined => "mined",
             Source::Stated => "stated",
+            Source::Review => "review",
         }
     }
 
@@ -30,6 +36,7 @@ impl Source {
         match self {
             Source::Mined => MINED_MIN_SESSIONS,
             Source::Stated => STATED_MIN_SESSIONS,
+            Source::Review => REVIEW_MIN_SESSIONS,
         }
     }
 }
@@ -110,11 +117,7 @@ pub fn cluster_decided(
             continue;
         };
         let tool = row.event.tool.clone();
-        let key = format!(
-            "{class}\0{}\0{discriminator}",
-            tool.as_deref().unwrap_or("")
-        );
-        let id = hex_sha256(key.as_bytes())[..ID_LEN].to_string();
+        let id = cluster_id(class, tool.as_deref().unwrap_or(""), &discriminator);
         let index = match clusters.iter().position(|c| c.id == id) {
             Some(index) => index,
             None => {
@@ -154,6 +157,13 @@ pub fn cluster_decided(
     }
     clusters.sort_by(|a, b| b.sessions().cmp(&a.sessions()).then(a.id.cmp(&b.id)));
     clusters
+}
+
+/// The id of the cluster of `class`, `tool` and `discriminator`: the first
+/// hex digits of their SHA-256, the same on every machine.
+pub fn cluster_id(class: &str, tool: &str, discriminator: &str) -> String {
+    let key = format!("{class}\0{tool}\0{discriminator}");
+    hex_sha256(key.as_bytes())[..ID_LEN].to_string()
 }
 
 /// Clusters that event `event_id` brought to their threshold: candidates now,
@@ -246,12 +256,19 @@ pub fn reject(store: &Store, id: &str, ts: i64, reason: &str) -> Result<()> {
 }
 
 fn from_decision(decision: &Decision, rejections: &[Rejection]) -> Option<Cluster> {
-    let class = [CLASS_FAILURE, TEST_FAIL_THEN_PASS, REVERT, USER_CORRECTION]
-        .into_iter()
-        .find(|class| Some(*class) == decision.class.as_deref())?;
+    let class = [
+        CLASS_FAILURE,
+        TEST_FAIL_THEN_PASS,
+        REVERT,
+        USER_CORRECTION,
+        REVIEW_COMMENT,
+    ]
+    .into_iter()
+    .find(|class| Some(*class) == decision.class.as_deref())?;
     let source = match decision.source.as_deref()? {
         "mined" => Source::Mined,
         "stated" => Source::Stated,
+        "review" => Source::Review,
         _ => return None,
     };
     Some(Cluster {
@@ -278,6 +295,8 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
         // The stored prompt text keeps distinct corrections apart; identical
         // prompts in different sessions still cluster.
         USER_CORRECTION => Some((USER_CORRECTION, Source::Stated, row.event.summary.clone())),
+        // The detail is the theme key; reworded comments of one theme share it.
+        REVIEW_COMMENT => Some((REVIEW_COMMENT, Source::Review, row.detail.clone())),
         _ => None,
     }
 }
@@ -285,6 +304,7 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
 fn pattern(row: &SignalRow) -> String {
     match row.kind.as_str() {
         USER_CORRECTION => row.detail.clone(),
+        REVIEW_COMMENT => row.event.summary.clone(),
         _ => normalize_command(&row.event.summary),
     }
 }

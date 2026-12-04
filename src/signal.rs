@@ -10,6 +10,9 @@ pub const REPEAT_FAILURE: &str = "repeat-failure";
 pub const TEST_FAIL_THEN_PASS: &str = "test-fail-then-pass";
 pub const USER_CORRECTION: &str = "user-correction";
 pub const REVERT: &str = "revert";
+/// A theme in a pull request review comment. `oncebitten review-comments`
+/// records it; capture never derives it.
+pub const REVIEW_COMMENT: &str = "review-comment";
 
 /// Every signal capture can derive; a host produces the subset its events allow.
 pub const ALL_SIGNALS: [&str; 5] = [

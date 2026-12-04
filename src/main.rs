@@ -25,6 +25,7 @@ use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, LocalRunner, Verdict};
+use oncebitten::reviews;
 use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
 use oncebitten::rules::{self, Failure};
@@ -75,6 +76,14 @@ enum Command {
         /// Background mode capture starts: take the cluster's lock, queue the answer, print nothing
         #[arg(long, hide = true)]
         queue: bool,
+    },
+    /// Read a pull request's review comments now, record their recurring themes as evidence and queue proposals; exit 0 done, 2 error
+    ReviewComments {
+        /// Pull request number on the `origin` forge
+        pr: u64,
+        /// Print the themes and write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Review rules triage drafted: list, show, accept or reject
     Proposals {
@@ -381,6 +390,7 @@ fn main() -> Result<()> {
         }
         Command::Evidence { action } => run_evidence(action),
         Command::Triage { id, host, queue } => run_triage(&id, host.as_deref(), queue),
+        Command::ReviewComments { pr, dry_run } => run_review_comments(pr, dry_run),
         Command::Proposals { action } => run_proposals(action),
         Command::Init {
             yes,
@@ -721,6 +731,70 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
     let ask = |cluster: &Cluster| ask(&setup, cluster, &context);
     proposals::triage_queued(&setup.store, &setup.inputs, id, &ask, &prove, now_millis()?)?;
+    Ok(())
+}
+
+/// Reads pull request `pr`'s comments through the forge CLI, keeps them in
+/// memory only, and records the themes. Expired evidence goes first.
+fn run_review_comments(pr: u64, dry_run: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let loaded = config::load(&inputs)?;
+    let kind = forge::select(loaded.config.forge, forge::origin_url(&repo)?.as_deref())?;
+    let comments = forge::backend(kind, &repo).review_comments(pr)?;
+    let themes = reviews::themes(&comments, &reviews::tracked_paths(&repo)?);
+    let reviewers = comments.iter().filter(|c| reviews::is_reviewer(c)).count();
+    println!(
+        "PR #{pr}: {} comments, {} from reviewers, {} themes",
+        comments.len(),
+        reviewers,
+        themes.len()
+    );
+    if dry_run {
+        for theme in &themes {
+            println!("{:<10}  {}", theme.tool(), theme.text);
+        }
+        return Ok(());
+    }
+    let store = open_store(&inputs)?;
+    let now = now_millis()?;
+    store.expire(now - i64::from(loaded.config.evidence.ttl_days) * capture::DAY_MS)?;
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let learned = reviews::learn(&store, &inputs, &repo, pr, &comments, &themes, &prove, now)?;
+    if !learned.is_empty() {
+        println!(
+            "{:<10}  {:<3}  {:<12}  {:<15}  text",
+            "shape", "prs", "cluster", "status"
+        );
+    }
+    for item in &learned {
+        println!(
+            "{:<10}  {:<3}  {:<12}  {:<15}  {}",
+            item.theme.tool(),
+            item.prs,
+            item.cluster,
+            item.status,
+            item.theme.text
+        );
+    }
+    for item in &learned {
+        let id = &item.cluster;
+        match &item.queued {
+            None => {}
+            Some(Ok(Recorded::Proposed { proven })) => {
+                let proof = if *proven { "proven" } else { "unproven" };
+                println!("queued {proof} proposal: oncebitten proposals show {id}")
+            }
+            Some(Ok(Recorded::Finding)) => {
+                println!(
+                    "queued finding (no fixtures to draft from): oncebitten proposals show {id}"
+                )
+            }
+            Some(Ok(other)) => println!("{id}: not queued ({other:?})"),
+            Some(Err(error)) => eprintln!("warning: {id} not queued: {error}"),
+        }
+    }
     Ok(())
 }
 
