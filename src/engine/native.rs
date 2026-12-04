@@ -43,13 +43,22 @@ pub fn run_scoped(
         .iter()
         .flat_map(|arg| {
             if arg == FILES_PLACEHOLDER {
-                files.iter().map(|path| (*path).clone()).collect()
+                files.iter().map(|path| as_operand(path)).collect()
             } else {
                 vec![arg.clone()]
             }
         })
         .collect();
     run_matching(&argv, fired_exit_codes, fired_output_contains, cwd)
+}
+
+// A changed file named like an option (`--fix`) reaches the tool as a path, never a flag.
+fn as_operand(path: &str) -> String {
+    if path.starts_with('-') {
+        format!("./{path}")
+    } else {
+        path.to_owned()
+    }
 }
 
 pub fn run_matching(

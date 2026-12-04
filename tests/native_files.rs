@@ -84,6 +84,28 @@ fn without_a_scope_every_changed_file_is_passed() {
 }
 
 #[test]
+fn a_changed_file_named_like_an_option_is_passed_as_a_path() {
+    let dir = TempDir::new().unwrap();
+    let changed = strings(&["--fix", "pkg/a.py"]);
+
+    let outcome = native::run_scoped(
+        &echo_files_command(),
+        None,
+        &[FIRED_EXIT],
+        None,
+        &changed,
+        dir.path(),
+    );
+
+    assert_eq!(
+        fired_message(&outcome)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["./--fix", "pkg/a.py"]
+    );
+}
+
+#[test]
 fn no_matching_changed_file_is_clean_without_running_the_command() {
     let dir = TempDir::new().unwrap();
     let scope = strings(&["**/*.go"]);
