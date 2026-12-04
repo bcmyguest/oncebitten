@@ -44,6 +44,14 @@ static CONVENTIONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z]+(?:\([^)]*\))?!?:\s*").expect("conventional regex compiles")
 });
 
+/// A squash merge's subject names its pull request: `feat: x (#12)`.
+static SQUASH_PR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\(#(\d+)\)\s*$").expect("squash regex compiles"));
+
+/// A stored summary's pull request suffix: `... PR #12`.
+static SUMMARY_PR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r" PR #(\d+)$").expect("summary regex compiles"));
+
 /// One theme: what the rule would say, its cluster key and the snippet
 /// that shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,9 +392,23 @@ pub fn session(source: &str, scope: &Scope, root: Option<&str>, commit: &str) ->
     }
 }
 
+/// The pull request a main-line commit's subject names, as a squash merge's
+/// does. None when git cannot say.
+fn squash_pr(repo: &Path, sha: &str) -> Option<u64> {
+    let subject = git::run(repo, &["log", "-1", "--format=%s", sha]).ok()?;
+    SQUASH_PR.captures(subject.trim())?[1].parse().ok()
+}
+
+/// The pull request a stored summary ends with.
+fn summary_pr(summary: &str) -> Option<u64> {
+    SUMMARY_PR.captures(summary)?[1].parse().ok()
+}
+
 /// Records each theme as evidence of its kind, then queues a proposal for
 /// every cluster this run brought to its threshold. A theme recorded before
 /// (same session, commit and key) stores nothing new.
+/// A theme joins an earlier session of its cluster with the same first line
+/// on each side, or with the same pull request (a squash subject's `(#n)`).
 #[allow(clippy::too_many_arguments)]
 pub fn learn(
     store: &Store,
@@ -402,28 +424,50 @@ pub fn learn(
     let source = reviews::source(repo)?;
     let mut keyed = Vec::with_capacity(themes.len());
     let mut seen: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut by_pr: BTreeMap<(String, u64), String> = BTreeMap::new();
+    let own_source = format!("{source}@");
     for cluster in evidence::load(store)? {
         for occurrence in &cluster.occurrences {
             let event = &occurrence.event;
             if event.host == HOST {
                 seen.entry((cluster.id.clone(), event.summary.clone()))
                     .or_insert_with(|| event.session_id.clone());
+                if let Some(pr) = summary_pr(&event.summary) {
+                    if event.session_id.starts_with(&own_source) {
+                        by_pr
+                            .entry((cluster.id.clone(), pr))
+                            .or_insert_with(|| event.session_id.clone());
+                    }
+                }
             }
         }
     }
+    let mut subjects: BTreeMap<String, Option<u64>> = BTreeMap::new();
     for theme in themes {
         let id = evidence::cluster_id(theme.kind.signal(), theme.tool(), &theme.key);
         let own = session(&source, scope, root, &theme.commit);
-        let session_id = match theme.pair() {
-            Some(pair) => seen
-                .iter()
+        let pr = match scope {
+            Scope::Pr(pr) => Some(*pr),
+            Scope::Range(_) => None,
+            Scope::History(_) => *subjects
+                .entry(theme.commit.clone())
+                .or_insert_with(|| squash_pr(repo, &theme.commit)),
+        };
+        let by_pair = theme.pair().and_then(|pair| {
+            seen.iter()
                 .find(|((cluster, summary), _)| *cluster == id && summary.contains(&pair))
                 .map(|(_, session)| session.clone())
-                .unwrap_or(own),
-            None => own,
-        };
+        });
+        let session_id = by_pair
+            .or_else(|| pr.and_then(|pr| by_pr.get(&(id.clone(), pr)).cloned()))
+            .unwrap_or(own);
         if let Some(pair) = theme.pair() {
             seen.entry((id.clone(), pair))
+                .or_insert_with(|| session_id.clone());
+        }
+        if let Some(pr) = pr {
+            by_pr
+                .entry((id.clone(), pr))
                 .or_insert_with(|| session_id.clone());
         }
         let event = NewEvent {
@@ -433,9 +477,9 @@ pub fn learn(
             repo: Some(repo_key.clone()),
             kind: theme.kind.signal().to_owned(),
             tool: Some(theme.tool().to_owned()),
-            summary: match scope {
-                Scope::Pr(pr) => format!("{} PR #{pr}", theme.summary()),
-                _ => theme.summary(),
+            summary: match pr {
+                Some(pr) => format!("{} PR #{pr}", theme.summary()),
+                None => theme.summary(),
             },
         };
         let capture = Capture {

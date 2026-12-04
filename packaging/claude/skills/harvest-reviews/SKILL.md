@@ -1,11 +1,11 @@
 ---
 name: harvest-reviews
-description: Harvest review comments from a repository's closed pull requests into oncebitten rule proposals, then walk the user through the queue. Use when the user asks to learn rules from PR reviews or review history, to run or schedule the weekly review harvest, or to go through proposals that review comments queued.
+description: Harvest review comments and commit-history corrections from a repository's closed pull requests into oncebitten rule proposals, then walk the user through the queue. Use when the user asks to learn rules from PR reviews or review history, to run or schedule the weekly review harvest, or to go through proposals that review comments queued.
 ---
 
 # Harvest review comments
 
-`oncebitten review-comments` without a PR number reads every pull request closed since the last harvest, oldest first, and queues a rule proposal for each review theme two pull requests raised. It calls no model. Reruns read nothing twice: a cursor in the oncebitten data directory holds the last pull request read. Reference: <https://bcmyguest.github.io/oncebitten/review-comments/>.
+`oncebitten review-comments` without a PR number reads every pull request closed since the last harvest, oldest first, and queues a rule proposal for each theme two pull requests raised. It reads two sources per pull request: its review comments and the corrections in its commits (a line one commit added and a later commit rewrote). `--no-corrections` reads comments only. It calls no model. Reruns read nothing twice: a cursor in the oncebitten data directory holds the last pull request read. Reference: <https://bcmyguest.github.io/oncebitten/review-comments/>.
 
 GitHub only: the repository's `origin` must be on GitHub and `gh auth status` must pass. On GitLab or Azure DevOps the command exits 2; tell the user and stop.
 
@@ -17,7 +17,7 @@ Run from the repository:
 oncebitten review-comments --dry-run
 ```
 
-The first line names the window and how many pull requests the run reads: `N pull requests closed since <time>, reading M` on a first harvest (90 days back), `N pull requests closed after #<pr> (<time>), reading M` after one. Each `PR #n` line counts comments and themes, followed by the theme sentences. A dry run writes nothing, the cursor included.
+The first line names the window and how many pull requests the run reads: `N pull requests closed since <time>, reading M` on a first harvest (90 days back), `N pull requests closed after #<pr> (<time>), reading M` after one. Each `PR #n` line counts comments and themes, then commits and correction themes (`PR #7: 4 comments, 2 from reviewers, 1 themes; 3 commits, 2 correction themes`), followed by the theme sentences; correction themes start with `theme`. A dry run writes nothing for either source, the cursor included.
 
 To pick the window yourself, add `--since 30d`, `--since 2w` or `--since 2026-11-01`; `--since` rereads its whole window and ignores the cursor. To read in batches, add `--limit 20`; the next run goes on from there.
 
@@ -29,7 +29,7 @@ Done when the user has seen the preview and wants to record it.
 oncebitten review-comments          # same flags as the preview, without --dry-run
 ```
 
-Lines that start `queued` name new proposals: `oncebitten proposals show <id>`. A theme one pull request raised stays `below-threshold` evidence until a second one raises it. On a failure the command exits 2 and keeps the cursor at the last pull request it read; rerun it after fixing the cause.
+Lines that start `queued` name new proposals: `oncebitten proposals show <id>`. A theme one pull request raised stays `below-threshold` evidence until a second one raises it. Correction lines name the kind (`commit-correction`, `embedded-fix`, `refactor-pattern`) and the cluster. On a failure the command exits 2 and keeps the cursor at the last pull request it read; rerun it after fixing the cause. When the failure is reading a pull request's commits (`fetching the commits of pull request #n`), `--no-corrections` gets past it.
 
 Done when the command exits 0.
 

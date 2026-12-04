@@ -66,6 +66,7 @@ Each theme is one event with host `commits` and the theme key as signal detail. 
 
 - Session: a pull request or range is keyed by its first commit, so a range run and a later run of its pull request count once, as do stacked pull requests that share a first commit. A main-line commit is its own session.
 - The same path with the same first line on each side under a second commit (a cherry-pick, a reopened pull request, a squash merge) joins the first one's session.
+- A main-line commit whose subject ends with `(#n)`, as a GitHub squash merge's does, joins the session of pull request `#n` in the same cluster, in either order: a `--history` run over the squash commit and a harvest of `#n` count once. Events from a pull request or such a commit end their summary with `PR #n`.
 - `tool_use_id` is `<correcting sha>:<theme key>` and `git_head` the correcting commit, so a rerun stores nothing new.
 - Events expire after `evidence.ttl_days`, as every event does.
 - `--history` without `..` starts after the cursor stored per origin in the `correction_cursors` table and moves it to the newest commit read. `--history a..b` ignores the cursor and still moves it. A dry run never reads or moves it.
@@ -83,7 +84,14 @@ Measured on this repository, 2026-12-04 (`--history origin/main` and PRs 1 to 68
 
 ## Calling it from a harvest
 
-`corrections::cli::run(&inputs, &Scope::Pr(n), Some(&store), prove, now)` reads one pull request and returns a `Report` (`scan`, `themes`, `learned`). The `review-comments` harvest (`run_review_comments` in `src/main.rs`) can call it beside `review_one` for each pull request it reads; that call is not wired yet. It records under host `commits`, separate from `review-comment` evidence. A harvest that reads pull requests should not also run `--history` over the same merges: a squash merge repeats its branch's last rewrite, and only an identical first line on each side joins the two sessions.
+`corrections::cli::run(&inputs, &Scope::Pr(n), Some(&store), prove, now)` reads one pull request and returns a `Report` (`scan`, `themes`, `learned`). The `review-comments` harvest calls it in `review_one` (`src/main.rs`) for each pull request it reads, unless `--no-corrections` is passed ([review-comments.md](review-comments.md#harvest-closed-pull-requests)). It records under host `commits`, separate from `review-comment` evidence, and stores nothing in a dry run.
+
+The harvest and `--history` read different commits of a merged pull request: the harvest reads the branch's own commits, `--history` the squash commit on main. A pull request is one session keyed by its first commit, so a rerun or a stacked pull request counts once. The squash commit rewrites main's lines, not the branch's, so its pairs differ from the branch's; when the branch rewrote a main line, both sides can raise the same theme from different first lines. The `(#n)` join above makes them one session. Two cases still count twice:
+
+- A merge whose subject names no pull request, such as a squash merge with an edited subject.
+- A rebase merge whose rewrite lands on main under another kind (a branch `address review` commit is a `commit-correction`, on main a `refactor-pattern`). Same-kind pairs join through the identical first line on each side.
+
+Running both is supported; for the fewest double counts, let the harvest read pull requests and point `--history` at commits pushed to main directly.
 
 ## Pairing with reviewer findings
 

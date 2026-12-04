@@ -111,7 +111,13 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     let env = [("PATH", path.as_str())];
 
     let output = repo.run(
-        &["review-comments", "--since", "2020-01-01", "--dry-run"],
+        &[
+            "review-comments",
+            "--since",
+            "2020-01-01",
+            "--dry-run",
+            "--no-corrections",
+        ],
         &env,
     );
     assert_eq!(code(&output), 0, "{output:?}");
@@ -129,7 +135,14 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     );
 
     let output = repo.run(
-        &["review-comments", "--since", "2020-01-01", "--limit", "1"],
+        &[
+            "review-comments",
+            "--since",
+            "2020-01-01",
+            "--limit",
+            "1",
+            "--no-corrections",
+        ],
         &env,
     );
     assert_eq!(code(&output), 0, "{output:?}");
@@ -143,7 +156,7 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
         "{text}"
     );
 
-    let output = repo.run(&["review-comments"], &env);
+    let output = repo.run(&["review-comments", "--no-corrections"], &env);
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
     assert!(
@@ -156,7 +169,7 @@ fn a_harvest_reads_closed_prs_oldest_first_and_resumes_from_its_cursor() {
     );
     assert!(text.contains("queued"), "second PR did not queue: {text}");
 
-    let output = repo.run(&["review-comments"], &env);
+    let output = repo.run(&["review-comments", "--no-corrections"], &env);
     assert_eq!(code(&output), 0, "{output:?}");
     let text = stdout(&output);
     assert!(
@@ -175,4 +188,93 @@ fn a_pr_number_and_since_conflict() {
     let repo = Repo::new();
     let output = repo.run(&["review-comments", "5", "--since", "7d"], &[]);
     assert_eq!(code(&output), 2, "{output:?}");
+}
+
+const LOAD: &str =
+    "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).unwrap()\n}\n";
+const LOAD_FIXED: &str =
+    "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).expect(\"config file\")\n}\n";
+const CLOSED_7: &str = r#"[{"number":7,"closedAt":"2026-11-20T10:00:00Z"}]"#;
+
+#[test]
+fn a_harvest_mines_each_prs_commit_corrections_once() {
+    let repo = Repo::new();
+    repo.write("README.md", "project\n");
+    repo.commit_all("chore: init");
+    repo.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    repo.git(&["checkout", "-q", "-b", "work"]);
+    repo.write("src/load.rs", LOAD);
+    let added = repo.commit_all("feat: add load");
+    repo.write("src/load.rs", LOAD_FIXED);
+    let fixed = repo.commit_all("fixup! feat: add load");
+    let fake = FakeForge::new("gh");
+    // A run lists once, reads comments through three `gh api` calls, then the PR's commits.
+    for call in [0, 5, 10, 11, 16] {
+        fake.set(&format!("reply.{call}"), CLOSED_7);
+    }
+    for call in [4, 9, 15] {
+        fake.set(&format!("reply.{call}"), &format!("{added}\n{fixed}\n"));
+    }
+    let path = path_with(&fake);
+    let appdata = repo.root.path().join("appdata");
+    let appdata = appdata.to_str().unwrap();
+    let env = [
+        ("PATH", path.as_str()),
+        ("APPDATA", appdata),
+        ("LOCALAPPDATA", appdata),
+    ];
+    let since = ["review-comments", "--since", "2020-01-01"];
+    let pr_line = "PR #7: 0 comments, 0 from reviewers, 0 themes; 2 commits, 1 correction themes";
+
+    let dry = repo.run(&[&since[..], &["--dry-run"]].concat(), &env);
+    assert_eq!(code(&dry), 0, "{dry:?}");
+    let text = stdout(&dry);
+    assert!(text.contains(pr_line), "{text}");
+    assert!(text.contains("Avoid `.unwrap()`"), "{text}");
+    assert!(
+        !repo.root.path().join("data").exists(),
+        "dry run opened the store"
+    );
+
+    let stored = repo.run(&since, &env);
+    assert_eq!(code(&stored), 0, "{stored:?}");
+    let text = stdout(&stored);
+    assert!(text.contains(pr_line), "{text}");
+    assert!(text.contains("commit-correction"), "{text}");
+    let evidence = stdout(&repo.run(&["evidence", "list", "--all"], &env));
+    assert!(evidence.contains("Avoid `.unwrap()`"), "{evidence}");
+
+    let resumed = repo.run(&["review-comments"], &env);
+    assert_eq!(code(&resumed), 0, "{resumed:?}");
+    assert!(stdout(&resumed).contains("reading 0"), "{resumed:?}");
+
+    let reread = repo.run(&since, &env);
+    assert_eq!(code(&reread), 0, "{reread:?}");
+    assert!(stdout(&reread).contains(pr_line), "{reread:?}");
+    assert_eq!(
+        stdout(&repo.run(&["evidence", "list", "--all"], &env)),
+        evidence,
+        "a second read of the same PR stored something new"
+    );
+
+    let comments_only = repo.run(
+        &[&since[..], &["--no-corrections", "--dry-run"]].concat(),
+        &env,
+    );
+    assert_eq!(code(&comments_only), 0, "{comments_only:?}");
+    let text = stdout(&comments_only);
+    assert!(
+        text.contains("PR #7: 0 comments, 0 from reviewers, 0 themes\n"),
+        "{text}"
+    );
+
+    let calls = fake.calls();
+    let commit_reads: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, argv)| argv.iter().any(|a| a.contains("pulls/7/commits")))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(commit_reads, [4, 9, 15], "{calls:?}");
+    assert_eq!(calls.len(), 20, "{calls:?}");
 }
