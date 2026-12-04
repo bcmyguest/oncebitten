@@ -116,7 +116,8 @@ files are the path globs it applies to, bad is a minimal violating file adapted 
 and fixed the same file following the convention. \
 A rule that neither a check on changed files nor a steer on the agent can catch gets no candidate. \
 A draft has every key; keys its engine does not use are null: rubric and files are null for every engine but judge, \
-so an ast-grep rule scopes itself with files or ignores inside its check YAML. id is lowercase kebab-case and new. \
+so an ast-grep rule scopes itself with files or ignores inside its check YAML; \
+its files list also takes '/corpus/*.<ext>' and '**/<id>/fixtures/*.<ext>' so replay sees the fixtures. id is lowercase kebab-case and new. \
 mode is block for ast-grep, native, diff and judge. bad and fixed are files {name, content} named bad.<ext> and fixed.<ext>; \
 corpus lists up to ten more files the rule must pass, at least one for ast-grep, native and diff.";
 
