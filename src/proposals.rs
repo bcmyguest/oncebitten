@@ -279,7 +279,11 @@ fn record_answer(
         .map_or(answer.verdict.root_cause.as_str(), |draft| {
             draft.rationale.as_str()
         });
-    let mark = possible_duplicate(store, &cluster.id, class, Some(text))?.map(|m| m.to_string());
+    let mark = match possible_duplicate(store, &cluster.id, class, Some(text))? {
+        Some(mark) => Some(mark),
+        None => same_evidence(store, cluster)?,
+    }
+    .map(|m| m.to_string());
     let Some(answered) = &answer.draft else {
         store.insert_proposal(&row)?;
         store.set_proposal_marks(&cluster.id, class, mark.as_deref())?;
@@ -324,6 +328,34 @@ pub fn possible_duplicate(
         })
         .collect();
     Ok(first_match(&Candidate { id, class, text }, &others))
+}
+
+/// The first queued or rejected row whose evidence text reads as `cluster`'s:
+/// one message delivered to several sessions, whatever class triage gave each.
+fn same_evidence(store: &Store, cluster: &Cluster) -> Result<Option<Mark>> {
+    let texts: Vec<&str> = cluster
+        .occurrences
+        .iter()
+        .map(|o| o.event.summary.as_str())
+        .filter(|text| !text.starts_with(crate::store::PROMPT_DIGEST_PREFIX))
+        .collect();
+    if texts.is_empty() {
+        return Ok(None);
+    }
+    for row in store.proposals()? {
+        if row.cluster == cluster.id {
+            continue;
+        }
+        let theirs = store.event_summaries(&row.occurrences)?;
+        let score = crate::duplicates::evidence_similarity(&texts, &theirs);
+        if score >= crate::duplicates::EVIDENCE_THRESHOLD {
+            return Ok(Some(Mark {
+                of: row.cluster,
+                reason: format!("same evidence {score:.2}"),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The context block for the triage prompt: loaded rule ids with descriptions,
