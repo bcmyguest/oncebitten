@@ -15,6 +15,9 @@ Each signal maps to a class and a key. Signals with the same key form one cluste
 | `revert` | `revert` | tool + normalized command | mined |
 | `user-correction` | `user-correction` | prompt text | stated |
 | `review-comment` | `review-comment` | theme shape + theme key | review |
+| `commit-correction` | `commit-correction` | theme shape + theme key | commits |
+| `refactor-pattern` | `refactor-pattern` | theme shape + theme key | commits |
+| `embedded-fix` | `embedded-fix` | theme shape + theme key | embedded |
 
 - Normalization is the one `repeat-failure` uses: whitespace collapsed, digits, paths and hex replaced with `<n>`, `<path>` and `<hex>`.
 - A cluster id is the first 12 hex digits of the SHA-256 of its key, so the same mistake has the same id on every machine.
@@ -26,6 +29,7 @@ Each signal maps to a class and a key. Signals with the same key form one cluste
 - Occurrences in one session are correlated. `sessions` counts distinct (host, session id) pairs; that is the independent occurrence count.
 - A mined cluster is a candidate from 2 sessions, a stated cluster from 1: a user who says "never" needs to say it only once.
 - A review cluster is a candidate from 2 sessions; each pull request is one session. [review-comments.md](review-comments.md) covers how `review-comments` records themes.
+- A `commits` cluster is a candidate from 2 sessions and an `embedded` cluster from 3; a pull request or branch is one session, as is each main-line commit. [corrections.md](corrections.md) covers how `corrections` records themes.
 
 ## Provenance
 
