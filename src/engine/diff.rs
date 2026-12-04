@@ -40,6 +40,7 @@ pub fn check_globs(patterns: &[String]) -> Result<(), String> {
     glob_set(patterns).map(|_| ())
 }
 
+/// Compiles `patterns` with `literal_separator`, so `*` stays within one directory.
 pub fn glob_set(patterns: &[String]) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {

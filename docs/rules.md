@@ -35,6 +35,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `command` | `native` only | non-empty array of strings |
 | `fired_exit_codes` | `native` only, optional | array of non-zero integers; default empty |
 | `fired_output_contains` | `native` only, with `fired_exit_codes` | non-empty text; a substring the output must contain |
+| `files` | `native` only, with `{files}` in `command` | non-empty array of glob strings; default every changed path |
 | `when_changed` | `diff` only | non-empty array of glob strings |
 | `require_changed` | `diff` only | non-empty array of glob strings |
 | `rubric` | `judge` only | non-empty text, one or two sentences: the rule the model checks |
@@ -47,6 +48,13 @@ Engines:
 - `ast-grep`: needs `check.yml`. `files:` and `ignores:` globs match the repo-relative `/`-separated path in `check`, `gate` and `oncebitten-checker`. In replay the checker receives the fixture path, so a scoped rule's globs must match its fixtures (for example `**/*.py`). `severity: off` drops the rule in every path.
 - `native`: runs `command` in the repository root. Takes no check file. Exit 0 is clean. An exit code listed in `fired_exit_codes` is a fired finding, and its output (stderr, else stdout) is the message. Any other exit code, a missing binary, or termination by signal is could-not-run. With no `fired_exit_codes`, the rule never fires.
   With `fired_output_contains`, a listed exit code fires only when a line of stdout or stderr contains the text. Without such a line, the run is could-not-run. A matched line that is a JSON object with `message.rendered` (cargo `--message-format=json`) is reported as that rendered text; other matched lines are reported as they are. Rules without the key keep the exit-code-only behaviour.
+  A `command` argument that is exactly `{files}` is replaced, in place, by the changed paths that match `files` (every changed path when `files` is absent), one argument per path. Paths are repo-relative with `/` separators, and the command still runs in the repository root. No matching path is clean, and the program does not start. Without `{files}`, the command runs unchanged. `{files}` inside a larger argument (`--x={files}`) or as the program, and `files` without `{files}`, are load errors. `check` and the gate pass the changed paths, without deleted ones; `baseline update` passes every tracked file. Windows limits a command line to about 32,000 characters. oncebitten does not split the list, so a larger change set cannot start and is could-not-run.
+  Native tools keep their own baselines (ruff `noqa` and per-file-ignores, import-linter `ignore_imports`, pyrefly's baseline file); oncebitten never baselines a native rule ([gate.md](gate.md#baseline)).
+
+  ```toml
+  command = ["ruff", "check", "--select", "C901", "{files}"]
+  files = ["**/*.py"]
+  ```
 - `judge`: takes no check file. A model reads the changed lines of the files matching `files` and reports the lines that break `rubric`. It runs only in `gate pr`; see [Judge](#judge).
 - `steer`: takes no check file and needs `mode = "steer"`. Its fixtures are recorded hook events in JSON. `check` and `gate` skip it; the `oncebitten steer` agent hook runs it. See [steer.md](steer.md).
 - `diff`: takes no check file. Its fixtures list changed paths, one per line, relative to the repository root with `/` separators. `check` passes the paths from `git diff --name-only <base>` plus untracked files. It fires when a `when_changed` glob matches a changed path and no `require_changed` glob matches any changed path. The finding names the matching paths and the required globs. Globs use `globset` syntax with `literal_separator`: `*` stays within one directory, `**` crosses directories. An invalid glob is could-not-run.

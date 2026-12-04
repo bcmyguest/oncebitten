@@ -25,6 +25,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `rules` | every rule loads and resolves | | a rule error or a source that is not cloned |
 | `proof <id>` | the proof of an active ast-grep, diff or steer rule is valid, by the same test as `gate pr` (including the local matcher replay and checker hash) | the proof of a non-`block` ast-grep or diff rule is missing, stale or not proven | the proof of a `block` or `steer` rule is missing, stale or not proven; `gate pr` exits 2 on the same rules |
 | `exceptions` | the file loads and no exception has expired | one line per expired exception | the file does not load |
+| `baseline` | printed only on a problem | one line per entry with `rule` only, which the gate ignores | a baseline file does not load |
 | `capture <host>` | the capture hook is in the user or project file, or the host is not installed | the host is installed without the hook | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |
 | `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | | the file is not a readable store, or a newer oncebitten wrote it |

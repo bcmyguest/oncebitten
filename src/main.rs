@@ -1029,10 +1029,16 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
 
 fn run_baseline_update() -> Result<()> {
     let inputs = Inputs::from_process()?;
-    let (repo, current) = match gate::current_baseline(&inputs) {
+    let (repo, current, unbaselined) = match gate::current_baseline(&inputs) {
         Ok(found) => found,
         Err(failure) => exit_could_not_run(failure),
     };
+    for id in &unbaselined {
+        eprintln!(
+            "{id} fired and was not baselined: {}",
+            baseline::NATIVE_HINT
+        );
+    }
     let (path, local) = match baseline::write_split(&repo, &current) {
         Ok(paths) => paths,
         Err(error) => exit_could_not_run(Failure::CouldNotRun(error)),

@@ -16,6 +16,9 @@ pub const BASELINE_FILE: &str = "baseline.json";
 pub const LOCAL_BASELINE_FILE: &str = "baseline.local.json";
 /// The id prefix of a local rule.
 pub const LOCAL_PREFIX: &str = "local/";
+/// Why a native finding has no entry, and what to use instead.
+pub const NATIVE_HINT: &str =
+    "native rules are never baselined: add an exception or use the tool's own baseline";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -23,10 +26,10 @@ pub struct Baseline {
     pub entries: BTreeSet<Entry>,
 }
 
-/// One known violation. An ast-grep entry names the file and the SHA-256 of
-/// the matched text, so two identical matches in one file share an entry. A
-/// native entry has neither: the native engine reports one finding for the
-/// whole repository, so the entry covers every firing of that rule.
+/// One known violation: the file and the SHA-256 of the matched text of an
+/// ast-grep finding, so two identical matches in one file share an entry. An
+/// entry without a path is a native entry an older oncebitten wrote; the gate
+/// ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -78,7 +81,8 @@ fn is_local(entry: &Entry) -> bool {
 }
 
 /// The baseline entry for a finding, or `None` for a finding that is never
-/// baselined: a diff or judge finding, which belongs to one change.
+/// baselined: a diff or judge finding belongs to one change, and a native
+/// finding has no path or text to tell a known violation from a new one.
 pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
     match check {
         Check::AstGrep { .. } => Some(Entry {
@@ -86,13 +90,14 @@ pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Op
             path: Some(relative(repo, finding.path.as_deref()?)),
             sha256: Some(text_sha256(finding.text.as_deref()?)),
         }),
-        Check::Native { .. } => Some(Entry {
-            rule: rule_id.to_owned(),
-            path: None,
-            sha256: None,
-        }),
-        Check::Diff { .. } | Check::Judge { .. } | Check::Steer(_) => None,
+        Check::Native { .. } | Check::Diff { .. } | Check::Judge { .. } | Check::Steer(_) => None,
     }
+}
+
+/// Entries with no path: native entries an older oncebitten wrote, which
+/// match no finding now.
+pub fn ignored(baseline: &Baseline) -> impl Iterator<Item = &Entry> {
+    baseline.entries.iter().filter(|entry| entry.path.is_none())
 }
 
 impl Baseline {

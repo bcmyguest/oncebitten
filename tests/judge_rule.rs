@@ -166,3 +166,11 @@ engine = \"native\"\ncommand = [\"true\"]\n\n[needs]\nmodel = \"claude-p\"\n";
 
     assert!(error.contains("[needs].model is only for"), "{error}");
 }
+
+#[test]
+fn rubric_on_a_native_rule_is_rejected() {
+    let toml = "id = \"py-constant-source\"\ndescription = \"Lint.\"\nstatus = \"active\"\n\
+                engine = \"native\"\ncommand = [\"ruff\", \"check\"]\nrubric = \"Cite constants.\"\n";
+
+    assert!(error_of(toml).contains("rubric is only for engine = \"judge\""));
+}

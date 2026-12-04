@@ -355,7 +355,7 @@ fired_exit_codes = [129]
 "#;
 
 #[test]
-fn native_rule_is_baselined_by_rule_alone_and_needs_no_proof() {
+fn native_rule_is_never_baselined_and_needs_no_proof() {
     let repo = gated_repo();
     repo.add_rule("git-fails", NATIVE);
     repo.commit_all("native");
@@ -363,11 +363,16 @@ fn native_rule_is_baselined_by_rule_alone_and_needs_no_proof() {
 
     write_baseline(&repo, serde_json::json!([{ "rule": "git-fails" }]));
     repo.commit_all("baseline");
-    let known = pr(&repo);
+    let still = pr(&repo);
 
     assert_eq!(code(&fired), 1, "{}", both(&fired));
     assert!(!stderr(&fired).contains("proof"), "{}", both(&fired));
-    assert_eq!(code(&known), 0, "{}", both(&known));
+    assert_eq!(code(&still), 1, "{}", both(&still));
+    assert!(
+        stderr(&still).contains("warning: baseline entry for git-fails ignored"),
+        "{}",
+        both(&still)
+    );
 }
 
 #[test]
@@ -540,12 +545,17 @@ require_changed = ["docs/diagram.md"]
 #[test]
 fn pr_ignores_the_local_baseline_and_pre_push_honours_it() {
     let repo = gated_repo();
-    repo.add_rule("git-fails", NATIVE);
+    repo.write("src/app.py", BAD);
+    let entries = serde_json::json!({ "entries": [{
+        "rule": "py-utcnow",
+        "path": "src/app.py",
+        "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
+    }]});
     repo.write(
         ".oncebitten/baseline.local.json",
-        r#"{"entries":[{"rule":"git-fails"}]}"#,
+        &serde_json::to_string(&entries).unwrap(),
     );
-    repo.commit_all("native");
+    repo.commit_all("known locally");
 
     let pr = pr(&repo);
     let push = repo.run(&["gate", "pre-push", "--base", "main"], &[]);
