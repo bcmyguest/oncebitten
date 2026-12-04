@@ -336,7 +336,8 @@ fn judge_eval_prints_scores_writes_the_record_and_exits_on_the_gate() {
     let home = root.path().join("home");
     fs::create_dir_all(&home).unwrap();
 
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_oncebitten"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oncebitten"));
+    command
         .args(["judge", "eval"])
         .arg(&dir)
         .current_dir(root.path())
@@ -344,12 +345,22 @@ fn judge_eval_prints_scores_writes_the_record_and_exits_on_the_gate() {
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &home)
         .env("APPDATA", &home)
-        .env("ONCEBITTEN_JUDGE_DECIDE_URL", &url)
-        .output()
-        .unwrap();
+        .env("ONCEBITTEN_JUDGE_DECIDE_URL", &url);
+    // Windows sockets need SYSTEMROOT; env_clear drops it.
+    for var in ["SYSTEMROOT", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(var) {
+            command.env(var, value);
+        }
+    }
+    let output = command.output().unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
         stdout.contains(
             "py-constant-source on hs-decide: 4 cases, precision 25%, recall 100%, \
