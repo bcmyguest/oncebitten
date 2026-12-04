@@ -15,6 +15,8 @@ const GIT_MARKER: &str = ".git";
 const ENV_PREFIX: &str = "ONCEBITTEN_";
 const DEFAULT_TTL_DAYS: u32 = 30;
 const DEFAULT_MAX_CODE_BYTES: usize = 16 * 1024;
+const DEFAULT_DECIDE_URL: &str = "http://127.0.0.1:8000";
+const DEFAULT_MIN_PRECISION_PERCENT: u8 = 90;
 const PATH_VARS: &[&str] = &[
     "HOME",
     "USERPROFILE",
@@ -33,6 +35,7 @@ const ENV_VARS: &[(&str, &str, bool)] = &[
     ("ONCEBITTEN_TRIGGERS_GATE", "triggers.gate", true),
     ("ONCEBITTEN_SANDBOX_RUNTIME", "sandbox.runtime", false),
     ("ONCEBITTEN_FORGE", "forge", false),
+    ("ONCEBITTEN_JUDGE_DECIDE_URL", "judge.decide_url", false),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +244,24 @@ impl Default for Evidence {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Judge {
+    /// Base URL of the hs-decide server, which answers `POST /v1/systemone`.
+    pub decide_url: String,
+    /// Least precision, in percent, a judge rule's precision record must show before `gate pr` runs it.
+    pub min_precision_percent: u8,
+}
+
+impl Default for Judge {
+    fn default() -> Self {
+        Judge {
+            decide_url: DEFAULT_DECIDE_URL.to_owned(),
+            min_precision_percent: DEFAULT_MIN_PRECISION_PERCENT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -251,6 +272,7 @@ pub struct Config {
     pub rules: Rules,
     pub capture: Capture,
     pub evidence: Evidence,
+    pub judge: Judge,
 }
 
 impl Config {
@@ -260,6 +282,12 @@ impl Config {
         }
         if self.evidence.ttl_days == 0 {
             bail!("evidence.ttl_days must be at least 1");
+        }
+        if self.judge.min_precision_percent > 100 {
+            bail!("judge.min_precision_percent must be at most 100");
+        }
+        if !self.judge.decide_url.starts_with("http://") {
+            bail!("judge.decide_url must start with http://");
         }
         if self.capture.correction_phrases.is_empty() {
             bail!("capture.correction_phrases must list at least one phrase");

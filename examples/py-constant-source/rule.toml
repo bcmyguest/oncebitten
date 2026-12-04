@@ -5,6 +5,7 @@ status = "proposed"
 engine = "judge"
 rubric = "A new numeric constant that sets behaviour cites where its value came from."
 files = ["**/*.py"]
+bad_lines = [5, 6]
 
 [needs]
 model = "claude-p"

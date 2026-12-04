@@ -11,8 +11,9 @@ A rule is a directory. Rules come from four layers: local, project, sources and 
   fixtures/
     bad.<ext>        # exactly one
     fixed.<ext>      # exactly one; diff rules use bad.diff and fixed.diff, steer rules bad.json and fixed.json
-  corpus/            # replay only: files that must stay clean
+  corpus/            # replay and judge eval: files that must stay clean
   proof.json         # written by a proven OpenShell or matcher replay; not part of the hash
+  precision.json     # judge only: written by `judge eval`; not part of the hash
 ```
 
 `id` must equal the directory name.
@@ -40,6 +41,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `require_changed` | `diff` only | non-empty array of glob strings |
 | `rubric` | `judge` only | non-empty text, one or two sentences: the rule the model checks |
 | `files` | `judge` only | non-empty array of glob strings: the changed files the model reads |
+| `bad_lines` | `judge` only, optional | 1-based lines of `fixtures/bad.*` that break the rubric; `judge eval` scores line accuracy against them (see [Precision gate](#precision-gate)) |
 | `[needs]` | `judge` and `native` | `model` (`judge` only, required there) and `network`; see [Needs](#needs) |
 | `[steer]` | `steer` only | `action`, `at` (`prompt` or `stop`, prompt rules only), `message` and a `[steer.trigger]` table; see [steer.md](steer.md) |
 
@@ -93,7 +95,7 @@ Shipped examples:
 | `py-acyclic-siblings` | native, `lint-imports --contract acyclic-siblings` | an import cycle between sibling packages under the contract's `ancestors` |
 | `arch-diagram` | diff | `src/**/mod.rs` or `src/lib.rs` changed without `docs/architecture/*.svg` or `*.png` |
 | `ui-screenshot` | diff | `src/ui/**` changed without `docs/screenshots/*.png` |
-| `py-constant-source` | judge (`claude-p`) | a Python change adds a numeric constant that does not say where its value came from |
+| `py-constant-source` | judge (`claude-p`), `bad_lines = [5, 6]` | a Python change adds a numeric constant that does not say where its value came from |
 
 Native rules fire only when the command exits with a code in `fired_exit_codes` and its output contains `fired_output_contains`, if set. `rust-no-unwrap` sets both: it fires on exit 101 with the `"code":"clippy::unwrap_used"` JSON diagnostic. Cargo also exits 101 on a compile error, so that case is could-not-run. The `rust-no-unwrap` fixtures are whole crate roots (`src/main.rs`) for the rule's own tests. `check` runs the rule in the repository root.
 
@@ -145,8 +147,44 @@ model = "claude-p"
 - Grounding: a finding is kept only when its trimmed `quote` is at least 3 characters long (`MIN_QUOTE_CHARS`; a shorter quote such as `=` matches almost any line) and a substring of the new-side line `line` of `path` in the input the model received. Any other finding is dropped, and the gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)`.
 - Outcome: fired with one finding per kept report (path, line, `why` as the message, `quote` as the text), clean when none is kept, or could-not-run with the reason.
 - Output: `check` and `gate` print each finding and could-not-run reason with control characters other than newline replaced by U+FFFD and each continuation line prefixed with `  | `, and every `##[` split to `# #[`, so model or tool output cannot drive the terminal or start a GitHub Actions `::` or legacy `##[` workflow command.
-- Proofs: judge rules are exempt from replay proofs, like native rules. `replay` does not prove them, and `gate pr` does not require a `proof.json`. A per-rule precision gate that would prove them is planned and not built.
+- Backend `hs-decide`: [hs-decide-1-flash](https://huggingface.co/hindsight-ai/hs-decide-1-flash), a 0.8B decision model that returns a probability per question and generates no text. oncebitten sends one `POST <judge.decide_url>/v1/systemone` per changed file: the state is the rubric and the file's numbered lines, rendered as for `claude-p`, and each added line whose trimmed text is at least `MIN_QUOTE_CHARS` long gets one yes-or-no (`noul`) question, "does this line break the rule?". A line with probability at least 0.5 (`FIRE_PROBABILITY` in `src/engine/decide.rs`) is a finding that quotes the whole trimmed line, with `why` `hs-decide: <p>% that this line breaks the rule`. A non-2xx answer, a body of another shape, an unknown answer key or a probability outside 0 to 1 is could-not-run. The timeout is 300 seconds. The same grounding applies. Serve it with [Serve hs-decide](#serve-hs-decide).
+- Proofs: judge rules are exempt from replay proofs, like native rules. `replay` does not prove them, and `gate pr` does not require a `proof.json`. The [precision gate](#precision-gate) decides whether `gate pr` runs them.
 - Baseline: judge findings are never baselined; `baseline update` skips judge rules.
+
+#### Precision gate
+
+`gate pr` runs a judge rule only after its precision gate passes. `oncebitten judge eval <rule dir> [--backend claude-p|hs-decide]` measures it:
+
+- Cases: `fixtures/bad.*` should fire, `fixtures/fixed.*` and every file in `corpus/` should not. Each case is sent as a new file: every line is an added line, under its path relative to the rule directory (for example `fixtures/bad.py`).
+- `bad_lines` in `rule.toml` (judge only, optional, 1-based) lists the lines of `fixtures/bad.*` that break the rubric.
+- Precision: cases that should fire and fired, over cases that fired. Recall: cases that should fire and fired, over cases that should fire. Line accuracy: findings in `fixtures/bad.*` on a `bad_lines` line, over all findings there. A ratio with a zero denominator is `n/a`; a rule that fires on no case has no precision and fails the gate.
+- A case the backend could not answer stops the run with exit 2 and writes nothing.
+- `judge eval` prints each case's reported lines and the three scores. With the rule's own `[needs].model` (the default) it writes `precision.json` in the rule directory: `rule`, `backend`, `dir_sha256` (the [proof hash](#proofs) of the directory, which skips `proof.json` and `precision.json`), `scores` and `timestamp`. With another `--backend` it prints the scores and writes nothing. Exit 0 when precision reaches the threshold, 1 when it does not, 2 could not run.
+- Threshold: `judge.min_precision_percent` (default 90; see [configuration.md](configuration.md)). `gate pr` reads it on every run, so raising it deactivates rules without measuring again.
+
+At `gate pr` a judge rule is skipped with `<id> skipped: precision gate: <reason>` as a warning, and no model is called, when `precision.json` is missing or unreadable, names another rule or backend, has a `dir_sha256` that no longer matches the directory, or shows precision below the threshold. `oncebitten doctor` prints the same reason for each active judge rule. Commit `precision.json` with the rule.
+
+Measured on 2026-12-03 with hs-decide-1-flash revision `75ac8fb` on CPU (float32) and `examples/py-constant-source` (1 bad, 1 fixed and 4 corpus cases):
+
+| Rule | Backend | Cases | Precision | Recall | Line accuracy | Gate at 90% |
+|---|---|---|---|---|---|---|
+| `py-constant-source` | `hs-decide` | 6 | 25% (1 of 4 fired cases) | 100% (1 of 1) | 50% (1 of 2 findings) | fails |
+| `py-constant-source` | `claude-p` | not run: the `claude -p` spend is not approved | | | | |
+
+hs-decide flagged the cited `TIMEOUT_SECONDS = 30` in `bad.py`, the cited `BACKOFF_SECONDS` in `fixed.py`, the inline-cited `PAGE_SIZE` in `corpus/cited_inline.py` and the string `DEFAULT_REGION` in `corpus/strings.py`. Six cases are too few to rank backends; the table records what one run measured.
+
+#### Serve hs-decide
+
+`bench/judge/Dockerfile` builds a CPU image with the model card's Transformers server and the weights at a pinned revision; nothing is installed on the host. Port 8000 binds to loopback only:
+
+```sh
+docker build -t oncebitten/hs-decide:75ac8fb bench/judge
+docker run -d --name ob-hs-decide -p 127.0.0.1:8000:8000 oncebitten/hs-decide:75ac8fb
+curl -s 127.0.0.1:8000/health     # {"status":"ok"} once the model has loaded
+oncebitten judge eval examples/py-constant-source --backend hs-decide
+```
+
+The server answers one request at a time and takes no API key here. Point `judge.decide_url` (or `ONCEBITTEN_JUDGE_DECIDE_URL`) at another host to use a GPU server started with the model card's vLLM command.
 
 ### Needs
 
@@ -154,20 +192,21 @@ A rule may declare what it needs beyond its files. `judge` and `native` rules ac
 
 ```toml
 [needs]
-model = "claude-p"                       # judge only; required on a judge rule
+model = "claude-p"                       # judge only; required on a judge rule; or "hs-decide"
 network = ["api.example.invalid:443"]    # optional; host:port entries
 ```
 
 | Need | Met when |
 |---|---|
 | `model = "claude-p"` | `claude` is on `PATH` |
+| `model = "hs-decide"` | a TCP connection to the host and port of `judge.decide_url` succeeds within 3 seconds |
 | `network = ["host:port"]` | a TCP connection to each entry succeeds within 3 seconds; a rule from a synced source never meets it (see below) |
 
 `doctor` and `gate pr` open those connections. A rule from a `[[rules.sources]]` repository is third-party input, so oncebitten never connects to a host it names: its `network` need is unmet with `network <host:port>: not checked for a rule from source \`<name>\`; only project and local rules may name hosts`. To run such a rule, copy it into `.oncebitten/rules/` after reviewing the hosts. Project, local and shipped example rules are checked as above.
 
 Every rule with `[needs]` is skipped by `gate pre-push` and `check`, which print `<id> skipped: needs <need>` as a warning. Only `gate pr` runs it. At `gate pr`, an unmet need is could-not-run (exit 2). `oncebitten doctor` lists the needs of each active rule and whether they are met.
 
-Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with valid globs, `mode = "block"` and `[needs].model`. An unknown model, a `network` entry without a port, `model` on a non-judge rule, `[needs]` on an ast-grep, diff or steer rule, and `rubric` or `files` on a non-judge rule are errors.
+Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with valid globs, `mode = "block"` and `[needs].model`. An unknown model, a `network` entry without a port, `model` on a non-judge rule, `[needs]` on an ast-grep, diff or steer rule, `rubric`, `files` or `bad_lines` on a non-judge rule, and a `bad_lines` entry of 0 are errors.
 
 ## Init
 
@@ -234,6 +273,7 @@ Git runs through the `git` binary.
 | `oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]` | Replay one ast-grep or diff rule and write `proof.json` when an OpenShell replay proves it; replay a steer rule with the matcher and write `proof.json` when it proves it (see [Replay](#replay)) | 0 proven; 1 rejected; 2 could not run |
 | `oncebitten steer --host <host>` | Agent hook: match the payload on stdin against active steer rules and print the host's output; on claude and codex also deliver `at = "stop"` messages at the stop and announce waiting proposals at session start (see [steer.md](steer.md)) | always 0 |
 | `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale |
+| `oncebitten judge eval <rule dir> [--backend claude-p\|hs-decide]` | Score a judge rule's fixtures and corpus on a backend and print precision, recall and line accuracy; with the rule's own backend write `precision.json` (see [Precision gate](#precision-gate)) | 0 precision reaches `judge.min_precision_percent`; 1 it does not; 2 could not run |
 | `oncebitten baseline update` | Replace `.oncebitten/baseline.json` with the current violations of active block rules in every tracked file | 0 written; 2 a rule could not run (nothing written) |
 | `oncebitten check [--base <rev>]` | Run each `active` block rule against changes since `<rev>` (default `HEAD`), drop findings a live exception covers, print each finding as `<id>: <path>[:<line>]: <message>` (no path: `<id>: <message>`) | 0 clean; 1 any rule fired; 2 any rule could not run, or the rules did not load (2 wins over 1) |
 

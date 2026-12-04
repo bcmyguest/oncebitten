@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 pub mod astgrep;
+pub mod decide;
 pub mod diff;
 pub mod judge;
 pub mod native;

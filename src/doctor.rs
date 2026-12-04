@@ -18,6 +18,7 @@ use crate::hooks::{self, Scope};
 use crate::host::{Host, ALL_HOSTS};
 use crate::lockfile;
 use crate::needs;
+use crate::precision;
 use crate::proof::Validity;
 use crate::registry::Resolved;
 use crate::rule::{Check, Status};
@@ -193,7 +194,13 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
             lines.push(pre_commit_config(repo));
             if config_loads {
                 lines.push(lockfile_matches(inputs, repo));
-                lines.extend(rules_and_proofs(inputs));
+                lines.extend(rules_and_proofs(
+                    inputs,
+                    &loaded
+                        .as_ref()
+                        .map(|l| l.config.judge.clone())
+                        .unwrap_or_default(),
+                ));
             }
             lines.extend(exception_lines(repo));
             lines.extend(baseline_lines(repo));
@@ -368,7 +375,7 @@ fn lockfile_matches(inputs: &Inputs, repo: &Path) -> Line {
     }
 }
 
-fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
+fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge) -> Vec<Line> {
     let resolved = match rules::load(inputs, false) {
         Ok(resolved) => resolved,
         Err(Failure::Invalid(errors)) => {
@@ -407,7 +414,10 @@ fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
     let mut replay_needed = false;
     for entry in active {
         if !entry.rule.needs.is_empty() {
-            lines.push(needs_line(entry));
+            lines.push(needs_line(entry, judge));
+        }
+        if matches!(entry.rule.check, Check::Judge { .. }) {
+            lines.push(precision_line(entry, judge));
         }
         if let Check::Native { command } = &entry.rule.check {
             if let Some(program) = command.first() {
@@ -446,9 +456,9 @@ fn rules_and_proofs(inputs: &Inputs) -> Vec<Line> {
 
 /// `ok` when the rule's `[needs]` are met, else `warn`. Pre-push and check skip
 /// such a rule; `gate pr` runs it and exits 2 while a need is unmet.
-fn needs_line(entry: &Resolved) -> Line {
+fn needs_line(entry: &Resolved, judge: &config::Judge) -> Line {
     let check = format!("needs {}", entry.id);
-    let missing = needs::unmet(entry);
+    let missing = needs::unmet_with(entry, judge);
     if missing.is_empty() {
         return ok(
             check,
@@ -460,6 +470,19 @@ fn needs_line(entry: &Resolved) -> Line {
         format!("not met: {}", missing.join("; ")),
         "make the missing tool or host available; pre-push and check skip this rule meanwhile",
     )
+}
+
+/// `ok` when the judge rule's precision gate passes, else `warn`: `gate pr` skips it meanwhile.
+fn precision_line(entry: &Resolved, judge: &config::Judge) -> Line {
+    let check = format!("precision {}", entry.id);
+    match precision::inactive_reason(&entry.rule, judge) {
+        None => ok(check, "gate passes"),
+        Some(reason) => warn(
+            check,
+            reason,
+            "gate pr skips this rule until the gate passes",
+        ),
+    }
 }
 
 /// `ok` when `program` is on PATH, else `warn` with its install command.

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::{both, code, stderr, stdout, Repo};
 use oncebitten::engine::judge::MAX_INPUT_BYTES;
+use oncebitten::precision::{self, Scores};
+use oncebitten::rule::load_rule;
 use tempfile::TempDir;
 
 const HOOKS_OFF: &str = r#"{"disableAllHooks": true}"#;
@@ -123,10 +125,26 @@ fn as_refs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Adds the judge rule with a passing precision record, as `judge eval` writes one.
+fn add_judge_rule(repo: &Repo) {
+    repo.add_rule("py-constant-source", RULE);
+    let rule = load_rule(&repo.rule_dir("py-constant-source")).unwrap();
+    let scores = Scores {
+        cases: 2,
+        true_positives: 1,
+        false_positives: 0,
+        false_negatives: 0,
+        precision: Some(1.0),
+        recall: Some(1.0),
+        line_accuracy: None,
+    };
+    precision::write(&rule, "claude-p", scores).unwrap();
+}
+
 /// A repository on `feature` whose one commit adds a bare constant to `src/app.py`.
 fn judged_repo() -> Repo {
     let repo = Repo::new();
-    repo.add_rule("py-constant-source", RULE);
+    add_judge_rule(&repo);
     repo.write("src/app.py", BASE);
     let sync = repo.run(&["rules", "sync"], &[]);
     assert_eq!(code(&sync), 0, "{}", both(&sync));
@@ -231,7 +249,7 @@ fn pr_could_not_run_when_claude_is_not_on_path() {
 #[test]
 fn pr_could_not_run_over_the_input_cap_without_calling_the_model() {
     let repo = Repo::new();
-    repo.add_rule("py-constant-source", RULE);
+    add_judge_rule(&repo);
     repo.write("src/app.py", BASE);
     assert_eq!(code(&repo.run(&["rules", "sync"], &[])), 0);
     repo.commit_all("base");
@@ -299,7 +317,7 @@ fn check_skips_a_judge_rule_with_a_warning_and_exits_clean() {
 /// A repository on `feature` whose one commit applies `change` after a base of `files`.
 fn repo_with(files: &[(&str, &str)], change: impl FnOnce(&Repo)) -> Repo {
     let repo = Repo::new();
-    repo.add_rule("py-constant-source", RULE);
+    add_judge_rule(&repo);
     for (path, contents) in files {
         repo.write(path, contents);
     }
@@ -491,4 +509,107 @@ fn pre_push_sarif_lists_a_skipped_judge_rule_with_a_notification() {
             "associatedRule": { "id": "py-constant-source" }
         }])
     );
+}
+
+/// A repository like `judged_repo` whose rule has the precision record `scores` writes, if any.
+fn gated_repo(scores: Option<Scores>) -> Repo {
+    let repo = Repo::new();
+    repo.add_rule("py-constant-source", RULE);
+    if let Some(scores) = scores {
+        let rule = load_rule(&repo.rule_dir("py-constant-source")).unwrap();
+        precision::write(&rule, "claude-p", scores).unwrap();
+    }
+    repo.write("src/app.py", BASE);
+    assert_eq!(code(&repo.run(&["rules", "sync"], &[])), 0);
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("src/app.py", CHANGED);
+    repo.commit_all("add constant");
+    repo
+}
+
+fn scores_with_precision(precision: f64) -> Scores {
+    Scores {
+        cases: 4,
+        true_positives: 1,
+        false_positives: 1,
+        false_negatives: 0,
+        precision: Some(precision),
+        recall: Some(1.0),
+        line_accuracy: Some(1.0),
+    }
+}
+
+#[test]
+fn pr_skips_a_judge_rule_without_a_precision_record_and_calls_no_model() {
+    let repo = gated_repo(None);
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(FIRED));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        stderr(&output)
+            .contains("warning: py-constant-source skipped: precision gate: no precision.json"),
+        "{}",
+        both(&output)
+    );
+    assert_eq!(fake.call_count(), 0);
+}
+
+#[test]
+fn pr_skips_a_judge_rule_whose_precision_is_below_the_threshold() {
+    let repo = gated_repo(Some(scores_with_precision(0.5)));
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(FIRED));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        stderr(&output)
+            .contains("precision gate: precision 50% is below judge.min_precision_percent 90%"),
+        "{}",
+        both(&output)
+    );
+    assert_eq!(fake.call_count(), 0);
+}
+
+#[test]
+fn pr_runs_a_judge_rule_once_the_configured_threshold_admits_its_precision() {
+    let repo = gated_repo(Some(scores_with_precision(0.5)));
+    repo.write(
+        ".oncebitten/config.toml",
+        "[judge]\nmin_precision_percent = 50\n",
+    );
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(FIRED));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    assert_eq!(fake.call_count(), 1);
+}
+
+#[test]
+fn pr_skips_a_judge_rule_edited_after_its_precision_record() {
+    let repo = gated_repo(Some(scores_with_precision(1.0)));
+    repo.write(
+        ".oncebitten/rules/py-constant-source/fixtures/bad.diff",
+        "edited\n",
+    );
+    repo.commit_all("edit fixture");
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(FIRED));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        stderr(&output).contains("precision gate: the rule changed since precision.json"),
+        "{}",
+        both(&output)
+    );
+    assert_eq!(fake.call_count(), 0);
 }

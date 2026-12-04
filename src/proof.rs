@@ -362,7 +362,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
-        if relative != PROOF_FILE {
+        if relative != PROOF_FILE && relative != crate::precision::PRECISION_FILE {
             out.push((relative, path));
         }
     }

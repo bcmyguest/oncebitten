@@ -10,11 +10,11 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::check;
-use crate::config::Inputs;
-use crate::engine::{diff, Finding, Outcome};
+use crate::config::{self, Inputs};
+use crate::engine::{decide, diff, Finding, Outcome};
 use crate::needs;
 use crate::registry::Resolved;
-use crate::rule::Check;
+use crate::rule::{Check, Rule};
 use crate::sources;
 use crate::triage::host::{claude_json_invocation, claude_structured_output};
 use crate::triage::run::{ProcessRunner, Runner};
@@ -72,11 +72,12 @@ pub fn run(
     to: &str,
     resolved: &Resolved,
     changed: &[String],
+    settings: &config::Judge,
 ) -> Judged {
-    let Check::Judge { rubric, files } = &resolved.rule.check else {
+    let Check::Judge { files, .. } = &resolved.rule.check else {
         return could_not_run(format!("{} is not a judge rule", resolved.id));
     };
-    let missing = needs::unmet(resolved);
+    let missing = needs::unmet_with(resolved, settings);
     if !missing.is_empty() {
         return could_not_run(format!("needs unmet: {}", missing.join("; ")));
     }
@@ -84,19 +85,38 @@ pub fn run(
         Ok(sources) => sources,
         Err(error) => return could_not_run(format!("{error:#}")),
     };
+    let model = resolved.rule.needs.model.as_deref().unwrap_or_default();
+    judge_sources(&resolved.rule, model, &sources, settings)
+}
+
+/// Asks the backend `model` whether `sources` break `rule`'s rubric, and
+/// keeps the grounded findings. No sources is clean without a call.
+pub fn judge_sources(
+    rule: &Rule,
+    model: &str,
+    sources: &[Source],
+    settings: &config::Judge,
+) -> Judged {
+    let Check::Judge { rubric, .. } = &rule.check else {
+        return could_not_run(format!("{} is not a judge rule", rule.id));
+    };
     if sources.is_empty() {
         return judged(Outcome::Clean, 0);
     }
-    let input = render(&sources);
+    let input = render(sources);
     if input.len() > MAX_INPUT_BYTES {
         return could_not_run(format!(
             "changed lines are {} bytes, over the {MAX_INPUT_BYTES}-byte cap",
             input.len()
         ));
     }
-    match ask(rubric, &input) {
+    let answer = match model {
+        needs::HS_DECIDE => decide::ask(&settings.decide_url, rubric, sources),
+        _ => ask(rubric, &input),
+    };
+    match answer {
         Ok(reported) => {
-            let (findings, dropped) = ground(reported, &sources);
+            let (findings, dropped) = ground(reported, sources);
             let outcome = if findings.is_empty() {
                 Outcome::Clean
             } else {
@@ -230,7 +250,7 @@ fn new_start(header: &str) -> Option<usize> {
         .ok()
 }
 
-fn render(sources: &[Source]) -> String {
+pub fn render(sources: &[Source]) -> String {
     let mut text = String::new();
     for source in sources {
         let _ = writeln!(text, "== {}", source.path);
