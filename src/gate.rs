@@ -12,6 +12,7 @@ use crate::attachments;
 use crate::baseline::{self, Baseline};
 use crate::check::{self, Checked};
 use crate::config::{self, Inputs};
+use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
@@ -100,9 +101,28 @@ pub fn run_with_forge(
             other => Some((resolved.id.clone(), other)),
         })
         .collect();
-    let mut warnings = Vec::new();
-    let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed);
+    let mut warnings: Vec<String> = baseline::ignored(&baseline)
+        .map(|entry| {
+            format!(
+                "baseline entry for {} ignored: {}",
+                entry.rule,
+                baseline::NATIVE_HINT
+            )
+        })
+        .collect();
+    if stage == Stage::PrePush {
+        warnings.extend(check::skipped_needs(gated.iter().copied()));
+    }
+    let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, stage == Stage::Pr);
     if stage == Stage::Pr {
+        checked.extend(run_judges(
+            inputs,
+            &repo,
+            &range,
+            &gated,
+            &changed,
+            &mut warnings,
+        ));
         accept_attachments(
             inputs,
             &repo,
@@ -127,6 +147,43 @@ pub fn run_with_forge(
         expired,
         warnings,
     })
+}
+
+/// Runs the judge rules among `gated` on the range's changed paths. Their
+/// findings never enter the baseline.
+fn run_judges(
+    inputs: &Inputs,
+    repo: &Path,
+    range: &Range,
+    gated: &[&Resolved],
+    changed: &[String],
+    warnings: &mut Vec<String>,
+) -> Vec<Checked> {
+    gated
+        .iter()
+        .filter(|resolved| matches!(resolved.rule.check, Check::Judge { .. }))
+        .map(|resolved| {
+            let judged = match range {
+                Range::Diff { from, to } => judge::run(inputs, repo, from, to, resolved, changed),
+                Range::AllTracked => Judged {
+                    outcome: Outcome::CouldNotRun(
+                        "judge rules need a commit range; pass --base".to_owned(),
+                    ),
+                    dropped: 0,
+                },
+            };
+            if judged.dropped > 0 {
+                warnings.push(format!(
+                    "judge {}: dropped {} ungrounded finding(s)",
+                    resolved.id, judged.dropped
+                ));
+            }
+            Checked {
+                id: resolved.id.clone(),
+                outcome: judged.outcome,
+            }
+        })
+        .collect()
 }
 
 /// A diff rule that fired because `require_changed` found no changed path is
@@ -198,8 +255,9 @@ fn pr_text(inputs: &Inputs, repo: &Path, forge_for: ForgeFor) -> Result<String> 
 /// are skipped: their findings are never baselined. Findings a live exception
 /// covers are left out, so they fail the gate once the exception expires. A
 /// rule that could not run fails the whole update, so a partial baseline is
-/// never written.
-pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure> {
+/// never written. Native rules run but are never baselined; the third value
+/// lists those that fired.
+pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<String>), Failure> {
     let rules = rules::load(inputs, false)?;
     let repo = config::repo_root(&inputs.cwd)
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
@@ -214,14 +272,18 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
         .map(|resolved| (resolved.id.as_str(), &resolved.rule.check))
         .collect();
     let mut baseline = Baseline::default();
+    let mut unbaselined = Vec::new();
     let (checked, _) = exceptions::apply(
-        check::run_rules(gated.iter().copied(), &repo, &tracked),
+        check::run_rules(gated.iter().copied(), &repo, &tracked, false),
         &exceptions,
         exceptions::today(),
     );
     for item in checked {
         match item.outcome {
             Outcome::Clean => {}
+            Outcome::Fired(_) if matches!(checks[item.id.as_str()], Check::Native { .. }) => {
+                unbaselined.push(item.id)
+            }
             Outcome::Fired(findings) => {
                 baseline
                     .entries
@@ -237,7 +299,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
             }
         }
     }
-    Ok((repo, baseline))
+    Ok((repo, baseline, unbaselined))
 }
 
 /// Writes the existing hits of one rule into the baseline, so an accepted
@@ -245,7 +307,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
 /// qualified id; a local rule's entries go to the local baseline file.
 /// Entries of other rules stay as they are.
 pub fn baseline_rule(inputs: &Inputs, rule_id: &str) -> Result<PathBuf, Failure> {
-    let (repo, current) = current_baseline(inputs)?;
+    let (repo, current, _) = current_baseline(inputs)?;
     let ours = current
         .entries
         .into_iter()
@@ -297,10 +359,10 @@ pub fn proof_validity(rule: &Rule) -> Validity {
     }
 }
 
-/// Native-linter rules are exempt from replay proofs until replay can run their
-/// toolchain in the sandbox. The gate still runs them.
+/// Native-linter and judge rules are exempt from replay proofs: replay cannot run
+/// their toolchain or model. The gate still runs them.
 pub fn needs_proof(check: &Check) -> bool {
-    !matches!(check, Check::Native { .. })
+    !matches!(check, Check::Native { .. } | Check::Judge { .. })
 }
 
 pub fn describe(id: &str, validity: &Validity) -> String {

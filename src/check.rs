@@ -5,6 +5,7 @@ use anyhow::{anyhow, Result};
 use crate::config::{self, Inputs};
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
+use crate::needs;
 use crate::registry::Resolved;
 use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
@@ -25,6 +26,8 @@ pub struct Checked {
 pub struct Ran {
     pub checked: Vec<Checked>,
     pub excepted: usize,
+    /// Rules skipped for their `[needs]`.
+    pub warnings: Vec<String>,
 }
 
 pub fn run(inputs: &Inputs, base: &str) -> Result<Ran, Failure> {
@@ -34,25 +37,34 @@ pub fn run(inputs: &Inputs, base: &str) -> Result<Ran, Failure> {
     let exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
     let changed = changed_paths(inputs, &repo, base).map_err(Failure::CouldNotRun)?;
     let (checked, excepted) = exceptions::apply(
-        run_rules(rules.iter(), &repo, &changed),
+        run_rules(rules.iter(), &repo, &changed, false),
         &exceptions,
         exceptions::today(),
     );
-    Ok(Ran { checked, excepted })
+    Ok(Ran {
+        checked,
+        excepted,
+        warnings: skipped_needs(rules.iter()),
+    })
 }
 
 /// Runs the active block rules among `rules` against the changed repo-relative
 /// paths. Steer rules are skipped: they act in the agent, not on git changes.
+/// Judge rules are skipped: `gate pr` runs them. Rules with `[needs]` run only
+/// when `with_needs` is set.
 pub fn run_rules<'a>(
     rules: impl IntoIterator<Item = &'a Resolved>,
     repo: &Path,
     changed: &[String],
+    with_needs: bool,
 ) -> Vec<Checked> {
     rules
         .into_iter()
         .filter(|resolved| {
             resolved.rule.status == Status::Active && resolved.rule.mode == Mode::Block
         })
+        .filter(|resolved| !matches!(resolved.rule.check, Check::Judge { .. }))
+        .filter(|resolved| with_needs || resolved.rule.needs.is_empty())
         .map(|resolved| Checked {
             id: resolved.id.clone(),
             outcome: run_rule(resolved, repo, changed),
@@ -85,6 +97,26 @@ pub fn git_names(inputs: &Inputs, repo: &Path, args: &[&str]) -> Result<Vec<Stri
         .collect())
 }
 
+/// One warning per active block rule that declares `[needs]`, for the stages
+/// that skip such rules.
+pub fn skipped_needs<'a>(rules: impl IntoIterator<Item = &'a Resolved>) -> Vec<String> {
+    rules
+        .into_iter()
+        .filter(|resolved| {
+            resolved.rule.status == Status::Active
+                && resolved.rule.mode == Mode::Block
+                && !resolved.rule.needs.is_empty()
+        })
+        .map(|resolved| {
+            format!(
+                "{} skipped: needs {}",
+                resolved.id,
+                needs::describe(&resolved.rule.needs)
+            )
+        })
+        .collect()
+}
+
 pub fn exit_code(checked: &[Checked]) -> i32 {
     let mut code = 0;
     for item in checked {
@@ -107,20 +139,18 @@ pub fn format_finding(id: &str, finding: &Finding) -> String {
 
 fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
     let rule = &resolved.rule;
+    let missing = needs::unmet(&rule.needs);
+    if !missing.is_empty() {
+        return Outcome::CouldNotRun(format!("needs unmet: {}", missing.join("; ")));
+    }
     match &rule.check {
-        Check::AstGrep { file } => {
-            let files: Vec<String> = changed
-                .iter()
-                // git reports `/`-separated paths; join natively for Windows.
-                .filter(|path| repo.join(path.split('/').collect::<PathBuf>()).is_file())
-                .cloned()
-                .collect();
-            astgrep::run_in(file, repo, &files)
-        }
-        Check::Native { command } => native::run_matching(
+        Check::AstGrep { file } => astgrep::run_in(file, repo, &existing_files(repo, changed)),
+        Check::Native { command } => native::run_scoped(
             command,
+            rule.files.as_deref(),
             &rule.fired_exit_codes,
             rule.fired_output_contains.as_deref(),
+            &existing_files(repo, changed),
             repo,
         ),
         Check::Diff {
@@ -130,7 +160,18 @@ fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
         Check::Steer(_) => {
             Outcome::CouldNotRun("steer rules have nothing to check in git".to_owned())
         }
+        Check::Judge { .. } => Outcome::CouldNotRun("judge rules run only in gate pr".to_owned()),
     }
+}
+
+/// The changed paths that are still files, so a deleted path never reaches a tool.
+fn existing_files(repo: &Path, changed: &[String]) -> Vec<String> {
+    changed
+        .iter()
+        // git reports `/`-separated paths; join natively for Windows.
+        .filter(|path| repo.join(path.split('/').collect::<PathBuf>()).is_file())
+        .cloned()
+        .collect()
 }
 
 fn changed_paths(inputs: &Inputs, repo: &Path, base: &str) -> Result<Vec<String>> {

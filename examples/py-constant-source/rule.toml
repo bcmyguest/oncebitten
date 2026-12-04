@@ -1,0 +1,10 @@
+id = "py-constant-source"
+description = "A new numeric constant that sets behaviour cites where its value came from."
+mode = "block"
+status = "proposed"
+engine = "judge"
+rubric = "A new numeric constant that sets behaviour cites where its value came from."
+files = ["**/*.py"]
+
+[needs]
+model = "claude-p"

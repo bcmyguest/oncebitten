@@ -1,0 +1,257 @@
+//! The judge engine: a model checks the changed lines against one rubric. A
+//! finding counts only when its quote appears on the line it cites.
+
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+use crate::config::Inputs;
+use crate::engine::{diff, Finding, Outcome};
+use crate::needs;
+use crate::registry::Resolved;
+use crate::rule::Check;
+use crate::sources;
+use crate::triage::host::{claude_json_invocation, claude_structured_output};
+use crate::triage::run::{ProcessRunner, Runner};
+
+/// Largest rendered changed-line text sent to the model, in bytes.
+pub const MAX_INPUT_BYTES: usize = 100_000;
+const TIMEOUT: Duration = Duration::from_secs(300);
+const CONTEXT_LINES: &str = "-U3";
+const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","line","quote","why"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"quote":{"type":"string"},"why":{"type":"string"}}}}}}"#;
+
+/// The outcome of one judge rule, and how many of its findings were ungrounded.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub outcome: Outcome,
+    pub dropped: usize,
+}
+
+/// A changed file's new-side lines, as the model reads them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Source {
+    pub path: String,
+    pub lines: Vec<NewLine>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct NewLine {
+    pub number: usize,
+    pub text: String,
+    /// False for a context line, which the diff shows but the change did not add.
+    pub added: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    findings: Vec<Reported>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Reported {
+    pub path: String,
+    pub line: usize,
+    pub quote: String,
+    pub why: String,
+}
+
+/// Runs the judge rule `resolved` on the changed paths between `from` and `to`.
+pub fn run(
+    inputs: &Inputs,
+    repo: &Path,
+    from: &str,
+    to: &str,
+    resolved: &Resolved,
+    changed: &[String],
+) -> Judged {
+    let Check::Judge { rubric, files } = &resolved.rule.check else {
+        return could_not_run(format!("{} is not a judge rule", resolved.id));
+    };
+    let missing = needs::unmet(&resolved.rule.needs);
+    if !missing.is_empty() {
+        return could_not_run(format!("needs unmet: {}", missing.join("; ")));
+    }
+    let sources = match collect(inputs, repo, from, to, files, changed) {
+        Ok(sources) => sources,
+        Err(error) => return could_not_run(format!("{error:#}")),
+    };
+    if sources.is_empty() {
+        return judged(Outcome::Clean, 0);
+    }
+    let input = render(&sources);
+    if input.len() > MAX_INPUT_BYTES {
+        return could_not_run(format!(
+            "changed lines are {} bytes, over the {MAX_INPUT_BYTES}-byte cap",
+            input.len()
+        ));
+    }
+    match ask(rubric, &input) {
+        Ok(reported) => {
+            let (findings, dropped) = ground(reported, &sources);
+            let outcome = if findings.is_empty() {
+                Outcome::Clean
+            } else {
+                Outcome::Fired(findings)
+            };
+            judged(outcome, dropped)
+        }
+        Err(error) => could_not_run(format!("{error:#}")),
+    }
+}
+
+fn judged(outcome: Outcome, dropped: usize) -> Judged {
+    Judged { outcome, dropped }
+}
+
+fn could_not_run(reason: String) -> Judged {
+    judged(Outcome::CouldNotRun(reason), 0)
+}
+
+/// The new-side lines of each changed path in scope that has any.
+fn collect(
+    inputs: &Inputs,
+    repo: &Path,
+    from: &str,
+    to: &str,
+    files: &[String],
+    changed: &[String],
+) -> Result<Vec<Source>> {
+    let scope = diff::glob_set(files).map_err(anyhow::Error::msg)?;
+    let mut sources = Vec::new();
+    for path in changed.iter().filter(|path| scope.is_match(path)) {
+        let diff = sources::git(
+            &inputs.vars,
+            repo,
+            &[
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                CONTEXT_LINES,
+                from,
+                to,
+                "--",
+                path.as_str(),
+            ],
+        )?;
+        let lines = new_side_lines(&diff);
+        if !lines.is_empty() {
+            sources.push(Source {
+                path: path.clone(),
+                lines,
+            });
+        }
+    }
+    Ok(sources)
+}
+
+/// The new-side lines of every hunk in one file's unified diff.
+pub fn new_side_lines(diff: &str) -> Vec<NewLine> {
+    let mut lines = Vec::new();
+    let mut next = None;
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("@@") {
+            next = new_start(header);
+            continue;
+        }
+        let Some(number) = next else { continue };
+        match line.as_bytes().first() {
+            Some(b'+') => {
+                lines.push(NewLine {
+                    number,
+                    text: line[1..].to_owned(),
+                    added: true,
+                });
+                next = Some(number + 1);
+            }
+            Some(b' ') => {
+                lines.push(NewLine {
+                    number,
+                    text: line[1..].to_owned(),
+                    added: false,
+                });
+                next = Some(number + 1);
+            }
+            Some(b'-' | b'\\') => {}
+            _ => next = None,
+        }
+    }
+    lines
+}
+
+/// The first new-side line number in a hunk header such as ` -1,3 +5,4 @@`.
+fn new_start(header: &str) -> Option<usize> {
+    header
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix('+'))?
+        .split(',')
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn render(sources: &[Source]) -> String {
+    let mut text = String::new();
+    for source in sources {
+        let _ = writeln!(text, "== {}", source.path);
+        for line in &source.lines {
+            let tag = if line.added { "" } else { " (context)" };
+            let _ = writeln!(text, "{}{tag}: {}", line.number, line.text);
+        }
+    }
+    text
+}
+
+fn prompt(rubric: &str, input: &str) -> String {
+    format!(
+        "Check the changed lines below against this rule:\n{rubric}\n\n\
+         Report a finding only for a line without \"(context)\" that breaks the rule. \
+         Copy the quote exactly from that line. Answer with JSON only, shaped \
+         {{\"findings\":[{{\"path\":\"...\",\"line\":12,\"quote\":\"...\",\"why\":\"...\"}}]}}, \
+         or {{\"findings\":[]}} when no line breaks the rule.\n\n\
+         Changed lines, with new-side line numbers:\n{input}"
+    )
+}
+
+/// Sends the rule and the changed lines to the model and parses its findings.
+fn ask(rubric: &str, input: &str) -> Result<Vec<Reported>> {
+    let invocation = claude_json_invocation(SCHEMA, &prompt(rubric, input));
+    let workdir = tempfile::tempdir().context("creating the judge's working directory")?;
+    let captured = ProcessRunner
+        .run(&invocation, workdir.path(), TIMEOUT)
+        .map_err(anyhow::Error::from)?;
+    let structured =
+        claude_structured_output(&captured.stdout).context("malformed judge output")?;
+    let answer: Answer =
+        serde_json::from_value(structured).context("malformed judge output: wrong shape")?;
+    Ok(answer.findings)
+}
+
+/// Keeps the findings whose trimmed quote is a non-empty part of the cited added line.
+pub fn ground(reported: Vec<Reported>, sources: &[Source]) -> (Vec<Finding>, usize) {
+    let mut kept = Vec::new();
+    let mut dropped = 0;
+    for finding in reported {
+        let quote = finding.quote.trim();
+        let cited = sources
+            .iter()
+            .find(|source| source.path == finding.path)
+            .and_then(|source| source.lines.iter().find(|line| line.number == finding.line));
+        match cited {
+            Some(line) if line.added && !quote.is_empty() && line.text.contains(quote) => kept
+                .push(Finding {
+                    path: Some(PathBuf::from(&finding.path)),
+                    line: Some(finding.line),
+                    message: finding.why,
+                    text: Some(quote.to_owned()),
+                }),
+            _ => dropped += 1,
+        }
+    }
+    (kept, dropped)
+}

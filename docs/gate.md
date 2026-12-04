@@ -69,11 +69,13 @@ The pre-commit framework sets `PRE_COMMIT_FROM_REF` (the remote's commit) and `P
 
 The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: a rule's `fixtures/bad.*` exists to violate it. `gate pre-push` runs active local rules; `gate pr` never reads the local layer (see [rules.md](rules.md#local-rules)). `rules.lock` and `baseline.json` stay in the range. Untracked files never count. The engines read the files in the working tree, as pre-commit hooks do: a pre-push run with uncommitted edits to a changed path checks the edited file. CI checks out the pull request, so there the working tree equals `HEAD`.
 
-The `native` engine runs over the whole repository whatever the range. A `diff` rule sees the range's paths.
+The `native` engine runs over the whole repository whatever the range, unless its command has `{files}`: then it sees the range's paths that match its `files` globs. A `diff` rule sees the range's paths.
+
+Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
 
 ## Proofs
 
-The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter rules are exempt until replay can run their toolchain in the sandbox; the gate still runs them.
+The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model in the sandbox; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
 
 The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"` without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
 
@@ -104,7 +106,7 @@ A shipped example from `rules.use_examples` is active, but its directory sits in
 
 - `rule` is the qualified id that `rules list` prints.
 - An `ast-grep` entry has `path`, repo-relative and `/`-separated, and `sha256`, the SHA-256 of the matched source text with CRLF read as LF. The line number is not part of the entry, so a known violation stays known when code above it moves. Two identical matches in one file share one entry: a baselined match lets a second copy of the same text in the same file through. A copy in another file is new.
-- A `native` entry has `rule` only. The native engine reports one finding for the whole repository, with no path and no per-match text, so the entry covers every firing of that rule: while it is listed, the rule cannot fail the gate.
+- A `native` finding is never baselined. It has no path and no per-match text, so an entry could not tell a known violation from a new one; it could only switch the rule off. Silence a native rule with an exception, which carries a reason and an expiry ([lifecycle.md](lifecycle.md)), or with the tool's own baseline (ruff `noqa`, import-linter `ignore_imports`, pyrefly's baseline file). The gate ignores an entry with `rule` only, which older versions wrote, and prints a warning for each one.
 - A `diff` finding is never baselined. It belongs to one change, so an entry cannot match it.
 
 ### `oncebitten baseline update`
@@ -113,7 +115,7 @@ A shipped example from `rules.use_examples` is active, but its directory sits in
 oncebitten baseline update
 ```
 
-Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff rules do not run. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. It prints `wrote <n> entries to <path>` per file written and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
+Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff rules do not run. Native rules run but write no entry; each one that fires prints `<id> fired and was not baselined` to stderr. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. It prints `wrote <n> entries to <path>` per file written and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
 
 The file is pretty-printed JSON, entries sorted by `rule`, then `path`, then `sha256`, one key per line, ending in a newline. Running it twice on the same tree writes the same bytes, so a baseline change reads as a short diff.
 

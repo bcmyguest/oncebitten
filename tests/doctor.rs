@@ -323,6 +323,24 @@ mod cli {
     }
 
     #[test]
+    fn a_rule_only_baseline_entry_warns() {
+        let repo = healthy();
+        repo.write(
+            ".oncebitten/baseline.json",
+            "{\"entries\": [{\"rule\": \"git-fails\"}]}\n",
+        );
+
+        let output = doctor(&repo);
+
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        let out = stdout(&output);
+        assert!(
+            line(&out, "baseline").starts_with("warn  baseline: entry for git-fails is ignored"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn an_invalid_exceptions_file_fails() {
         let repo = healthy();
         repo.write(".oncebitten/exceptions.toml", "[[exception]]\nrule = 1\n");
