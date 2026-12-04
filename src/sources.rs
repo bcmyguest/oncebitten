@@ -40,6 +40,13 @@ pub fn is_cloned(dir: &Path) -> bool {
 }
 
 pub fn git(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8_lossy(&git_bytes(vars, dir, args)?)
+        .trim()
+        .to_owned())
+}
+
+/// Runs git and returns its stdout exactly as written.
+pub fn git_bytes(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     if let Some(config) = vars.get(GIT_CONFIG_GLOBAL) {
@@ -55,7 +62,7 @@ pub fn git(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Result
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(output.stdout)
 }
 
 pub fn sync_source(

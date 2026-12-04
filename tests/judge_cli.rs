@@ -295,3 +295,101 @@ fn check_skips_a_judge_rule_with_a_warning_and_exits_clean() {
     );
     assert_eq!(fake.call_count(), 0);
 }
+
+/// A repository on `feature` whose one commit applies `change` after a base of `files`.
+fn repo_with(files: &[(&str, &str)], change: impl FnOnce(&Repo)) -> Repo {
+    let repo = Repo::new();
+    repo.add_rule("py-constant-source", RULE);
+    for (path, contents) in files {
+        repo.write(path, contents);
+    }
+    let sync = repo.run(&["rules", "sync"], &[]);
+    assert_eq!(code(&sync), 0, "{}", both(&sync));
+    repo.commit_all("base");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    change(&repo);
+    repo.commit_all("change");
+    repo
+}
+
+fn added_lines(prompt: &str) -> Vec<&str> {
+    prompt
+        .lines()
+        .skip_while(|line| !line.starts_with("== "))
+        .filter(|line| !line.starts_with("== ") && !line.contains(" (context): "))
+        .collect()
+}
+
+#[test]
+fn pr_sends_added_lines_of_a_file_marked_binary_in_gitattributes() {
+    let repo = repo_with(&[("src/app.py", BASE)], |repo| {
+        repo.write(".gitattributes", "*.py binary\n*.py -diff\n");
+        repo.write("src/app.py", CHANGED);
+    });
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(""));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(fake.call_count(), 1, "{}", both(&output));
+    assert_eq!(added_lines(&fake.stdin_of(0)), ["2: TIMEOUT = 30"]);
+}
+
+#[test]
+fn pr_sends_only_the_edited_line_of_a_renamed_file() {
+    let base: String = (1..=20).map(|n| format!("value_{n} = {n}\n")).collect();
+    let edited = base.replace("value_10 = 10", "TIMEOUT = 30");
+    let repo = repo_with(&[("src/app.py", &base)], |repo| {
+        repo.git(&["mv", "src/app.py", "src/moved.py"]);
+        repo.write("src/moved.py", &edited);
+    });
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(""));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let prompt = fake.stdin_of(0);
+    assert!(prompt.contains("== src/moved.py"), "{prompt}");
+    assert_eq!(added_lines(&prompt), ["10: TIMEOUT = 30"]);
+}
+
+#[test]
+fn pr_reads_a_whole_hunk_when_git_suppresses_blank_context_lines() {
+    let repo = repo_with(&[("src/app.py", "a = 1\n\nb = 2\n")], |repo| {
+        repo.git(&["config", "diff.suppressBlankEmpty", "true"]);
+        repo.write("src/app.py", "a = 1\n\nb = 2\nTIMEOUT = 30\n");
+    });
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(""));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert_eq!(added_lines(&fake.stdin_of(0)), ["4: TIMEOUT = 30"]);
+}
+
+#[test]
+fn pr_prints_the_model_why_without_escapes_or_a_workflow_command_line() {
+    let repo = judged_repo();
+    let fake = FakeClaude::new();
+    fake.set_reply(&reply(
+        r#"{"path":"src/app.py","line":2,"quote":"TIMEOUT = 30","why":"bad\u001b[2J\r\n::error::forged"}"#,
+    ));
+
+    let output = pr(&repo, &fake.pairs());
+
+    assert_eq!(code(&output), 1, "{}", both(&output));
+    let printed = stdout(&output);
+    assert!(
+        !printed.contains('\u{1b}') && !printed.contains('\r'),
+        "{printed:?}"
+    );
+    assert!(
+        printed
+            .lines()
+            .all(|line| !line.trim_start().starts_with("::")),
+        "{printed:?}"
+    );
+}

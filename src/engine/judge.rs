@@ -1,6 +1,7 @@
 //! The judge engine: a model checks the changed lines against one rubric. A
 //! finding counts only when its quote appears on the line it cites.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::check;
 use crate::config::Inputs;
 use crate::engine::{diff, Finding, Outcome};
 use crate::needs;
@@ -21,6 +23,8 @@ use crate::triage::run::{ProcessRunner, Runner};
 pub const MAX_INPUT_BYTES: usize = 100_000;
 const TIMEOUT: Duration = Duration::from_secs(300);
 const CONTEXT_LINES: &str = "-U3";
+/// Shortest quote that grounds a finding, in characters; a shorter one matches almost any line.
+pub const MIN_QUOTE_CHARS: usize = 3;
 const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","line","quote","why"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"quote":{"type":"string"},"why":{"type":"string"}}}}}}"#;
 
 /// The outcome of one judge rule, and how many of its findings were ungrounded.
@@ -122,24 +126,27 @@ fn collect(
     changed: &[String],
 ) -> Result<Vec<Source>> {
     let scope = diff::glob_set(files).map_err(anyhow::Error::msg)?;
+    let renamed = rename_sources(inputs, repo, from, to)?;
     let mut sources = Vec::new();
     for path in changed.iter().filter(|path| scope.is_match(path)) {
-        let diff = sources::git(
-            &inputs.vars,
-            repo,
-            &[
-                "--literal-pathspecs",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                CONTEXT_LINES,
-                from,
-                to,
-                "--",
-                path.as_str(),
-            ],
-        )?;
-        let lines = new_side_lines(&diff);
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "-M",
+            CONTEXT_LINES,
+            from,
+            to,
+            "--",
+        ];
+        // Both sides of a rename must be in the pathspec for git to pair them.
+        args.extend(renamed.get(path).map(String::as_str));
+        args.push(path);
+        let diff = sources::git_bytes(&inputs.vars, repo, &args)?;
+        let lines = new_side_lines(&String::from_utf8_lossy(&diff));
         if !lines.is_empty() {
             sources.push(Source {
                 path: path.clone(),
@@ -148,6 +155,33 @@ fn collect(
         }
     }
     Ok(sources)
+}
+
+/// Maps each path renamed between `from` and `to` to its old path.
+fn rename_sources(
+    inputs: &Inputs,
+    repo: &Path,
+    from: &str,
+    to: &str,
+) -> Result<HashMap<String, String>> {
+    let names = check::git_names(
+        inputs,
+        repo,
+        &["diff", "-z", "--name-status", "-M", from, to],
+    )?;
+    let mut renamed = HashMap::new();
+    let mut tokens = names.into_iter();
+    while let Some(status) = tokens.next() {
+        if status.starts_with('R') {
+            let (Some(old), Some(new)) = (tokens.next(), tokens.next()) else {
+                break;
+            };
+            renamed.insert(new, old);
+        } else {
+            tokens.next();
+        }
+    }
+    Ok(renamed)
 }
 
 /// The new-side lines of every hunk in one file's unified diff.
@@ -169,10 +203,11 @@ pub fn new_side_lines(diff: &str) -> Vec<NewLine> {
                 });
                 next = Some(number + 1);
             }
-            Some(b' ') => {
+            // `diff.suppressBlankEmpty` writes an empty context line as "".
+            Some(b' ') | None => {
                 lines.push(NewLine {
                     number,
-                    text: line[1..].to_owned(),
+                    text: line.get(1..).unwrap_or_default().to_owned(),
                     added: false,
                 });
                 next = Some(number + 1);
@@ -232,7 +267,7 @@ fn ask(rubric: &str, input: &str) -> Result<Vec<Reported>> {
     Ok(answer.findings)
 }
 
-/// Keeps the findings whose trimmed quote is a non-empty part of the cited added line.
+/// Keeps the findings whose trimmed quote, at least [`MIN_QUOTE_CHARS`] long, is part of the cited added line.
 pub fn ground(reported: Vec<Reported>, sources: &[Source]) -> (Vec<Finding>, usize) {
     let mut kept = Vec::new();
     let mut dropped = 0;
@@ -243,13 +278,18 @@ pub fn ground(reported: Vec<Reported>, sources: &[Source]) -> (Vec<Finding>, usi
             .find(|source| source.path == finding.path)
             .and_then(|source| source.lines.iter().find(|line| line.number == finding.line));
         match cited {
-            Some(line) if line.added && !quote.is_empty() && line.text.contains(quote) => kept
-                .push(Finding {
+            Some(line)
+                if line.added
+                    && quote.chars().count() >= MIN_QUOTE_CHARS
+                    && line.text.contains(quote) =>
+            {
+                kept.push(Finding {
                     path: Some(PathBuf::from(&finding.path)),
                     line: Some(finding.line),
                     message: finding.why,
                     text: Some(quote.to_owned()),
-                }),
+                });
+            }
             _ => dropped += 1,
         }
     }
