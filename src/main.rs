@@ -35,6 +35,7 @@ use oncebitten::rules::{self, Failure};
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
+use oncebitten::suggest;
 use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
@@ -79,6 +80,18 @@ enum Command {
         /// Background mode capture starts: take the cluster's lock, queue the answer, print nothing
         #[arg(long, hide = true)]
         queue: bool,
+    },
+    /// Ask a coding agent, read-only, which rules the repo's written guidance needs that no rule enforces; queue its candidates as proposals; exit 0 done, 2 error
+    Suggest {
+        /// Host to ask (default: suggest.host, else the triage target)
+        #[arg(long)]
+        host: Option<String>,
+        /// Print the agent's argv and prompt and call nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Leave recent pull request review comments out of the prompt
+        #[arg(long)]
+        no_review_comments: bool,
     },
     /// Read review comments now, record their recurring themes as evidence and queue proposals: one pull request, or without a number every pull request closed since the last harvest; exit 0 done, 2 error
     ReviewComments {
@@ -428,6 +441,17 @@ fn main() -> Result<()> {
             no_corrections,
         } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
         Command::Proposals { action } => run_proposals(action),
+        Command::Suggest {
+            host,
+            dry_run,
+            no_review_comments,
+        } => {
+            if let Err(error) = run_suggest(host.as_deref(), dry_run, !no_review_comments) {
+                eprintln!("oncebitten suggest: {error:#}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
         Command::Init {
             yes,
             personal,
@@ -774,6 +798,155 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let ask = |cluster: &Cluster| ask(&setup, cluster, &context);
     proposals::triage_queued(&setup.store, &setup.inputs, id, &ask, &prove, now_millis()?)?;
     Ok(())
+}
+
+/// Gathers the repo's guidance, rules, tooling and history, asks the host
+/// read-only for rule candidates and queues each through the proposal path.
+fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let loaded = config::load(&inputs)?;
+    let settings = &loaded.config.suggest;
+    let asked = host
+        .map(|name| config::Host::parse(name).with_context(|| format!("unknown host `{name}`")))
+        .transpose()?;
+    if let Some(asked) = asked {
+        suggest::check_host(asked)?;
+    }
+    let (host, agent) = match (asked, &settings.host) {
+        (None, Some(target)) => (target.host, target.agent.clone()),
+        (Some(asked), Some(target)) if target.host == asked => (asked, target.agent.clone()),
+        (asked, _) => triage::flow::target(&loaded.config.triage, asked)?,
+    };
+    suggest::check_host(host)?;
+    let store = if dry_run {
+        let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+        match store::probe(&path)? {
+            store::Probe::Current => Some(Store::open_read_only(&path)?),
+            _ => None,
+        }
+    } else {
+        Some(open_store(&inputs)?)
+    };
+    let rules: Vec<suggest::RuleSummary> = rules::load_skipping_broken(&inputs)
+        .map(|(resolved, _)| resolved.iter().filter_map(suggest::summarize).collect())
+        .unwrap_or_default();
+    let rejections = match &store {
+        Some(store) => {
+            let mut reasons: Vec<String> = Vec::new();
+            for rejection in store.rejections()? {
+                if !reasons.contains(&rejection.reason) {
+                    reasons.push(rejection.reason);
+                }
+            }
+            reasons
+        }
+        None => Vec::new(),
+    };
+    let reviews = if review_comments {
+        recent_review_comments(&repo, &loaded.config).unwrap_or_else(|error| {
+            eprintln!("note: review comments left out: {error:#}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let context = suggest::Context {
+        guidance: suggest::guidance_files(&repo, &settings.guidance),
+        rules: rules.clone(),
+        rejections,
+        tooling: init::tooling(&repo),
+        log: suggest::recent_log(&repo),
+        reviews,
+    };
+    let prompt = suggest::prompt(&context, settings.max_candidates);
+    let scratch = tempfile::Builder::new()
+        .prefix("oncebitten-suggest-")
+        .tempdir()
+        .context("cannot create a scratch directory")?;
+    let inv = suggest::invocation(
+        host,
+        &agent,
+        &prompt,
+        &repo,
+        scratch.path(),
+        settings.max_candidates,
+    )?;
+    if dry_run {
+        println!("host: {}:{agent}", host.as_str());
+        println!("cwd: {}", repo.display());
+        println!(
+            "argv: {}",
+            serde_json::to_string(
+                &std::iter::once(&inv.program)
+                    .chain(&inv.args)
+                    .collect::<Vec<_>>()
+            )?
+        );
+        println!("prompt:\n{prompt}");
+        return Ok(());
+    }
+    let store = store.context("no event store")?;
+    eprintln!(
+        "asking {}:{agent}, read-only, in {}",
+        host.as_str(),
+        repo.display()
+    );
+    use triage::run::Runner;
+    let captured = triage::run::ProcessRunner
+        .run(&inv, &repo, suggest::DEFAULT_TIMEOUT)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let (candidates, invalid) = suggest::parse(&inv, &captured)?;
+    for line in &invalid {
+        eprintln!("invalid candidate {line}");
+    }
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let now = now_millis()?;
+    for candidate in candidates.iter().take(settings.max_candidates) {
+        let id = &candidate.draft.id;
+        match suggest::queue(&store, &inputs, &repo, candidate, &rules, &prove, now) {
+            Ok(suggest::Outcome::Queued { cluster, recorded }) => {
+                let what = match recorded {
+                    Recorded::Proposed { proven: true } => "a proven rule",
+                    Recorded::Proposed { proven: false } => "an unproven rule",
+                    Recorded::Rejected => "nothing: rejected earlier",
+                    _ => "nothing: already queued",
+                };
+                println!("{cluster}  {id}  queued {what}  from {}", candidate.source);
+            }
+            Ok(suggest::Outcome::Skipped(reason)) => eprintln!("skipped {id}: {reason}"),
+            Err(error) => eprintln!("skipped {id}: {error:#}"),
+        }
+    }
+    println!("next: {}", proposals::LIST_HINT);
+    Ok(())
+}
+
+/// Reviewer comments of the five newest pull requests closed in the last 90 days.
+fn recent_review_comments(repo: &Path, config: &config::Config) -> Result<Vec<String>> {
+    const DAYS: i64 = 90;
+    const PRS: usize = 5;
+    let kind = forge::select(config.forge, forge::origin_url(repo)?.as_deref())?;
+    let backend = forge::backend(kind, repo);
+    let bound = harvest::search_bound(now_millis()? - DAYS * capture::DAY_MS)?;
+    let mut prs = backend.closed_prs(&bound)?;
+    prs.sort_by_key(|pr| std::cmp::Reverse(pr.closed_ms));
+    let mut lines = Vec::new();
+    for pr in prs.into_iter().take(PRS) {
+        for comment in backend.review_comments(pr.number)? {
+            if !reviews::is_reviewer(&comment) {
+                continue;
+            }
+            let place = match (&comment.path, comment.line) {
+                (Some(path), Some(line)) => format!(" {path}:{line}"),
+                (Some(path), None) => format!(" {path}"),
+                _ => String::new(),
+            };
+            lines.push(format!("#{}{place}: {}", pr.number, comment.body));
+        }
+    }
+    Ok(lines)
 }
 
 /// What every pull request of one `review-comments` run shares. `store` is

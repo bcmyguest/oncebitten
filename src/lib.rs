@@ -37,4 +37,5 @@ pub mod sources;
 pub mod stats;
 pub mod steer;
 pub mod store;
+pub mod suggest;
 pub mod triage;

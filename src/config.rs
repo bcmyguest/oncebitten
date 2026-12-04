@@ -20,6 +20,13 @@ const DEFAULT_MIN_PRECISION_PERCENT: u8 = 90;
 const DEFAULT_CHURN_DAYS: u32 = 14;
 const DEFAULT_CHURN_COMMITS: u32 = 20;
 const DEFAULT_MIN_CO_CHANGE_PERCENT: u8 = 50;
+const DEFAULT_SUGGEST_MAX_CANDIDATES: usize = 10;
+const DEFAULT_GUIDANCE_FILES: &[&str] = &[
+    "AGENTS.md",
+    "AGENTS.local.md",
+    "CLAUDE.md",
+    ".ai-collab/memory/*.md",
+];
 const DEFAULT_CORRECTION_SUBJECTS: &[&str] = &[
     "address review",
     "review feedback",
@@ -344,6 +351,28 @@ impl Default for Judge {
     }
 }
 
+/// `oncebitten suggest`: the read-only agent call that proposes rules from the repo's guidance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Suggest {
+    /// Host and agent to ask; unset uses the triage target.
+    pub host: Option<TriageTarget>,
+    /// Candidates queued per run, at most.
+    pub max_candidates: usize,
+    /// Repo-relative guidance files; a `*` matches file names in one directory.
+    pub guidance: Vec<String>,
+}
+
+impl Default for Suggest {
+    fn default() -> Self {
+        Suggest {
+            host: None,
+            max_candidates: DEFAULT_SUGGEST_MAX_CANDIDATES,
+            guidance: owned(DEFAULT_GUIDANCE_FILES),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -356,10 +385,17 @@ pub struct Config {
     pub evidence: Evidence,
     pub judge: Judge,
     pub corrections: Corrections,
+    pub suggest: Suggest,
 }
 
 impl Config {
     fn validate(&self) -> Result<()> {
+        if self.suggest.max_candidates == 0 {
+            bail!("suggest.max_candidates must be at least 1");
+        }
+        if self.suggest.guidance.iter().any(|g| g.trim().is_empty()) {
+            bail!("suggest.guidance must not hold a blank path");
+        }
         if self.triage.send_code && self.triage.max_code_bytes == 0 {
             bail!("triage.max_code_bytes must be at least 1");
         }

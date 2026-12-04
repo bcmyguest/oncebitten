@@ -4,8 +4,8 @@ use anyhow::{bail, Result};
 
 use crate::corrections::{COMMIT_CORRECTION, EMBEDDED_FIX, REFACTOR_PATTERN};
 use crate::signal::{
-    normalize_command, REPEAT_FAILURE, REVERT, REVIEW_COMMENT, TEST_FAIL_THEN_PASS, TOOL_FAILURE,
-    USER_CORRECTION,
+    normalize_command, REPEAT_FAILURE, REVERT, REVIEW_COMMENT, SUGGESTION, TEST_FAIL_THEN_PASS,
+    TOOL_FAILURE, USER_CORRECTION,
 };
 use crate::store::{hex_sha256, Decision, Outcome, Rejection, SignalRow, Store, StoredEvent};
 
@@ -17,6 +17,8 @@ pub const REVIEW_MIN_SESSIONS: usize = 2;
 pub const COMMITS_MIN_SESSIONS: usize = 2;
 /// A fix inside a non-fix commit is the weaker cue, so it needs three.
 pub const EMBEDDED_MIN_SESSIONS: usize = 3;
+/// A suggestion cites its own source, so one run makes it a candidate.
+pub const SUGGESTED_MIN_SESSIONS: usize = 1;
 pub const CLASS_FAILURE: &str = "failure";
 const ID_LEN: usize = 12;
 
@@ -31,6 +33,8 @@ pub enum Source {
     Commits,
     /// `embedded-fix`: fixes found inside non-fix commits.
     Embedded,
+    /// `oncebitten suggest`: candidates an agent read from guidance and code.
+    Suggested,
 }
 
 impl Source {
@@ -41,6 +45,7 @@ impl Source {
             Source::Review => "review",
             Source::Commits => "commits",
             Source::Embedded => "embedded",
+            Source::Suggested => "suggested",
         }
     }
 
@@ -51,6 +56,7 @@ impl Source {
             Source::Review => REVIEW_MIN_SESSIONS,
             Source::Commits => COMMITS_MIN_SESSIONS,
             Source::Embedded => EMBEDDED_MIN_SESSIONS,
+            Source::Suggested => SUGGESTED_MIN_SESSIONS,
         }
     }
 }
@@ -279,6 +285,7 @@ fn from_decision(decision: &Decision, rejections: &[Rejection]) -> Option<Cluste
         COMMIT_CORRECTION,
         EMBEDDED_FIX,
         REFACTOR_PATTERN,
+        SUGGESTION,
     ]
     .into_iter()
     .find(|class| Some(*class) == decision.class.as_deref())?;
@@ -288,6 +295,7 @@ fn from_decision(decision: &Decision, rejections: &[Rejection]) -> Option<Cluste
         "review" => Source::Review,
         "commits" => Source::Commits,
         "embedded" => Source::Embedded,
+        "suggested" => Source::Suggested,
         _ => return None,
     };
     Some(Cluster {
@@ -319,6 +327,7 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
         COMMIT_CORRECTION => Some((COMMIT_CORRECTION, Source::Commits, row.detail.clone())),
         REFACTOR_PATTERN => Some((REFACTOR_PATTERN, Source::Commits, row.detail.clone())),
         EMBEDDED_FIX => Some((EMBEDDED_FIX, Source::Embedded, row.detail.clone())),
+        SUGGESTION => Some((SUGGESTION, Source::Suggested, row.detail.clone())),
         _ => None,
     }
 }
@@ -326,7 +335,7 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
 fn pattern(row: &SignalRow) -> String {
     match row.kind.as_str() {
         USER_CORRECTION => row.detail.clone(),
-        REVIEW_COMMENT | COMMIT_CORRECTION | REFACTOR_PATTERN | EMBEDDED_FIX => {
+        REVIEW_COMMENT | COMMIT_CORRECTION | REFACTOR_PATTERN | EMBEDDED_FIX | SUGGESTION => {
             row.event.summary.clone()
         }
         _ => normalize_command(&row.event.summary),
