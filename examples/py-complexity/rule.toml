@@ -1,0 +1,10 @@
+id = "py-complexity"
+description = "Keep changed Python functions under ruff's complexity limit (C901)."
+mode = "block"
+status = "proposed"
+engine = "native"
+language = "python"
+command = ["ruff", "check", "--no-fix", "--force-exclude", "--output-format", "concise", "--select", "C901", "{files}"]
+files = ["**/*.py"]
+fired_exit_codes = [1]
+fired_output_contains = "C901"

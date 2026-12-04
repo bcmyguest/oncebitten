@@ -67,6 +67,9 @@ fn every_example_is_proposed_so_check_skips_it() {
         "js-moment",
         "ts-no-as-any",
         "rust-no-unwrap",
+        "py-complexity",
+        "py-banned-api",
+        "py-acyclic-siblings",
         "arch-diagram",
         "ui-screenshot",
     ] {
@@ -173,6 +176,123 @@ fn rust_no_unwrap_crate_that_fails_to_compile_could_not_run() {
         "{:?}",
         rust_no_unwrap_outcome(broken)
     );
+}
+
+/// Python presets need their tool on PATH; without it the test reports a skip.
+fn tool_missing(program: &str) -> bool {
+    let missing = native::find_on_path(program).is_none();
+    if missing {
+        eprintln!("skipped: {program} is not on PATH");
+    }
+    missing
+}
+
+fn run_native_on_changed(id: &str, dir: &Path, changed: &[String]) -> Outcome {
+    let rule = load(id);
+    let Check::Native { command } = &rule.check else {
+        panic!("{id} is not a native rule");
+    };
+    native::run_scoped(
+        command,
+        rule.files.as_deref(),
+        &rule.fired_exit_codes,
+        rule.fired_output_contains.as_deref(),
+        changed,
+        dir,
+    )
+}
+
+fn ruff_outcome(id: &str, name: &str) -> Outcome {
+    let dir = TempDir::new().unwrap();
+    fs::copy(fixture(id, name), dir.path().join(name)).unwrap();
+    run_native_on_changed(id, dir.path(), &[name.to_owned()])
+}
+
+#[test]
+fn py_complexity_fires_through_ruff_on_bad_and_not_on_fixed() {
+    if tool_missing("ruff") {
+        return;
+    }
+    assert_fires(
+        &ruff_outcome("py-complexity", "bad.py"),
+        "py-complexity bad",
+    );
+    assert_clean(
+        &ruff_outcome("py-complexity", "fixed.py"),
+        "py-complexity fixed",
+    );
+}
+
+#[test]
+fn py_banned_api_fires_through_ruff_on_bad_and_not_on_fixed() {
+    if tool_missing("ruff") {
+        return;
+    }
+    assert_fires(
+        &ruff_outcome("py-banned-api", "bad.py"),
+        "py-banned-api bad",
+    );
+    assert_clean(
+        &ruff_outcome("py-banned-api", "fixed.py"),
+        "py-banned-api fixed",
+    );
+}
+
+#[test]
+fn ruff_presets_skip_changes_without_python_files() {
+    let dir = TempDir::new().unwrap();
+    for id in ["py-complexity", "py-banned-api"] {
+        let outcome = run_native_on_changed(id, dir.path(), &["README.md".to_owned()]);
+        assert_clean(&outcome, id);
+    }
+}
+
+/// Builds `pkg` whose `a` imports `b`, with the fixture as `pkg/b/__init__.py`.
+fn acyclic_siblings_outcome(name: &str) -> Outcome {
+    let dir = TempDir::new().unwrap();
+    let pkg = dir.path().join("pkg");
+    fs::create_dir_all(pkg.join("a")).unwrap();
+    fs::create_dir_all(pkg.join("b")).unwrap();
+    fs::write(pkg.join("__init__.py"), "").unwrap();
+    fs::write(pkg.join("a/__init__.py"), "from pkg import b\n").unwrap();
+    fs::copy(
+        fixture("py-acyclic-siblings", name),
+        pkg.join("b/__init__.py"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".importlinter"),
+        "[importlinter]\nroot_package = pkg\n\n[importlinter:contract:acyclic-siblings]\nname = No cycles between sibling packages\ntype = acyclic_siblings\nancestors = pkg\n",
+    )
+    .unwrap();
+    run_native_on_changed("py-acyclic-siblings", dir.path(), &[])
+}
+
+#[test]
+fn py_acyclic_siblings_fires_through_import_linter_on_bad_and_not_on_fixed() {
+    if tool_missing("lint-imports") {
+        return;
+    }
+    assert_fires(
+        &acyclic_siblings_outcome("bad.py"),
+        "py-acyclic-siblings bad",
+    );
+    assert_clean(
+        &acyclic_siblings_outcome("fixed.py"),
+        "py-acyclic-siblings fixed",
+    );
+}
+
+#[test]
+fn py_acyclic_siblings_without_the_contract_could_not_run() {
+    if tool_missing("lint-imports") {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+
+    let outcome = run_native_on_changed("py-acyclic-siblings", dir.path(), &[]);
+
+    assert!(matches!(outcome, Outcome::CouldNotRun(_)), "{outcome:?}");
 }
 
 #[test]
