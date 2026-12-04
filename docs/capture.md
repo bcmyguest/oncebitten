@@ -19,6 +19,15 @@
 | `user-correction` | A prompt contains a phrase from the correction lexicon. Its detail lists the matched phrases, comma-separated and lowercased. |
 | `revert` | A shell-tool `git revert` (Bash, Shell, shell, bash), or `git checkout --` / `git restore` of a file the session edited. Edited and command paths match when one is a path-component suffix of the other. |
 
+`user-correction` counts only words the user typed. Capture ignores:
+
+- text inside harness blocks such as `<system-reminder>`, `<agent-message>`, `<cross-session-message>` and `<pasted_content>`, inside fenced code blocks, and on `>` quoted lines;
+- a prompt that opens with a relay tag (`<cross-session-message>`, `<agent-message>`, `<task-notification>`), even when its close tag was cut off;
+- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in);
+- every prompt when the host process runs with `ONCEBITTEN_PROMPT_SOURCE=agent`, and the session's first prompt with `ONCEBITTEN_PROMPT_SOURCE=agent-brief`. A launcher that starts an agent with a task brief sets it.
+
+Such a prompt is still recorded, as a digest.
+
 ### Hosts and signals
 
 Tool names match without regard to case, so `Bash`, `Shell`, `shell` and `bash` all run commands, and `Edit`, `Write`, `MultiEdit`, `edit` and `write` all edit files. `revert` and `test-fail-then-pass` fire the same way on claude, cursor, copilot and pi. codex and opencode report no tool outcomes (`Host::capabilities` in `src/host.rs`), so capture records only their prompts and they produce only `user-correction`. `oncebitten doctor` prints this per installed host, derived from the same capabilities.
