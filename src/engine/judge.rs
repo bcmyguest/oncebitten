@@ -128,6 +128,7 @@ fn collect(
             &inputs.vars,
             repo,
             &[
+                "--literal-pathspecs",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
@@ -231,7 +232,7 @@ fn ask(rubric: &str, input: &str) -> Result<Vec<Reported>> {
     Ok(answer.findings)
 }
 
-/// Keeps the findings whose trimmed quote is a non-empty part of the cited line.
+/// Keeps the findings whose trimmed quote is a non-empty part of the cited added line.
 pub fn ground(reported: Vec<Reported>, sources: &[Source]) -> (Vec<Finding>, usize) {
     let mut kept = Vec::new();
     let mut dropped = 0;
@@ -242,12 +243,13 @@ pub fn ground(reported: Vec<Reported>, sources: &[Source]) -> (Vec<Finding>, usi
             .find(|source| source.path == finding.path)
             .and_then(|source| source.lines.iter().find(|line| line.number == finding.line));
         match cited {
-            Some(line) if !quote.is_empty() && line.text.contains(quote) => kept.push(Finding {
-                path: Some(PathBuf::from(&finding.path)),
-                line: Some(finding.line),
-                message: finding.why,
-                text: Some(quote.to_owned()),
-            }),
+            Some(line) if line.added && !quote.is_empty() && line.text.contains(quote) => kept
+                .push(Finding {
+                    path: Some(PathBuf::from(&finding.path)),
+                    line: Some(finding.line),
+                    message: finding.why,
+                    text: Some(quote.to_owned()),
+                }),
             _ => dropped += 1,
         }
     }

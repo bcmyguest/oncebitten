@@ -274,7 +274,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
     let mut baseline = Baseline::default();
     let mut unbaselined = Vec::new();
     let (checked, _) = exceptions::apply(
-        check::run_rules(gated.iter().copied(), &repo, &tracked, true),
+        check::run_rules(gated.iter().copied(), &repo, &tracked, false),
         &exceptions,
         exceptions::today(),
     );

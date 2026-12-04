@@ -92,3 +92,11 @@ fn ground_drops_a_quote_on_another_line_another_path_or_an_empty_quote() {
     assert!(findings.is_empty());
     assert_eq!(dropped, 4);
 }
+
+#[test]
+fn ground_drops_a_quote_on_an_unchanged_context_line() {
+    let (findings, dropped) = ground(vec![reported("src/app.py", 1, "import os")], &source());
+
+    assert!(findings.is_empty());
+    assert_eq!(dropped, 1);
+}
