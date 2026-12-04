@@ -18,7 +18,7 @@ const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
 pub const SUMMARY_LIMIT: usize = 2000;
 const SCHEMA_VERSION: i64 = 4;
-const PROMPT_DIGEST_PREFIX: &str = "sha256:";
+pub const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Two hook scopes deliver one prompt milliseconds apart; a person cannot submit the same prompt twice in one session this fast.
 const PROMPT_REDELIVERY_WINDOW_MS: i64 = 2000;
@@ -904,6 +904,22 @@ impl Store {
 
     /// Every queued row's class and rationale, oldest first. The duplicate
     /// check compares a new proposal against these.
+    /// The stored summaries of the events `ids` name that still exist,
+    /// prompt digests left out.
+    pub fn event_summaries(&self, ids: &[i64]) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT summary FROM events WHERE id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let summary: Option<String> = stmt.query_row([id], |row| row.get(0)).optional()?;
+            if let Some(summary) = summary.filter(|s| !s.starts_with(PROMPT_DIGEST_PREFIX)) {
+                out.push(summary);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn mark_candidates(&self) -> Result<Vec<MarkCandidate>> {
         let mut stmt = self.conn.prepare(
             "SELECT cluster, mistake_class, rationale FROM proposals ORDER BY ts, cluster",

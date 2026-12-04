@@ -98,10 +98,11 @@ Exit 0 on success, 2 on any error.
 
 ## Possible duplicates
 
-When a proposal is recorded, it is compared with every row in the `proposals` table except itself, whatever its state. Two checks run, and the first match wins:
+When a proposal is recorded, it is compared with every row in the `proposals` table except itself, whatever its state. Three checks run, and the first match wins:
 
 1. Equal `mistake_class` (reason `same mistake_class`). Triage shows the host the classes already named, so the same mistake reuses one slug; see [triage.md](triage.md).
-2. Text similarity of the rationale at or above 0.5 by normalised token Jaccard (reason `similar text`). Tokens are lowercase alphanumeric runs. The score is `|A ∩ B| / |A ∪ B|`. "never use unwrap in library code" and "stop using unwrap in library code" score 0.5 and match. "never use unwrap in code" and "never run clippy in code" score 0.43 and do not.
+2. Text similarity of the rationale at or above 0.5 by normalised token Jaccard (reason `similar text`). Tokens are lowercase alphanumeric runs. The score is `|A ∩ B| / |A ∪ B|`. "never use unwrap in library code" and "stop using unwrap in library code" score 0.5 and match. "never use unwrap in code" and "never run clippy in code" score 0.43 and do not. When both rationales hold backtick code spans, only the spans are compared: generated rationales share a template, so "Avoid `.some()`: a later commit replaced it." and "Avoid `.deepEqual()`: a later commit replaced it." do not match.
+3. Evidence text at or above 0.8 by the same Jaccard, with words that contain a digit dropped (reason `same evidence`). The occurrences' stored summaries are compared with each row's occurrences that still exist; prompt digests are skipped. One message sent to several sessions differs only in ids and times, so its findings match whatever class triage gave each.
 
 A match is shown as `possible duplicate of <id> (<reason>)` in `proposals list`, `proposals show`, and the forge PR body. The match is advisory. Nothing merges or drops automatically. Confirm a duplicate with `proposals reject <id> --duplicate-of <other>`, which shows as `confirmed duplicate of <other>`.
 
