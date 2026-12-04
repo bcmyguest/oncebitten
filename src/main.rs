@@ -1482,8 +1482,8 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
     match store.decision(id)? {
         Some(decision) => println!("{}", decided_line(&decision)),
         None => {
-            let occurrences: Vec<String> = row.occurrences.iter().map(i64::to_string).collect();
-            println!("occurrences: {}", occurrences.join(", "));
+            let ids: Vec<String> = row.occurrences.iter().map(i64::to_string).collect();
+            println!("occurrences: {} (event ids {})", ids.len(), ids.join(", "));
         }
     }
     Ok(())

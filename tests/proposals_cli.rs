@@ -100,7 +100,7 @@ fn list_and_show_describe_a_waiting_proposal() {
     assert!(text.contains("agents forgot docs twice"), "{text}");
     assert!(text.contains("openshell is not installed"), "{text}");
     assert!(text.contains("docs drift"), "{text}");
-    assert!(text.contains("occurrences: 1, 2"), "{text}");
+    assert!(text.contains("occurrences: 2 (event ids 1, 2)"), "{text}");
 }
 
 #[test]
