@@ -251,13 +251,12 @@ fn pr_text(inputs: &Inputs, repo: &Path, forge_for: ForgeFor) -> Result<String> 
         .join("\n"))
 }
 
-/// The violations the gated rules find in every tracked file now. Diff rules
-/// are skipped: their findings are never baselined. Findings a live exception
-/// covers are left out, so they fail the gate once the exception expires. A
-/// rule that could not run fails the whole update, so a partial baseline is
-/// never written. Native rules run but are never baselined; the third value
-/// lists those that fired.
-pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<String>), Failure> {
+/// The violations the gated rules find in every tracked file now. Diff and
+/// native rules do not run: their findings are never baselined. Findings a live
+/// exception covers are left out, so they fail the gate once the exception
+/// expires. A rule that could not run fails the whole update, so a partial
+/// baseline is never written.
+pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure> {
     let rules = rules::load(inputs, false)?;
     let repo = config::repo_root(&inputs.cwd)
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
@@ -265,14 +264,18 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
     let exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
     let gated: Vec<&Resolved> = gated(&rules)
         .into_iter()
-        .filter(|resolved| !matches!(resolved.rule.check, Check::Diff { .. }))
+        .filter(|resolved| {
+            !matches!(
+                resolved.rule.check,
+                Check::Diff { .. } | Check::Native { .. }
+            )
+        })
         .collect();
     let checks: HashMap<&str, &Check> = gated
         .iter()
         .map(|resolved| (resolved.id.as_str(), &resolved.rule.check))
         .collect();
     let mut baseline = Baseline::default();
-    let mut unbaselined = Vec::new();
     let (checked, _) = exceptions::apply(
         check::run_rules(gated.iter().copied(), &repo, &tracked, false),
         &exceptions,
@@ -281,9 +284,6 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
     for item in checked {
         match item.outcome {
             Outcome::Clean => {}
-            Outcome::Fired(_) if matches!(checks[item.id.as_str()], Check::Native { .. }) => {
-                unbaselined.push(item.id)
-            }
             Outcome::Fired(findings) => {
                 baseline
                     .entries
@@ -299,7 +299,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
             }
         }
     }
-    Ok((repo, baseline, unbaselined))
+    Ok((repo, baseline))
 }
 
 /// Writes the existing hits of one rule into the baseline, so an accepted
@@ -307,7 +307,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
 /// qualified id; a local rule's entries go to the local baseline file.
 /// Entries of other rules stay as they are.
 pub fn baseline_rule(inputs: &Inputs, rule_id: &str) -> Result<PathBuf, Failure> {
-    let (repo, current, _) = current_baseline(inputs)?;
+    let (repo, current) = current_baseline(inputs)?;
     let ours = current
         .entries
         .into_iter()
