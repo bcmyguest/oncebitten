@@ -545,12 +545,17 @@ require_changed = ["docs/diagram.md"]
 #[test]
 fn pr_ignores_the_local_baseline_and_pre_push_honours_it() {
     let repo = gated_repo();
-    repo.add_rule("git-fails", NATIVE);
+    repo.write("src/app.py", BAD);
+    let entries = serde_json::json!({ "entries": [{
+        "rule": "py-utcnow",
+        "path": "src/app.py",
+        "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
+    }]});
     repo.write(
         ".oncebitten/baseline.local.json",
-        r#"{"entries":[{"rule":"git-fails"}]}"#,
+        &serde_json::to_string(&entries).unwrap(),
     );
-    repo.commit_all("native");
+    repo.commit_all("known locally");
 
     let pr = pr(&repo);
     let push = repo.run(&["gate", "pre-push", "--base", "main"], &[]);
