@@ -343,6 +343,7 @@ fn judge_eval_prints_scores_writes_the_record_and_exits_on_the_gate() {
         .env_clear()
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &home)
+        .env("APPDATA", &home)
         .env("ONCEBITTEN_JUDGE_DECIDE_URL", &url)
         .output()
         .unwrap();
