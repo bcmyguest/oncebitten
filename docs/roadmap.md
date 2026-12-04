@@ -82,6 +82,7 @@ Decision (2026-12-03): M5 closes at step 16; step 18 is M6. Review comments are 
 | --- | --- | --- |
 | 18. Rules from review comments | `review-comments <pr>` turns themes two PRs raised into proposals: co-change themes become diff rules, banned calls ast-grep rules, the rest judge rules that cannot be accepted until step 16's precision gate. Native drafts and GitLab and Azure DevOps are not built. | Done (#65) |
 | 18 follow-up. Review harvest | `review-comments` without a PR number reads every pull request closed since a cursor (first run: 90 days; `--since`, `--limit`), oldest first, with no model call; the `harvest-reviews` skill previews it, runs it and walks the user through the queue, never accepting on its own. Schedule: a local cron line or systemd timer ([review-comments.md](review-comments.md#schedule-a-harvest)); CI is not a fit because the store and queue are local. | In review (PR #68) |
+| 18b. Corrections from commit history | `corrections` (a pull request, `--range` or `--history`) pairs each rewritten line with the commit that added it, through git blame and no model call, and feeds the same threshold and proposal path as `commits` and `embedded` evidence. Pairing reviewer findings with the commits that answered them is not built. See [corrections.md](corrections.md). | In review |
 
 ## Experiments
 

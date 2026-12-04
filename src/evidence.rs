@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{bail, Result};
 
+use crate::corrections::{COMMIT_CORRECTION, EMBEDDED_FIX, REFACTOR_PATTERN};
 use crate::signal::{
     normalize_command, REPEAT_FAILURE, REVERT, REVIEW_COMMENT, TEST_FAIL_THEN_PASS, TOOL_FAILURE,
     USER_CORRECTION,
@@ -12,6 +13,10 @@ pub const MINED_MIN_SESSIONS: usize = 2;
 pub const STATED_MIN_SESSIONS: usize = 1;
 /// A review theme recurs when reviewers raise it on two pull requests.
 pub const REVIEW_MIN_SESSIONS: usize = 2;
+/// A commit-mined theme recurs in two pull requests or main-line commits.
+pub const COMMITS_MIN_SESSIONS: usize = 2;
+/// A fix inside a non-fix commit is the weaker cue, so it needs three.
+pub const EMBEDDED_MIN_SESSIONS: usize = 3;
 pub const CLASS_FAILURE: &str = "failure";
 const ID_LEN: usize = 12;
 
@@ -21,6 +26,11 @@ pub enum Source {
     Stated,
     /// Pull request review comments; each pull request is one session.
     Review,
+    /// Commit history: `commit-correction` and `refactor-pattern`; each
+    /// pull request, branch or main-line commit is one session.
+    Commits,
+    /// `embedded-fix`: fixes found inside non-fix commits.
+    Embedded,
 }
 
 impl Source {
@@ -29,6 +39,8 @@ impl Source {
             Source::Mined => "mined",
             Source::Stated => "stated",
             Source::Review => "review",
+            Source::Commits => "commits",
+            Source::Embedded => "embedded",
         }
     }
 
@@ -37,6 +49,8 @@ impl Source {
             Source::Mined => MINED_MIN_SESSIONS,
             Source::Stated => STATED_MIN_SESSIONS,
             Source::Review => REVIEW_MIN_SESSIONS,
+            Source::Commits => COMMITS_MIN_SESSIONS,
+            Source::Embedded => EMBEDDED_MIN_SESSIONS,
         }
     }
 }
@@ -262,6 +276,9 @@ fn from_decision(decision: &Decision, rejections: &[Rejection]) -> Option<Cluste
         REVERT,
         USER_CORRECTION,
         REVIEW_COMMENT,
+        COMMIT_CORRECTION,
+        EMBEDDED_FIX,
+        REFACTOR_PATTERN,
     ]
     .into_iter()
     .find(|class| Some(*class) == decision.class.as_deref())?;
@@ -269,6 +286,8 @@ fn from_decision(decision: &Decision, rejections: &[Rejection]) -> Option<Cluste
         "mined" => Source::Mined,
         "stated" => Source::Stated,
         "review" => Source::Review,
+        "commits" => Source::Commits,
+        "embedded" => Source::Embedded,
         _ => return None,
     };
     Some(Cluster {
@@ -297,6 +316,9 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
         USER_CORRECTION => Some((USER_CORRECTION, Source::Stated, row.event.summary.clone())),
         // The detail is the theme key; reworded comments of one theme share it.
         REVIEW_COMMENT => Some((REVIEW_COMMENT, Source::Review, row.detail.clone())),
+        COMMIT_CORRECTION => Some((COMMIT_CORRECTION, Source::Commits, row.detail.clone())),
+        REFACTOR_PATTERN => Some((REFACTOR_PATTERN, Source::Commits, row.detail.clone())),
+        EMBEDDED_FIX => Some((EMBEDDED_FIX, Source::Embedded, row.detail.clone())),
         _ => None,
     }
 }
@@ -304,7 +326,9 @@ fn classify(row: &SignalRow) -> Option<(&'static str, Source, String)> {
 fn pattern(row: &SignalRow) -> String {
     match row.kind.as_str() {
         USER_CORRECTION => row.detail.clone(),
-        REVIEW_COMMENT => row.event.summary.clone(),
+        REVIEW_COMMENT | COMMIT_CORRECTION | REFACTOR_PATTERN | EMBEDDED_FIX => {
+            row.event.summary.clone()
+        }
         _ => normalize_command(&row.event.summary),
     }
 }

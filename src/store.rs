@@ -22,6 +22,8 @@ const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Two hook scopes deliver one prompt milliseconds apart; a person cannot submit the same prompt twice in one session this fast.
 const PROMPT_REDELIVERY_WINDOW_MS: i64 = 2000;
+const CORRECTION_CURSORS: &str =
+    "CREATE TABLE IF NOT EXISTS correction_cursors (source TEXT PRIMARY KEY, sha TEXT NOT NULL);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -697,6 +699,30 @@ impl Store {
     /// Every decision, by cluster id.
     pub fn decisions(&self) -> Result<Vec<Decision>> {
         self.query_decisions("", &[])
+    }
+
+    /// The last main-line commit `corrections --history` read for `source`.
+    /// Created on first use; it holds a SHA and no commit text.
+    pub fn correction_cursor(&self, source: &str) -> Result<Option<String>> {
+        self.conn.execute_batch(CORRECTION_CURSORS)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sha FROM correction_cursors WHERE source = ?1",
+                [source],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_correction_cursor(&self, source: &str, sha: &str) -> Result<()> {
+        self.conn.execute_batch(CORRECTION_CURSORS)?;
+        self.conn.execute(
+            "INSERT INTO correction_cursors (source, sha) VALUES (?1, ?2) \
+             ON CONFLICT(source) DO UPDATE SET sha = excluded.sha",
+            params![source, sha],
+        )?;
+        Ok(())
     }
 
     /// Deletes events captured before `before` (ms) and their signals, except

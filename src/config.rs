@@ -17,6 +17,43 @@ const DEFAULT_TTL_DAYS: u32 = 30;
 const DEFAULT_MAX_CODE_BYTES: usize = 16 * 1024;
 const DEFAULT_DECIDE_URL: &str = "http://127.0.0.1:8000";
 const DEFAULT_MIN_PRECISION_PERCENT: u8 = 90;
+const DEFAULT_CHURN_DAYS: u32 = 14;
+const DEFAULT_CHURN_COMMITS: u32 = 20;
+const DEFAULT_CORRECTION_SUBJECTS: &[&str] = &[
+    "address review",
+    "review feedback",
+    "review follow-up",
+    "fix lint",
+    "fix clippy",
+    "fix fmt",
+    "fix typo",
+    "fix tests",
+    "fix ci",
+    "nit",
+];
+const DEFAULT_IGNORED_PATHS: &[&str] = &[
+    "**/*.lock",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/go.sum",
+    "**/*.min.js",
+    "**/*.snap",
+    "**/*.svg",
+    "**/dist/**",
+    "**/generated/**",
+    "**/vendor/**",
+];
+const DEFAULT_EMBEDDED_PHRASES: &[&str] = &[
+    "fix",
+    "fixes",
+    "fixed",
+    "bug",
+    "was wrong",
+    "regression",
+    "broke",
+    "no longer",
+];
 const PATH_VARS: &[&str] = &[
     "HOME",
     "USERPROFILE",
@@ -244,6 +281,41 @@ impl Default for Evidence {
     }
 }
 
+/// `oncebitten corrections`: what counts as a correction in commit history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Corrections {
+    /// Subject phrases that mark a branch commit as a correction.
+    pub lexicon: Vec<String>,
+    /// Globs of paths whose changes never count: lockfiles, generated code.
+    pub ignore: Vec<String>,
+    /// Record `embedded-fix`: fixes inside feat, chore or refactor commits.
+    pub embedded: bool,
+    /// Body phrases that mark a non-fix main-line commit as also fixing.
+    pub embedded_phrases: Vec<String>,
+    /// Fresh-code churn: rewriting lines younger than this many days...
+    pub churn_days: u32,
+    /// ...and at most this many commits back counts as an embedded fix.
+    pub churn_commits: u32,
+}
+
+fn owned(list: &[&str]) -> Vec<String> {
+    list.iter().map(|item| (*item).to_owned()).collect()
+}
+
+impl Default for Corrections {
+    fn default() -> Self {
+        Corrections {
+            lexicon: owned(DEFAULT_CORRECTION_SUBJECTS),
+            ignore: owned(DEFAULT_IGNORED_PATHS),
+            embedded: true,
+            embedded_phrases: owned(DEFAULT_EMBEDDED_PHRASES),
+            churn_days: DEFAULT_CHURN_DAYS,
+            churn_commits: DEFAULT_CHURN_COMMITS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Judge {
@@ -273,12 +345,22 @@ pub struct Config {
     pub capture: Capture,
     pub evidence: Evidence,
     pub judge: Judge,
+    pub corrections: Corrections,
 }
 
 impl Config {
     fn validate(&self) -> Result<()> {
         if self.triage.send_code && self.triage.max_code_bytes == 0 {
             bail!("triage.max_code_bytes must be at least 1");
+        }
+        if self
+            .corrections
+            .lexicon
+            .iter()
+            .chain(&self.corrections.embedded_phrases)
+            .any(|p| p.trim().is_empty())
+        {
+            bail!("corrections phrases must not be blank");
         }
         if self.evidence.ttl_days == 0 {
             bail!("evidence.ttl_days must be at least 1");

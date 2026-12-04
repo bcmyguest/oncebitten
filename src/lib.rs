@@ -3,6 +3,7 @@ pub mod baseline;
 pub mod capture;
 pub mod check;
 pub mod config;
+pub mod corrections;
 pub mod delivery;
 pub mod doctor;
 pub mod duplicates;

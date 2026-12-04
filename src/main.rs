@@ -7,6 +7,7 @@ use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
 use oncebitten::config::{self, Inputs, Platform};
+use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
 use oncebitten::engine::Outcome;
@@ -97,6 +98,20 @@ enum Command {
     Proposals {
         #[command(subcommand)]
         action: ProposalsAction,
+    },
+    /// Mine corrections from commit history (no model call), record their recurring themes as evidence and queue proposals: one pull request's commits, a local range, or the main line; exit 0 done, 2 error
+    Corrections {
+        /// Pull request number on the `origin` forge (GitHub)
+        pr: Option<u64>,
+        /// A branch's own commits, `<base>..<head>`
+        #[arg(long, conflicts_with = "pr")]
+        range: Option<String>,
+        /// The main line, first parent only: `<a>..<b>`, or a rev to read from the stored cursor (default HEAD)
+        #[arg(long, conflicts_with_all = ["pr", "range"], num_args = 0..=1, default_missing_value = "HEAD")]
+        history: Option<String>,
+        /// Print the corrections and themes and write nothing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
     Init {
@@ -415,6 +430,12 @@ fn main() -> Result<()> {
         Command::Rules { action } => run_rules(action),
         Command::Check { base } => run_check(&base),
         Command::Stats { since, json } => run_stats(since, json),
+        Command::Corrections {
+            pr,
+            range,
+            history,
+            dry_run,
+        } => run_corrections(pr, range, history, dry_run),
         Command::Gate { stage } => run_gate(stage),
         Command::Exception { action } => run_exception(action),
         Command::Doctor { gateway } => {
@@ -1184,6 +1205,31 @@ fn cluster_line(cluster: &Cluster) -> String {
         cluster.tool.as_deref().unwrap_or("-"),
         cluster.pattern
     )
+}
+
+fn run_corrections(
+    pr: Option<u64>,
+    range: Option<String>,
+    history: Option<String>,
+    dry_run: bool,
+) -> Result<()> {
+    let scope = match (pr, range, history) {
+        (Some(pr), _, _) => CorrectionScope::Pr(pr),
+        (_, Some(range), _) => CorrectionScope::Range(range),
+        (_, _, Some(rev)) => CorrectionScope::History(rev),
+        _ => anyhow::bail!("name a pull request, --range <base>..<head> or --history"),
+    };
+    let inputs = Inputs::from_process()?;
+    let store = if dry_run {
+        None
+    } else {
+        Some(open_store(&inputs)?)
+    };
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let report = corrections::cli::run(&inputs, &scope, store.as_ref(), &prove, now_millis()?)?;
+    print!("{}", corrections::cli::render(&report, dry_run));
+    Ok(())
 }
 
 fn now_millis() -> Result<i64> {

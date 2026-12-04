@@ -68,6 +68,13 @@ export const PAGES = [
     description: 'Recurring review comment themes as evidence and rule proposals.',
   },
   {
+    slug: 'corrections',
+    source: 'docs/corrections.md',
+    group: 'Guides',
+    title: 'Corrections',
+    description: 'Corrections mined from commit history as evidence and rule proposals.',
+  },
+  {
     slug: 'proposals',
     source: 'docs/proposals.md',
     group: 'Guides',
