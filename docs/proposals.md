@@ -77,7 +77,7 @@ A steer draft with `prompt` set triggers on the user's prompt and speaks when th
 ## Commands
 
 ```
-oncebitten proposals list
+oncebitten proposals list [--all]
 oncebitten proposals show <cluster-id>
 oncebitten proposals accept <cluster-id> [--deny]
 oncebitten proposals reject <cluster-id> --reason <text>
@@ -86,12 +86,12 @@ oncebitten proposals reject <cluster-id> --duplicate-of <other-cluster-id>
 
 Proposals are keyed by their evidence cluster id.
 
-- `list` prints `cluster  state  kind  rule  proof  hits  repo` per queued result. State is `waiting`, `accepted` or `rejected`; kind is `proposal` or `finding`; proof is `proven`, `unproven` or `-`; hits is `N hits in M files` or `-`.
-- `show` adds the rule directory, the hits with up to three sample lines (`path:line: text`), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
+- `list` prints `cluster  state  kind  rule  proof  hits  repo` per queued result of the current repository; `--all` adds every other repository's rows and triage failures. State is `waiting`, `accepted` or `rejected`; kind is `proposal` or `finding`; proof is `proven`, `unproven`, `rule-dir-missing` (the rule directory is gone, as when it was drafted in a deleted worktree; `accept` cannot load it) or `-`; hits is `N hits in M files` or `-`. Proven means only that the fixtures agree with the rule: read the hits too. Without `--all`, a closing line counts the rule proposals waiting here, the number the session-start notice and the gate report, and the findings waiting here; a second line counts the rows and triage failures it hid.
+- `show` adds the existing hits with up to three sample lines (`path:line: text`), or `existing hits: not measured`, then the rule directory and the text of its files (`rule.toml` and the check file; not fixtures or proof records), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
 - `accept` flips `status = "proposed"` to `status = "active"` only when the rule has a valid proof. Otherwise it exits 2 with the reason: no proof, a stale proof, or a finding. It refuses every judge rule until the rule passes its precision gate (roadmap step 16); [review-comments.md](review-comments.md) drafts such rules. A project draft is committed with its `proof.json`; a local draft is gitignored, so share it with `oncebitten proposals deliver`. On activation, `accept` also writes, in the proposal's own repo whatever the cwd, one baseline entry per existing hit of that rule (in `.oncebitten/baseline.local.json` as `local/<id>` for a local rule, else in `.oncebitten/baseline.json`), and keeps the entries of other rules. Later commits that touch those lines pass the gate; a new hit fails it.
 - `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
 - `reject` records the rejection in the evidence store (as `evidence reject` does) and removes the rule directory if it is still proposed. The cluster is never proposed again.
-- `reject --duplicate-of <other>` rejects the cluster as a duplicate of `<other>`, which must be a queued or rejected proposal other than the cluster itself. It rejects the cluster with the reason `duplicate of <other>`, then stores the link in the `duplicate_of` column; a failed reject stores no link. It never merges or drops another proposal.
+- `reject --duplicate-of <other>` rejects the cluster as a duplicate of `<other>`, which must be a queued or rejected proposal, not a finding, other than the cluster itself. It rejects the cluster with the reason `duplicate of <other>`, then stores the link in the `duplicate_of` column; a failed reject stores no link. It never merges or drops another proposal.
 - `accept` and `reject` delete the cluster's captured events and keep one provenance record: outcome, rule, reason, occurrence and session counts, first and last seen, decision time. The `rejections` table, not the events, keeps a rejected cluster from returning.
 
 Exit 0 on success, 2 on any error.
@@ -126,7 +126,7 @@ When `capture` records an event that brings a cluster to its threshold (see [evi
 - takes a per-cluster lock in the store, so one triage per cluster runs; a lock older than 30 minutes is taken over;
 - skips a cluster that is already queued or rejected without asking the host;
 - prints nothing and uses the triage timeout (120 seconds per host call);
-- stores the error of a failed run, which `oncebitten proposals list` prints to stderr as `triage failed for <id> (<host>): <error>; retry: oncebitten triage <id>` until a later run of that cluster or a queued proposal replaces it.
+- stores the error of a failed run, which `oncebitten proposals list` prints to stderr, for the current repository unless `--all`, as `triage failed for <id> (<host>): <error>; retry: oncebitten triage <id>` until a later run of that cluster or a queued proposal replaces it.
 
 Capture ignores events outside a git repository for this purpose and never fails the host's hook because of triage. Set `triage.background = false` to turn it off (see [configuration.md](configuration.md)).
 

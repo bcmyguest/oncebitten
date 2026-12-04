@@ -620,8 +620,12 @@ pub fn reject_duplicate(store: &Store, id: &str, other: &str, ts: i64) -> Result
     if id == other {
         bail!("proposal `{id}` cannot be a duplicate of itself");
     }
-    if store.proposal(other)?.is_none() {
-        bail!("no proposal `{other}`; see {LIST_HINT}");
+    match store.proposal(other)? {
+        None => bail!("no proposal `{other}`; see {LIST_HINT}"),
+        Some(row) if row.kind == Kind::Finding => {
+            bail!("`{other}` is a finding; --duplicate-of needs a queued or rejected proposal")
+        }
+        Some(_) => {}
     }
     reject_with_reason(store, id, &format!("duplicate of {other}"), ts)?;
     store.set_duplicate_of(id, other)

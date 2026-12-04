@@ -25,7 +25,7 @@ use oncebitten::init;
 use oncebitten::lifecycle;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
-use oncebitten::proposals::{self, Kind, ProposalRow, Recorded};
+use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, LocalRunner, Verdict};
 use oncebitten::reviews;
@@ -256,8 +256,12 @@ enum ExceptionAction {
 
 #[derive(Subcommand)]
 enum ProposalsAction {
-    /// Print each queued proposal and finding: id, state, kind, rule, proof
-    List,
+    /// Print this repository's queued proposals and findings: id, state, kind, rule, proof
+    List {
+        /// Include rows and triage failures from every repository
+        #[arg(long)]
+        all: bool,
+    },
     /// Print one proposal: its rule, rationale, verdict, proof note and evidence
     Show { id: String },
     /// Make a proposed rule active; exit 2 unless it has a valid proof.
@@ -1018,26 +1022,7 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
     let result = match action {
-        ProposalsAction::List => {
-            for row in store.proposals()? {
-                println!("{}", proposal_line(&row));
-                for line in
-                    proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default())
-                {
-                    println!("  {line}");
-                }
-            }
-            for failure in store.triage_failures()? {
-                eprintln!(
-                    "triage failed for {} ({}): {}; retry: oncebitten triage {}",
-                    failure.cluster,
-                    failure.host.as_deref().unwrap_or("unknown host"),
-                    failure.error,
-                    failure.cluster
-                );
-            }
-            Ok(())
-        }
+        ProposalsAction::List { all } => list_proposals(&store, &inputs, all),
         ProposalsAction::Show { id } => show_proposal(&store, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
         ProposalsAction::Deliver { id, to, push } => run_deliver(&store, &inputs, &id, to, push),
@@ -1094,9 +1079,89 @@ fn run_deliver(
     Ok(())
 }
 
+/// `proposals list`: this repository's rows, or every row with `all`, then
+/// the counts that explain what the session-start notice reports.
+fn list_proposals(store: &Store, inputs: &Inputs, all: bool) -> Result<()> {
+    let here = config::repo_root(&inputs.cwd).map(|root| proposals::repo_key(&root));
+    let scoped = |repo: &str| all || here.as_deref().is_none_or(|key| key == repo);
+    let rows = store.proposals()?;
+    let (shown, hidden): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| scoped(&row.repo));
+    for row in &shown {
+        println!("{}", proposal_line(row));
+        for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default())
+        {
+            println!("  {line}");
+        }
+    }
+    let clusters = evidence::load(store)?;
+    let failure_here = |cluster: &str| {
+        clusters.iter().find(|c| c.id == cluster).is_some_and(|c| {
+            c.repos()
+                .iter()
+                .any(|repo| scoped(&proposals::repo_key(Path::new(repo))))
+        })
+    };
+    let mut hidden_failures = 0;
+    for failure in store.triage_failures()? {
+        if !all && !failure_here(&failure.cluster) {
+            hidden_failures += 1;
+            continue;
+        }
+        eprintln!(
+            "triage failed for {} ({}): {}; retry: oncebitten triage {}",
+            failure.cluster,
+            failure.host.as_deref().unwrap_or("unknown host"),
+            failure.error,
+            failure.cluster
+        );
+    }
+    if all || here.is_none() {
+        return Ok(());
+    }
+    if !shown.is_empty() {
+        let waiting = |kind: Kind| {
+            shown
+                .iter()
+                .filter(|row| row.kind == kind && row.state == State::Waiting)
+                .count()
+        };
+        let (rules, findings) = (waiting(Kind::Proposal), waiting(Kind::Finding));
+        println!(
+            "{rules} rule proposal{} waiting here (the count the session-start notice and gate report), \
+             {findings} finding{} waiting",
+            plural(rules),
+            plural(findings),
+        );
+    }
+    if !hidden.is_empty() || hidden_failures > 0 {
+        println!(
+            "hidden: {} row{} from other repositories, {} triage failure{}: oncebitten proposals list --all",
+            hidden.len(),
+            plural(hidden.len()),
+            hidden_failures,
+            plural(hidden_failures),
+        );
+    }
+    Ok(())
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// Whether a proposal names a rule directory that no longer exists.
+fn rule_dir_missing(row: &ProposalRow) -> bool {
+    row.kind == Kind::Proposal && row.dir.as_ref().is_some_and(|dir| !dir.is_dir())
+}
+
 fn proposal_line(row: &ProposalRow) -> String {
     let proof = match row.kind {
         Kind::Finding => "-",
+        Kind::Proposal if rule_dir_missing(row) => "rule-dir-missing",
         Kind::Proposal if row.proven => "proven",
         Kind::Proposal => "unproven",
     };
@@ -1121,21 +1186,33 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
     }
+    match &row.hits {
+        Some(hits) => {
+            println!("existing hits: {}", hits::summary_text(hits));
+            for sample in &hits.samples {
+                println!("  {sample}");
+            }
+            println!("existing hits will be baselined");
+        }
+        None if row.kind == Kind::Proposal => println!("existing hits: not measured"),
+        None => {}
+    }
     if let Some(dir) = &row.dir {
-        println!("rule dir: {}", dir.display());
+        if rule_dir_missing(&row) {
+            println!(
+                "rule dir: {} (rule dir missing: accept cannot load it; reject it)",
+                dir.display()
+            );
+        } else {
+            println!("rule dir: {}", dir.display());
+            print_rule_files(dir)?;
+        }
     }
     if let (Some(target), Some(commit)) = (&row.target, &row.commit) {
         println!("delivered: {target} {commit}");
     }
     if let Some(url) = &row.pr_url {
         println!("pr: {url}");
-    }
-    if let Some(hits) = &row.hits {
-        println!("hits: {}", hits::summary_text(hits));
-        for sample in &hits.samples {
-            println!("  {sample}");
-        }
-        println!("existing hits will be baselined");
     }
     if let Some(rationale) = &row.rationale {
         println!("rationale: {rationale}");
@@ -1153,6 +1230,32 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
         None => {
             let occurrences: Vec<String> = row.occurrences.iter().map(i64::to_string).collect();
             println!("occurrences: {}", occurrences.join(", "));
+        }
+    }
+    Ok(())
+}
+
+/// The rule's own files, `rule.toml` and its check, each under a `--- <name>`
+/// line. Fixtures and proof records stay in the directory.
+fn print_rule_files(dir: &Path) -> Result<()> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            !matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("proof.json" | "precision.json")
+            )
+        })
+        .collect();
+    files.sort();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        println!("--- {name}");
+        match std::fs::read_to_string(&file) {
+            Ok(text) => print!("{}", text.trim_end().to_owned() + "\n"),
+            Err(_) => println!("(not text)"),
         }
     }
     Ok(())
