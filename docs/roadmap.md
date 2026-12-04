@@ -11,7 +11,7 @@ Status as of 2026-12-03:
 | M3 | 6-9 | Done |
 | M4 | 10-11 | Done |
 | M5 | 12-17, 19 | In progress |
-| M6 | 18 | In review |
+| M6 | 18 | In review (PR #65) |
 
 "Done" means merged to `main`. "In review" means an open pull request. "In progress" means work on a branch with no pull request yet.
 
@@ -80,7 +80,7 @@ Decision (2026-12-03): M5 closes at step 16; step 18 is M6. Review comments are 
 
 | Step | What it delivers | Status |
 | --- | --- | --- |
-| 18. Rules from review comments | `review-comments <pr>` turns themes two PRs raised into proposals: co-change themes become diff rules, banned calls ast-grep rules, the rest judge rules that cannot be accepted until step 16's precision gate. Native drafts and GitLab and Azure DevOps are not built. | In review |
+| 18. Rules from review comments | `review-comments <pr>` turns themes two PRs raised into proposals: co-change themes become diff rules, banned calls ast-grep rules, the rest judge rules that cannot be accepted until step 16's precision gate. Native drafts and GitLab and Azure DevOps are not built. | In review (PR #65) |
 
 ## Experiments
 
