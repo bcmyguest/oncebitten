@@ -4,8 +4,8 @@
 
 | Command | Runs from | Rules load | Missing or stale proof |
 |---|---|---|---|
-| `oncebitten gate pre-push [--base <ref>]` | the pre-push hook | as `check` does; a source that is not cloned exits 2 | a warning on stderr; the gate continues |
-| `oncebitten gate pr --base <ref>` | CI, on a pull request | as `--ci`: `rules.lock` required, never fetches | exit 2 |
+| `oncebitten gate pre-push [--base <ref>] [--format text|json|sarif]` | the pre-push hook | as `check` does; a source that is not cloned exits 2 | a warning on stderr; the gate continues |
+| `oncebitten gate pr --base <ref> [--format text|json|sarif]` | CI, on a pull request | as `--ci`: `rules.lock` required, never fetches | exit 2 |
 
 The pre-push stage runs through the [pre-commit](https://pre-commit.com) framework; oncebitten installs no git hook of its own. [prek](https://github.com/j178/prek) 0.1.5 or later (`uv tool install prek`, then `prek install --hook-type pre-push`), `uvx prek install --hook-type pre-push` and `uvx pre-commit install --hook-type pre-push` (uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`) install the same hook; each blocked a violating push with `oncebitten-gate-system` and prek 0.5.0.
 
@@ -53,7 +53,7 @@ This repository runs the gate on its own pull requests: the `gate` job in `.gith
 
 ## What it checks
 
-The gate runs every rule with `status = "active"` and `mode = "block"`. Steer rules, proposed rules and retired rules do not gate. It reuses the engines of `oncebitten check`, so a finding prints the same way: `<id>: <path>[:<line>]: <message>` on stdout.
+The gate runs every rule with `status = "active"` and `mode = "block"`. Steer rules, proposed rules and retired rules do not gate. It reuses the engines of `oncebitten check`, so a finding prints the same way: `<id>: <path>[:<line>]: <message>` on stdout. With `--format json` or `--format sarif` the findings go into the document instead; see [Machine-readable output](#machine-readable-output).
 
 It checks the paths that changed in a range of commits:
 
@@ -134,6 +134,64 @@ With no forge, no open pull request or a forge failure, the rule fires on the di
 ## Proposals notice
 
 Both stages print `<n> rule proposal(s) waiting: oncebitten proposals list` to stderr when triage queued proposals for this repo. The notice never changes the exit code. See [proposals.md](proposals.md#gate-notice).
+
+## Machine-readable output
+
+`--format json` or `--format sarif` on either stage prints one pretty-printed document on stdout and nothing else there; `--format text`, the default, prints finding lines. In both machine formats the `warning:`, `error:`, baseline, exception and proposals lines stay on stderr, while finding lines and `could not run` lines move into the document. The exit code is the same in every format.
+
+### `--format json`
+
+oncebitten's own format. Adding a field keeps `version`; removing or renaming a field, or changing what one means, raises it.
+
+```json
+{
+  "version": 1,
+  "stage": "pr",
+  "range": { "from": "<merge-base sha>", "to": "HEAD" },
+  "exit_code": 1,
+  "rules": [
+    { "id": "py-utcnow", "outcome": "fired", "findings": [{ "path": "src/app.py", "line": 2, "message": "...", "text": "..." }] },
+    { "id": "local/lint", "outcome": "could-not-run", "reason": "..." },
+    { "id": "diagram", "outcome": "clean" }
+  ],
+  "proofs": [{ "id": "diagram", "status": "missing", "reason": null, "message": "diagram: no replay proof (proof.json); run oncebitten replay diagram" }],
+  "known": 0,
+  "excepted": 0,
+  "expired_exceptions": [],
+  "warnings": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | format version, `1`; a breaking change raises it |
+| `stage` | `pre-push` or `pr` |
+| `range` | `{"from", "to"}` revisions of the checked diff, or the string `"all-tracked"` when pre-push found no base and checked every tracked file |
+| `exit_code` | the process exit code (see [Exit codes](#exit-codes)) |
+| `rules` | every gated rule the gate ran, in run order, after the baseline, exceptions and PR attachments apply: a rule whose findings are all known or excepted is `clean` |
+| `rules[].outcome` | `fired` (with `findings`), `could-not-run` (with `reason`) or `clean` |
+| `rules[].findings[]` | `path`: repo-relative, `/`-separated, or `null` (native rules); `line`: 1-based or `null`; `message`; `text`: the matched source (ast-grep only) or `null` |
+| `proofs` | rules whose proof does not stand, at both stages (pre-push only warns about them): `status` `missing`, `stale` or `not-proven`; `reason` the cause, `null` for `missing`; `message` the stderr line without its level |
+| `known`, `excepted` | counts of findings the baseline matched and live exceptions covered |
+| `expired_exceptions` | one `<rule> on <paths> until <date>: <reason>` string per expired exception |
+| `warnings` | non-fatal problems, such as an unreadable pull request |
+
+When the gate cannot start (rules do not load, a git command fails, the baseline or `exceptions.toml` does not parse), it prints `{"version": 1, "stage": "...", "exit_code": 2, "errors": ["..."]}` instead and exits 2.
+
+### `--format sarif`
+
+A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) log with one run, for code-scanning tools. It validates against the [OASIS 2.1.0 schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json).
+
+| SARIF field | Holds |
+|---|---|
+| `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof |
+| `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error`, `message.text`; `locations[0].physicalLocation` with `artifactLocation.uri` (repo-relative, `/`-separated) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
+| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`) and a `warning` per gate warning; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
+| `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted` |
+
+Native-rule findings carry no path, so their results have no `locations`. GitHub code scanning does not display them: it needs at least one location per result ([SARIF support for code scanning, `result` object](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning#result-object)). The JSON format and the exit code still report them.
+
+When the gate cannot start, the log has empty `rules` and `results`, `exitCode` 2, `executionSuccessful` `false`, one `error` `toolExecutionNotifications` entry per message, and `properties.stage` only.
 
 ## Exit codes
 

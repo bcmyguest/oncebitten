@@ -96,7 +96,7 @@ fn install(bin: &Path) {
 
 #[cfg(not(windows))]
 fn install(bin: &Path) {
-    fs::copy(host_exe(), bin.join("claude")).unwrap();
+    common::install_binary(host_exe(), &bin.join("claude"));
 }
 
 fn path_with(dir: &Path) -> String {
