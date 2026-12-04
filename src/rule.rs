@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::diff;
+use crate::engine::native::FILES_PLACEHOLDER;
+
 const RULE_FILE: &str = "rule.toml";
 const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
@@ -106,6 +109,7 @@ struct RawRule {
     fired_output_contains: Option<String>,
     when_changed: Option<Vec<String>>,
     require_changed: Option<Vec<String>>,
+    files: Option<Vec<String>>,
     steer: Option<RawSteer>,
 }
 
@@ -140,6 +144,8 @@ pub struct Rule {
     pub check: Check,
     pub fired_exit_codes: Vec<i32>,
     pub fired_output_contains: Option<String>,
+    /// A native rule's `files` globs; `None` selects every changed path.
+    pub files: Option<Vec<String>>,
     pub file: PathBuf,
 }
 
@@ -333,6 +339,16 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
             "fired_output_contains needs fired_exit_codes",
         ));
     }
+    let files = raw.files;
+    if files.is_some() && raw.engine != Engine::Native {
+        return Err(invalid(file, "files is only for engine = \"native\""));
+    }
+    if files.as_ref().is_some_and(Vec::is_empty) {
+        return Err(invalid(file, "engine = \"native\" needs a non-empty files"));
+    }
+    if let Some(patterns) = &files {
+        diff::check_globs(patterns).map_err(|error| invalid(file, error))?;
+    }
     let globs_given = raw.when_changed.is_some() || raw.require_changed.is_some();
     if raw.steer.is_some() && raw.engine != Engine::Steer {
         return Err(invalid(file, "[steer] is only for engine = \"steer\""));
@@ -356,7 +372,10 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
                 return Err(invalid(file, GLOBS_ONLY_FOR_DIFF));
             }
             match raw.command {
-                Some(command) if !command.is_empty() => Check::Native { command },
+                Some(command) if !command.is_empty() => {
+                    check_files_placeholder(file, &command, files.as_deref())?;
+                    Check::Native { command }
+                }
                 _ => {
                     return Err(invalid(
                         file,
@@ -406,8 +425,33 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
         check,
         fired_exit_codes,
         fired_output_contains: raw.fired_output_contains,
+        files,
         file: file.to_path_buf(),
     })
+}
+
+/// `{files}` must be a whole argument after the program, and `files` needs it.
+fn check_files_placeholder(
+    file: &Path,
+    command: &[String],
+    scope: Option<&[String]>,
+) -> Result<()> {
+    for (index, arg) in command.iter().enumerate() {
+        if index == 0 && arg.contains(FILES_PLACEHOLDER) {
+            return Err(invalid(file, "the program in command cannot be `{files}`"));
+        }
+        if index > 0 && arg != FILES_PLACEHOLDER && arg.contains(FILES_PLACEHOLDER) {
+            return Err(invalid(
+                file,
+                format!("`{FILES_PLACEHOLDER}` must be a whole argument; `{arg}` embeds it"),
+            ));
+        }
+    }
+    let used = command.iter().any(|arg| arg == FILES_PLACEHOLDER);
+    if scope.is_some() && !used {
+        return Err(invalid(file, "files is only used with {files} in command"));
+    }
+    Ok(())
 }
 
 fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {

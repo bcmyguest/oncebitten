@@ -108,19 +108,13 @@ pub fn format_finding(id: &str, finding: &Finding) -> String {
 fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
     let rule = &resolved.rule;
     match &rule.check {
-        Check::AstGrep { file } => {
-            let files: Vec<String> = changed
-                .iter()
-                // git reports `/`-separated paths; join natively for Windows.
-                .filter(|path| repo.join(path.split('/').collect::<PathBuf>()).is_file())
-                .cloned()
-                .collect();
-            astgrep::run_in(file, repo, &files)
-        }
-        Check::Native { command } => native::run_matching(
+        Check::AstGrep { file } => astgrep::run_in(file, repo, &existing_files(repo, changed)),
+        Check::Native { command } => native::run_scoped(
             command,
+            rule.files.as_deref(),
             &rule.fired_exit_codes,
             rule.fired_output_contains.as_deref(),
+            &existing_files(repo, changed),
             repo,
         ),
         Check::Diff {
@@ -131,6 +125,16 @@ fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
             Outcome::CouldNotRun("steer rules have nothing to check in git".to_owned())
         }
     }
+}
+
+/// The changed paths that are still files, so a deleted path never reaches a tool.
+fn existing_files(repo: &Path, changed: &[String]) -> Vec<String> {
+    changed
+        .iter()
+        // git reports `/`-separated paths; join natively for Windows.
+        .filter(|path| repo.join(path.split('/').collect::<PathBuf>()).is_file())
+        .cloned()
+        .collect()
 }
 
 fn changed_paths(inputs: &Inputs, repo: &Path, base: &str) -> Result<Vec<String>> {
