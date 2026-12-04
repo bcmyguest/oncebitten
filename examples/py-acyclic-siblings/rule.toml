@@ -1,0 +1,9 @@
+id = "py-acyclic-siblings"
+description = "No import cycles between sibling packages; import-linter's acyclic_siblings contract with id acyclic-siblings."
+mode = "block"
+status = "proposed"
+engine = "native"
+language = "python"
+command = ["lint-imports", "--contract", "acyclic-siblings"]
+fired_exit_codes = [1]
+fired_output_contains = "BROKEN"

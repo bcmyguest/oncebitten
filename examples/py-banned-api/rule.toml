@@ -1,0 +1,10 @@
+id = "py-banned-api"
+description = "Do not import banned modules in changed Python files (ruff TID251); edit the banned-api entry to fit."
+mode = "block"
+status = "proposed"
+engine = "native"
+language = "python"
+command = ["ruff", "check", "--no-fix", "--force-exclude", "--output-format", "concise", "--select", "TID251", "--config", "lint.flake8-tidy-imports.banned-api.'pickle'.msg = 'pickle runs code on load; use json'", "{files}"]
+files = ["**/*.py"]
+fired_exit_codes = [1]
+fired_output_contains = "TID251"
