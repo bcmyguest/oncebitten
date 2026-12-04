@@ -92,6 +92,21 @@ enum Command {
         /// Leave recent pull request review comments out of the prompt
         #[arg(long)]
         no_review_comments: bool,
+        /// What to look for: written guidance, design conventions in the code, or both
+        #[arg(long, value_enum, default_value_t = suggest::Focus::All)]
+        focus: suggest::Focus,
+    },
+    /// Exit 1 when a file has more lines than its cap: `--max`, or the count `--allow <path>=<lines>` names; the native check of a suggested file-size cap
+    #[command(hide = true)]
+    FileLines {
+        /// Line cap for files `--allow` does not name
+        #[arg(long)]
+        max: usize,
+        /// `<path>=<lines>`: a file over the cap today, held at its size
+        #[arg(long, value_parser = suggest::size_cap::parse_allow)]
+        allow: Vec<(String, usize)>,
+        /// Files to check; missing files are skipped
+        files: Vec<String>,
     },
     /// Read review comments now, record their recurring themes as evidence and queue proposals: one pull request, or without a number every pull request closed since the last harvest; exit 0 done, 2 error
     ReviewComments {
@@ -441,12 +456,24 @@ fn main() -> Result<()> {
             no_corrections,
         } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
         Command::Proposals { action } => run_proposals(action),
+        Command::FileLines { max, allow, files } => {
+            let cwd = std::env::current_dir()?;
+            let over = suggest::size_cap::over_cap(&cwd, max, &allow, &files);
+            for line in &over {
+                println!("{line}");
+            }
+            if !over.is_empty() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Suggest {
             host,
             dry_run,
             no_review_comments,
+            focus,
         } => {
-            if let Err(error) = run_suggest(host.as_deref(), dry_run, !no_review_comments) {
+            if let Err(error) = run_suggest(host.as_deref(), dry_run, !no_review_comments, focus) {
                 eprintln!("oncebitten suggest: {error:#}");
                 std::process::exit(2);
             }
@@ -802,7 +829,12 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
 
 /// Gathers the repo's guidance, rules, tooling and history, asks the host
 /// read-only for rule candidates and queues each through the proposal path.
-fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Result<()> {
+fn run_suggest(
+    host: Option<&str>,
+    dry_run: bool,
+    review_comments: bool,
+    focus: suggest::Focus,
+) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
     let loaded = config::load(&inputs)?;
@@ -851,7 +883,18 @@ fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Resu
     } else {
         Vec::new()
     };
+    let digest = suggest::digest::Digest::load(&repo);
+    let size_cap = focus
+        .architecture()
+        .then(|| suggest::size_cap::infer(&digest))
+        .flatten();
     let context = suggest::Context {
+        focus,
+        digest: if focus.architecture() {
+            digest.render()
+        } else {
+            String::new()
+        },
         guidance: suggest::guidance_files(&repo, &settings.guidance),
         rules: rules.clone(),
         rejections,
@@ -871,9 +914,18 @@ fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Resu
         &repo,
         scratch.path(),
         settings.max_candidates,
+        focus,
     )?;
     if dry_run {
         println!("host: {}:{agent}", host.as_str());
+        println!("focus: {}", focus.as_str());
+        if let Some(cap) = &size_cap {
+            let candidate = cap.candidate();
+            println!(
+                "size cap: {} ({})",
+                candidate.draft.description, candidate.evidence
+            );
+        }
         println!("cwd: {}", repo.display());
         println!(
             "argv: {}",
@@ -896,7 +948,9 @@ fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Resu
     let captured = triage::run::ProcessRunner
         .run(&inv, &repo, suggest::DEFAULT_TIMEOUT)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let (candidates, invalid) = suggest::parse(&inv, &captured)?;
+    let (mut candidates, invalid) = suggest::parse(&inv, &captured, &repo, focus)?;
+    candidates.extend(size_cap.map(|cap| cap.candidate()));
+    suggest::rank(&mut candidates);
     for line in &invalid {
         eprintln!("invalid candidate {line}");
     }
@@ -913,7 +967,13 @@ fn run_suggest(host: Option<&str>, dry_run: bool, review_comments: bool) -> Resu
                     Recorded::Rejected => "nothing: rejected earlier",
                     _ => "nothing: already queued",
                 };
-                println!("{cluster}  {id}  queued {what}  from {}", candidate.source);
+                println!(
+                    "{cluster}  {id}  queued {what}  from {}  ({}, {} cited, {} violations)",
+                    candidate.source,
+                    candidate.category.as_str(),
+                    candidate.support,
+                    candidate.violations.len()
+                );
             }
             Ok(suggest::Outcome::Skipped(reason)) => eprintln!("skipped {id}: {reason}"),
             Err(error) => eprintln!("skipped {id}: {error:#}"),
@@ -1359,16 +1419,37 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
     }
-    match &row.hits {
-        Some(hits) => {
+    let check = row
+        .dir
+        .as_deref()
+        .filter(|dir| dir.is_dir())
+        .and_then(|dir| oncebitten::rule::load_rule(dir).ok())
+        .map(|rule| rule.check);
+    match (&row.hits, &check) {
+        (Some(hits), Some(check)) if !hits::baselined(check) => {
+            println!(
+                "existing hits: {} (cited by suggest)",
+                hits::summary_text(hits)
+            );
+            for sample in &hits.samples {
+                println!("  {sample}");
+            }
+        }
+        (Some(hits), _) => {
             println!("existing hits: {}", hits::summary_text(hits));
             for sample in &hits.samples {
                 println!("  {sample}");
             }
             println!("existing hits will be baselined");
         }
-        None if row.kind == Kind::Proposal => println!("existing hits: not measured"),
-        None => {}
+        (None, Some(check)) if row.kind == Kind::Proposal => {
+            println!(
+                "existing hits: not measured: {}",
+                hits::unmeasured_reason(check)
+            )
+        }
+        (None, _) if row.kind == Kind::Proposal => println!("existing hits: not measured"),
+        (None, _) => {}
     }
     if let Some(dir) = &row.dir {
         if rule_dir_missing(&row) {

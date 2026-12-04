@@ -367,3 +367,262 @@ fn hosts_without_a_verified_read_only_mode_are_refused() {
     assert_eq!(code(&out), 2, "{}", both(&out));
     assert!(both(&out).contains("read-only"), "{}", both(&out));
 }
+
+/// A layered app: `lib/` holds the domain, `web/` imports it, `lib/config.ts`
+/// reads the environment and `web/server.ts` reads it too.
+fn layered_repo() -> Repo {
+    let repo = repo();
+    repo.write(
+        "lib/config.ts",
+        "export const config = {\n  port: Number(process.env.PORT),\n};\n",
+    );
+    repo.write(
+        "lib/orders.ts",
+        "export function total(items: number[]) {\n  return items.reduce((a, b) => a + b, 0);\n}\n",
+    );
+    repo.write(
+        "web/routes.ts",
+        "import { total } from '../lib/orders';\nimport { config } from '../lib/config';\nexport const t = total([config.port]);\n",
+    );
+    repo.write(
+        "web/server.ts",
+        "import { total } from '../lib/orders';\nconst port = process.env.PORT;\nexport const client = new Client(port);\n",
+    );
+    repo.write("eslint.config.js", "export default [];\n");
+    repo.commit_all("feat: layers");
+    repo
+}
+
+fn convention(
+    kind_source: &str,
+    category: &str,
+    follows: &[&str],
+    violations: &[&str],
+    draft: Value,
+) -> Value {
+    json!({
+        "source": kind_source,
+        "evidence": "the code reads the environment in one module",
+        "severity": "medium",
+        "kind": "convention",
+        "category": category,
+        "follows": follows,
+        "violations": violations,
+        "draft": draft,
+    })
+}
+
+#[test]
+fn dry_run_shows_a_structural_digest_by_default() {
+    let repo = layered_repo();
+    let host = FakeHost::new();
+
+    let out = run(&repo, &host, &["suggest", "--dry-run"]);
+
+    assert_eq!(code(&out), 0, "{}", both(&out));
+    let text = stdout(&out);
+    for expected in [
+        "focus: all",
+        "structural digest",
+        "web/ ",
+        "largest files",
+        "imports between top-level directories",
+        "web -> lib: 3",
+        "config reads",
+        "lib/config.ts: 1",
+        "web/server.ts: 1",
+        "module-level instances",
+        "web/server.ts:3",
+        "lint configs",
+        "eslint.config.js",
+        "Run cargo fmt before a commit.",
+        "dependency-injection",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?}:\n{text}");
+    }
+}
+
+#[test]
+fn focus_guidance_leaves_the_digest_out_and_focus_architecture_the_guidance() {
+    let repo = layered_repo();
+    let host = FakeHost::new();
+
+    let guidance = stdout(&run(
+        &repo,
+        &host,
+        &["suggest", "--dry-run", "--focus", "guidance"],
+    ));
+    let architecture = stdout(&run(
+        &repo,
+        &host,
+        &["suggest", "--dry-run", "--focus", "architecture"],
+    ));
+
+    assert!(
+        guidance.contains("Run cargo fmt before a commit."),
+        "{guidance}"
+    );
+    assert!(!guidance.contains("structural digest"), "{guidance}");
+    assert!(architecture.contains("structural digest"), "{architecture}");
+    assert!(
+        !architecture.contains("Run cargo fmt before a commit."),
+        "{architecture}"
+    );
+}
+
+#[test]
+fn a_convention_needs_two_cited_locations_that_exist() {
+    let repo = layered_repo();
+    let host = FakeHost::new();
+    host.reply_with(json!([
+        convention(
+            "lib/config.ts:2",
+            "config-environment",
+            &["lib/config.ts:2", "web/routes.ts:2"],
+            &["web/server.ts:2"],
+            judge_draft(
+                "config-from-one-module",
+                "Read the environment only in lib/config.ts"
+            ),
+        ),
+        convention(
+            "lib/a.ts:1",
+            "code-organization",
+            &["lib/a.ts:1", "lib/orders.ts:99"],
+            &[],
+            judge_draft("made-up-convention", "A convention the code does not show"),
+        ),
+    ]));
+
+    let out = run(&repo, &host, &["suggest"]);
+
+    assert_eq!(code(&out), 0, "{}", both(&out));
+    let report = both(&out);
+    assert!(
+        report.contains("invalid candidate made-up-convention"),
+        "{report}"
+    );
+    assert!(report.contains("config-environment"), "{report}");
+    let list = listed(&repo, &host);
+    assert!(list.contains("config-from-one-module"), "{list}");
+    assert!(!list.contains("made-up-convention"), "{list}");
+    let id = list
+        .lines()
+        .find(|line| line.contains("config-from-one-module"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap()
+        .to_owned();
+    let show = stdout(&run(&repo, &host, &["proposals", "show", &id]));
+    assert!(
+        show.contains("existing hits: 1 hit in 1 file (cited by suggest)"),
+        "{show}"
+    );
+    assert!(show.contains("web/server.ts:2"), "{show}");
+    assert!(!show.contains("existing hits will be baselined"), "{show}");
+}
+
+#[test]
+fn candidates_rank_by_evidence_count_before_severity() {
+    let repo = layered_repo();
+    repo.write(".oncebitten/config.toml", "[suggest]\nmax_candidates = 1\n");
+    let host = FakeHost::new();
+    let mut low = convention(
+        "lib/config.ts:2",
+        "config-environment",
+        &["lib/config.ts:2", "web/routes.ts:2", "web/routes.ts:3"],
+        &[],
+        judge_draft(
+            "config-from-one-module",
+            "Read the environment only in lib/config.ts",
+        ),
+    );
+    low["severity"] = "low".into();
+    host.reply_with(json!([
+        candidate(
+            "AGENTS.md:4",
+            "critical",
+            diff_draft("changelog-with-src", "Update CHANGELOG.md when src changes")
+        ),
+        low,
+    ]));
+
+    let out = run(&repo, &host, &["suggest"]);
+
+    assert_eq!(code(&out), 0, "{}", both(&out));
+    let list = listed(&repo, &host);
+    assert!(list.contains("config-from-one-module"), "{list}");
+    assert!(!list.contains("changelog-with-src"), "{list}");
+}
+
+/// Forty small files and two large ones: a size convention with two offenders.
+fn sized_repo() -> Repo {
+    let repo = Repo::new();
+    for index in 0..40 {
+        repo.write(&format!("lib/m{index}.ts"), &"x;\n".repeat(30));
+    }
+    repo.write("lib/big.ts", &"x;\n".repeat(250));
+    repo.write("web/huge.ts", &"x;\n".repeat(420));
+    repo.commit_all("feat: modules");
+    repo
+}
+
+#[test]
+fn suggest_proposes_a_file_size_cap_that_allows_current_offenders() {
+    let repo = sized_repo();
+    let host = FakeHost::new();
+    host.reply_with(json!([]));
+
+    let out = run(&repo, &host, &["suggest", "--focus", "architecture"]);
+
+    assert_eq!(code(&out), 0, "{}", both(&out));
+    let list = listed(&repo, &host);
+    assert!(list.contains("file-size-cap"), "{list}");
+    let rule = fs::read_to_string(
+        repo.project()
+            .join(".oncebitten/rules.local/file-size-cap/rule.toml"),
+    )
+    .unwrap();
+    for expected in [
+        "file-lines",
+        "--max",
+        "100",
+        "lib/big.ts=250",
+        "web/huge.ts=420",
+        "{files}",
+    ] {
+        assert!(rule.contains(expected), "missing {expected:?}:\n{rule}");
+    }
+    let id = list
+        .lines()
+        .find(|line| line.contains("file-size-cap"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap()
+        .to_owned();
+    let show = stdout(&run(&repo, &host, &["proposals", "show", &id]));
+    assert!(
+        show.contains("existing hits: 2 hits in 2 files (cited by suggest)"),
+        "{show}"
+    );
+}
+
+#[test]
+fn file_lines_fails_a_file_over_its_cap_and_allows_listed_ones_at_their_size() {
+    let repo = sized_repo();
+    let host = FakeHost::new();
+    let args = |files: &[&str]| {
+        let mut argv = vec!["file-lines", "--max", "100", "--allow", "lib/big.ts=250"];
+        argv.extend_from_slice(files);
+        run(&repo, &host, &argv)
+    };
+
+    assert_eq!(code(&args(&["lib/m1.ts", "lib/big.ts", "gone.ts"])), 0);
+    let over = args(&["web/huge.ts"]);
+    assert_eq!(code(&over), 1, "{}", both(&over));
+    assert!(
+        stdout(&over).contains("web/huge.ts: 420 lines, cap 100"),
+        "{}",
+        both(&over)
+    );
+    repo.write("lib/big.ts", &"x;\n".repeat(251));
+    assert_eq!(code(&args(&["lib/big.ts"])), 1);
+}

@@ -63,6 +63,23 @@ fn sample(finding: &Finding) -> String {
     format!("{path}:{line}: {text}")
 }
 
+/// Whether accepting a rule with this check baselines its existing hits:
+/// only ast-grep findings carry the path and text a baseline entry needs.
+pub fn baselined(check: &Check) -> bool {
+    matches!(check, Check::AstGrep { .. })
+}
+
+/// Why `measure` gives no count for this check.
+pub fn unmeasured_reason(check: &Check) -> &'static str {
+    match check {
+        Check::AstGrep { .. } => "ast-grep could not count them",
+        Check::Native { .. } => "oncebitten runs a proposed command only after accept",
+        Check::Diff { .. } => "a diff rule checks a change, not the tree",
+        Check::Judge { .. } => "a judge rule needs a model call per file",
+        Check::Steer(_) => "a steer rule acts on agent sessions, not files",
+    }
+}
+
 /// The one-line count reviewers see: `N hits in M files`.
 pub fn summary_text(hits: &HitsRow) -> String {
     let hit = if hits.count == 1 { "hit" } else { "hits" };
