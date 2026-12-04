@@ -37,6 +37,13 @@ const ESLINT_CONFIGS: [&str; 10] = [
 const CLIPPY_CONFIGS: [&str; 2] = ["clippy.toml", ".clippy.toml"];
 const ACYCLIC_CONTRACT: &str = "acyclic-siblings";
 const GATE_HOOK: &str = "oncebitten-gate";
+/// Tools `tooling` reports beside the ones `plan` detects; no preset wraps them.
+const EXTRA_TOOLS: [(&str, &[&str]); 4] = [
+    ("tsc", &["tsconfig.json"]),
+    ("biome", &["biome.json", "biome.jsonc"]),
+    ("danger", &["dangerfile.ts", "dangerfile.js", "Dangerfile"]),
+    ("cargo", &["Cargo.toml"]),
+];
 
 /// A tool the repository uses and the file that shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +173,53 @@ pub fn plan(root: &Path) -> Plan {
         presets,
         notes,
     }
+}
+
+/// One line per tool the repository uses, `package.json` script and
+/// pre-commit hook id, so an agent can propose a native rule that runs one.
+pub fn tooling(root: &Path) -> Vec<String> {
+    let mut lines: Vec<String> = plan(root)
+        .tools
+        .iter()
+        .map(|tool| format!("tool: {} ({})", tool.name, tool.evidence))
+        .collect();
+    for (name, files) in EXTRA_TOOLS {
+        if let Some(file) = files.iter().find(|file| root.join(file).is_file()) {
+            lines.push(format!("tool: {name} ({file})"));
+        }
+    }
+    let package = fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let Some(scripts) = package.as_ref().and_then(|p| p["scripts"].as_object()) {
+        for (name, command) in scripts {
+            let command = command.as_str().unwrap_or_default();
+            lines.push(format!("package.json script {name}: {command}"));
+        }
+    }
+    if let Some((name, text)) = PRE_COMMIT_CONFIGS
+        .iter()
+        .find_map(|name| fs::read_to_string(root.join(name)).ok().map(|t| (*name, t)))
+    {
+        for id in hook_ids(&text) {
+            lines.push(format!("{name} hook: {id}"));
+        }
+    }
+    lines
+}
+
+/// Hook ids in a pre-commit YAML (`- id: x`, `id: x`) or prek TOML (`id = "x"`) file.
+fn hook_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim().trim_start_matches("- ").trim();
+            let rest = line
+                .strip_prefix("id:")
+                .or_else(|| line.strip_prefix("id ="))?;
+            let id = rest.trim().trim_matches(['"', '\'']);
+            (!id.is_empty()).then(|| id.to_owned())
+        })
+        .collect()
 }
 
 pub fn config_path(root: &Path) -> PathBuf {

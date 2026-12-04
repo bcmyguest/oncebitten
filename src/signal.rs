@@ -13,6 +13,8 @@ pub const REVERT: &str = "revert";
 /// A theme in a pull request review comment. `oncebitten review-comments`
 /// records it; capture never derives it.
 pub const REVIEW_COMMENT: &str = "review-comment";
+/// A rule candidate `oncebitten suggest` read from the repo's guidance and code.
+pub const SUGGESTION: &str = "suggestion";
 
 /// Every signal capture can derive; a host produces the subset its events allow.
 pub const ALL_SIGNALS: [&str; 5] = [

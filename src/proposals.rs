@@ -290,7 +290,11 @@ fn record_answer(
         return Ok(Recorded::Finding);
     };
     let mut steered = answered.clone();
-    if steered.engine == Engine::Steer && steered.prompt.is_none() {
+    // A suggestion has no recorded command; its fixtures are the agent's own.
+    if steered.engine == Engine::Steer
+        && steered.prompt.is_none()
+        && cluster.class != signal::SUGGESTION
+    {
         steer_fixtures(store, &repo, cluster, &mut steered)?;
     }
     let draft = &steered;
