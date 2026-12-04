@@ -71,9 +71,11 @@ The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: 
 
 The `native` engine runs over the whole repository whatever the range, unless its command has `{files}`: then it sees the range's paths that match its `files` globs. A `diff` rule sees the range's paths.
 
+Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
+
 ## Proofs
 
-The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter rules are exempt until replay can run their toolchain in the sandbox; the gate still runs them.
+The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model in the sandbox; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
 
 The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"` without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
 

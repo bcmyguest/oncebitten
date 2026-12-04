@@ -76,7 +76,7 @@ fn build(
 ) -> Result<Invocation> {
     let model = (agent != DEFAULT_AGENT).then_some(agent);
     match host {
-        Host::Claude => Ok(claude(model, prompt, hooks_off)),
+        Host::Claude => Ok(claude(model, prompt, hooks_off, SCHEMA)),
         Host::Codex => Ok(codex(model, prompt, workdir, hooks_off)),
         Host::Opencode => Ok(opencode(model, prompt)),
         Host::Pi => bail!(
@@ -86,7 +86,13 @@ fn build(
     }
 }
 
-fn claude(model: Option<&str>, prompt: &str, hooks_off: bool) -> Invocation {
+/// A hooks-off `claude -p` call with the default model, whose structured
+/// output must match `schema`. Read it with [`claude_structured_output`].
+pub fn claude_json_invocation(schema: &str, prompt: &str) -> Invocation {
+    claude(None, prompt, true, schema)
+}
+
+fn claude(model: Option<&str>, prompt: &str, hooks_off: bool, schema: &str) -> Invocation {
     let mut args = strings(&["-p", "--output-format", "json"]);
     if hooks_off {
         args.extend(strings(&["--setting-sources", "project,local"]));
@@ -97,7 +103,7 @@ fn claude(model: Option<&str>, prompt: &str, hooks_off: bool) -> Invocation {
         "--tools",
         "",
         "--json-schema",
-        SCHEMA,
+        schema,
         "--no-session-persistence",
     ]));
     push_model(&mut args, "--model", model);
@@ -172,6 +178,12 @@ pub fn answer_from(inv: &Invocation, captured: &Captured) -> Result<Answer> {
 }
 
 fn claude_verdict(stdout: &str) -> Result<Answer> {
+    let structured = claude_structured_output(stdout)?;
+    verdict::parse_answer(&structured.to_string())
+}
+
+/// The `structured_output` of the result entry claude printed.
+pub fn claude_structured_output(stdout: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(stdout).context("claude printed no JSON")?;
     let result = match &value {
         Value::Array(entries) => entries
@@ -188,7 +200,7 @@ fn claude_verdict(stdout: &str) -> Result<Answer> {
     if structured.is_null() {
         bail!("claude result has no structured_output");
     }
-    verdict::parse_answer(&structured.to_string())
+    Ok(structured.clone())
 }
 
 /// Each text part is tried as a verdict; the first that parses wins.

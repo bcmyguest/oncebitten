@@ -14,6 +14,7 @@ oncebitten ships these rules inside its binary. None runs until you turn it on.
 | `py-acyclic-siblings` | native | `lint-imports` breaks the project's `acyclic-siblings` contract (import-linter `acyclic_siblings`) |
 | `arch-diagram` | diff | `src/lib.rs` or a `src/**/mod.rs` changes and no `docs/architecture/*.svg` or `*.png` does |
 | `ui-screenshot` | diff | `src/ui/**` changes and no `docs/screenshots/*.png` does |
+| `py-constant-source` | judge | a Python change adds a numeric constant with no note of where its value came from; needs `claude` on PATH |
 | `no-sudo` | steer | the agent runs `sudo` as any command in a shell line (after `&&`, `;`, `|`, `env`, or by path); the hook denies it ([docs/steer.md](../docs/steer.md)) |
 
 ## Turn one on

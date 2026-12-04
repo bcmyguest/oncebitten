@@ -28,7 +28,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `mode` | yes | `block`, `steer`. `block` rules run in `check` and `gate`; `steer` rules run only in agent hooks (see [steer.md](steer.md)). |
 | `status` | yes | `proposed`, `active`, `retired`; only `active` runs (see [lifecycle.md](lifecycle.md)) |
 | `retired_reason` | no | non-empty text; `rules retire` writes it |
-| `engine` | yes | `ast-grep`, `native`, `diff`, `steer` (only with `mode = "steer"`) |
+| `engine` | yes | `ast-grep`, `native`, `diff`, `judge`, `steer` (`steer` only with `mode = "steer"`, `judge` only with `mode = "block"`) |
 | `language` | no | text |
 | `overrides` | no | `<source>/<id>`; requires `reason` |
 | `reason` | with `overrides` | text |
@@ -38,6 +38,9 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `files` | `native` only, with `{files}` in `command` | non-empty array of glob strings; default every changed path |
 | `when_changed` | `diff` only | non-empty array of glob strings |
 | `require_changed` | `diff` only | non-empty array of glob strings |
+| `rubric` | `judge` only | non-empty text, one or two sentences: the rule the model checks |
+| `files` | `judge` only | non-empty array of glob strings: the changed files the model reads |
+| `[needs]` | `judge` and `native` | `model` (`judge` only, required there) and `network`; see [Needs](#needs) |
 | `[steer]` | `steer` only | `action`, `at` (`prompt` or `stop`, prompt rules only), `message` and a `[steer.trigger]` table; see [steer.md](steer.md) |
 
 Engines:
@@ -52,6 +55,7 @@ Engines:
   command = ["ruff", "check", "--select", "C901", "{files}"]
   files = ["**/*.py"]
   ```
+- `judge`: takes no check file. A model reads the changed lines of the files matching `files` and reports the lines that break `rubric`. It runs only in `gate pr`; see [Judge](#judge).
 - `steer`: takes no check file and needs `mode = "steer"`. Its fixtures are recorded hook events in JSON. `check` and `gate` skip it; the `oncebitten steer` agent hook runs it. See [steer.md](steer.md).
 - `diff`: takes no check file. Its fixtures list changed paths, one per line, relative to the repository root with `/` separators. `check` passes the paths from `git diff --name-only <base>` plus untracked files. It fires when a `when_changed` glob matches a changed path and no `require_changed` glob matches any changed path. The finding names the matching paths and the required globs. Globs use `globset` syntax with `literal_separator`: `*` stays within one directory, `**` crosses directories. An invalid glob is could-not-run.
 
@@ -89,6 +93,7 @@ Shipped examples:
 | `py-acyclic-siblings` | native, `lint-imports --contract acyclic-siblings` | an import cycle between sibling packages under the contract's `ancestors` |
 | `arch-diagram` | diff | `src/**/mod.rs` or `src/lib.rs` changed without `docs/architecture/*.svg` or `*.png` |
 | `ui-screenshot` | diff | `src/ui/**` changed without `docs/screenshots/*.png` |
+| `py-constant-source` | judge (`claude-p`) | a Python change adds a numeric constant that does not say where its value came from |
 
 Native rules fire only when the command exits with a code in `fired_exit_codes` and its output contains `fired_output_contains`, if set. `rust-no-unwrap` sets both: it fires on exit 101 with the `"code":"clippy::unwrap_used"` JSON diagnostic. Cargo also exits 101 on a compile error, so that case is could-not-run. The `rust-no-unwrap` fixtures are whole crate roots (`src/main.rs`) for the rule's own tests. `check` runs the rule in the repository root.
 
@@ -115,6 +120,51 @@ The three Python presets wrap ruff and import-linter. Install the tools on `PATH
 pyrefly's `import-cycle` check is left out until pyrefly 1.6.0 is released (PyPI has 1.6.0.dev2 at most).
 
 A project rule with a bare id equal to a source rule's id is an error unless it sets `overrides`. `overrides` must name an existing id. A project rule with `overrides = "team/x"` replaces `team/x`. Two sources defining the same qualified id is an error.
+
+### Judge
+
+A judge rule asks a model whether the changed lines break a one- or two-sentence `rubric`. Use it only for a rule a deterministic engine cannot express, and tag it with what it needs (see [Needs](#needs)). Each judge rule makes one model call per gate run.
+
+```toml
+id = "py-constant-source"
+description = "Cite where a new numeric constant's value came from."
+mode = "block"
+status = "active"
+engine = "judge"
+rubric = "A new numeric constant that sets behaviour cites where its value came from."
+files = ["**/*.py"]
+
+[needs]
+model = "claude-p"
+```
+
+- Input: for each changed file matching `files`, `git diff -U3 <merge-base> HEAD -- <path>`. The model reads the new-side lines of its hunks, numbered. Lines the change adds are plain; context lines are marked `(context)`. Removed lines are not sent. A file with no hunks, such as a binary, adds nothing. When no changed file matches, the rule is clean and no model is called.
+- Cap: the rendered lines must not exceed 100000 bytes (`MAX_INPUT_BYTES` in `src/engine/judge.rs`). A larger input is could-not-run, and the model is not called.
+- Backend `claude-p`: `claude -p --output-format json --json-schema <answer schema>` with `--setting-sources project,local --settings {"disableAllHooks": true}`, `--disable-slash-commands`, `--tools ""` and `--no-session-persistence`, run from an empty temporary directory with `ONCEBITTEN_TRIAGE=1` and the rubric and lines on stdin. It uses the default model and a 300-second timeout. The hooks-off settings are the ones triage uses; triage's hooks-off proof has not been run for this call.
+- Answer: `{"findings":[{"path":"...","line":12,"quote":"...","why":"..."}]}`. An empty list is clean. Output that does not parse or does not match that shape is could-not-run.
+- Grounding: a finding is kept only when its trimmed `quote` is non-empty and a substring of the new-side line `line` of `path` in the input the model received. Any other finding is dropped, and the gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)`.
+- Outcome: fired with one finding per kept report (path, line, `why` as the message, `quote` as the text), clean when none is kept, or could-not-run with the reason.
+- Proofs: judge rules are exempt from replay proofs, like native rules. `replay` does not prove them, and `gate pr` does not require a `proof.json`. A per-rule precision gate that would prove them is planned and not built.
+- Baseline: judge findings are never baselined; `baseline update` skips judge rules.
+
+### Needs
+
+A rule may declare what it needs beyond its files. `judge` and `native` rules accept `[needs]`:
+
+```toml
+[needs]
+model = "claude-p"                       # judge only; required on a judge rule
+network = ["api.example.invalid:443"]    # optional; host:port entries
+```
+
+| Need | Met when |
+|---|---|
+| `model = "claude-p"` | `claude` is on `PATH` |
+| `network = ["host:port"]` | a TCP connection to each entry succeeds within 3 seconds |
+
+Every rule with `[needs]` is skipped by `gate pre-push` and `check`, which print `<id> skipped: needs <need>` as a warning. Only `gate pr` runs it. At `gate pr`, an unmet need is could-not-run (exit 2). `oncebitten doctor` lists the needs of each active rule and whether they are met.
+
+Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with valid globs, `mode = "block"` and `[needs].model`. An unknown model, a `network` entry without a port, `model` on a non-judge rule, `[needs]` on an ast-grep, diff or steer rule, and `rubric` or `files` on a non-judge rule are errors.
 
 ## Local rules
 
@@ -177,7 +227,7 @@ Without `--ci`, a source that is not cloned exits 2 and asks for `rules sync`.
 - Build the checker for the image as a static musl binary: `cargo build --release --target x86_64-unknown-linux-musl --bin oncebitten-checker` (needs a musl C toolchain; the replay tests used a `rust:1-alpine` container).
 - Diff rules run in the sandbox like ast-grep rules. The diff engine matches paths only and reads no repository file, so a local run gives the same verdict; the sandbox run is the one that writes a proof.
 - Steer rules replay with the matcher in the running `oncebitten` binary, not in a sandbox: `fixtures/bad.json` must trigger, `fixtures/fixed.json` and every `corpus/*.json` must not, and `corpus/` may be empty. The proof names `"backend": "matcher"` and the binary's hash. See [steer.md](steer.md).
-- Native-linter rules are exempt from replay proofs until replay can run their toolchain in the sandbox; the gate still runs them.
+- Native-linter and judge rules are exempt from replay proofs until replay can run their toolchain or model in the sandbox; the gate still runs them.
 
 ### `oncebitten replay`
 

@@ -217,7 +217,10 @@ pub fn needing_replay(rules: &[Resolved]) -> Vec<&Resolved> {
         .filter(|resolved| {
             matches!(resolved.layer, Layer::Project | Layer::Local)
                 && matches!(resolved.rule.status, Status::Active | Status::Proposed)
-                && !matches!(resolved.rule.check, Check::Native { .. })
+                && !matches!(
+                    resolved.rule.check,
+                    Check::Native { .. } | Check::Judge { .. }
+                )
                 && validity(&resolved.rule) != Validity::Valid
         })
         .collect()
@@ -238,9 +241,9 @@ pub fn replay_rule(
     if let Check::Steer(_) = rule.check {
         return not_run("steer rules replay with replay_steer, not a sandbox".to_owned());
     }
-    if matches!(rule.check, Check::Native { .. }) {
+    if matches!(rule.check, Check::Native { .. } | Check::Judge { .. }) {
         return not_run(
-            "replay supports ast-grep and diff rules; native-linter rules are exempt until replay can run their toolchain"
+            "replay supports ast-grep and diff rules; native-linter and judge rules are exempt"
                 .to_owned(),
         );
     }
