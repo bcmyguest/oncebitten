@@ -11,13 +11,20 @@ use super::{Finding, Outcome};
 /// The whole argument that stands for the changed files a rule's scope selects.
 pub const FILES_PLACEHOLDER: &str = "{files}";
 
+/// Byte budget for one command line; cmd.exe, which runs `.cmd` shims, caps a line at 8,191 characters.
+pub const MAX_COMMAND_BYTES: usize = 6_000;
+
+// Bytes an argument adds to a command line beyond its own: a space and two quotes.
+const ARG_OVERHEAD: usize = 3;
+
 pub fn run(command: &[String], fired_exit_codes: &[i32], cwd: &Path) -> Outcome {
     run_matching(command, fired_exit_codes, None, cwd)
 }
 
 /// Runs `command` with `{files}` replaced by the `changed` paths that match
 /// `scope` (all paths when `None`). No match is clean without starting the
-/// program. Windows caps a command line near 32k characters; nothing chunks it.
+/// program. Paths that overflow `MAX_COMMAND_BYTES` run in several invocations:
+/// any could-not-run wins, else any fired invocation fires with all findings.
 pub fn run_scoped(
     command: &[String],
     scope: Option<&[String]>,
@@ -29,27 +36,66 @@ pub fn run_scoped(
     if !command.iter().any(|arg| arg == FILES_PLACEHOLDER) {
         return run_matching(command, fired_exit_codes, fired_output_contains, cwd);
     }
-    let files: Vec<&String> = match scope {
-        None => changed.iter().collect(),
+    let operands: Vec<String> = match scope {
+        None => changed.iter().map(|path| as_operand(path)).collect(),
         Some(patterns) => match glob_set(patterns) {
-            Ok(set) => changed.iter().filter(|path| set.is_match(path)).collect(),
+            Ok(set) => changed
+                .iter()
+                .filter(|path| set.is_match(path))
+                .map(|path| as_operand(path))
+                .collect(),
             Err(error) => return Outcome::CouldNotRun(error),
         },
     };
-    if files.is_empty() {
+    if operands.is_empty() {
         return Outcome::Clean;
     }
-    let argv: Vec<String> = command
+    let fixed: usize = command
         .iter()
-        .flat_map(|arg| {
-            if arg == FILES_PLACEHOLDER {
-                files.iter().map(|path| as_operand(path)).collect()
-            } else {
-                vec![arg.clone()]
-            }
-        })
-        .collect();
-    run_matching(&argv, fired_exit_codes, fired_output_contains, cwd)
+        .filter(|arg| *arg != FILES_PLACEHOLDER)
+        .map(|arg| arg.len() + ARG_OVERHEAD)
+        .sum();
+    let mut findings = Vec::new();
+    for chunk in chunked(&operands, MAX_COMMAND_BYTES.saturating_sub(fixed)) {
+        let argv: Vec<String> = command
+            .iter()
+            .flat_map(|arg| {
+                if arg == FILES_PLACEHOLDER {
+                    chunk.to_vec()
+                } else {
+                    vec![arg.clone()]
+                }
+            })
+            .collect();
+        match run_matching(&argv, fired_exit_codes, fired_output_contains, cwd) {
+            Outcome::Fired(mut found) => findings.append(&mut found),
+            Outcome::Clean => {}
+            could_not_run @ Outcome::CouldNotRun(_) => return could_not_run,
+        }
+    }
+    if findings.is_empty() {
+        Outcome::Clean
+    } else {
+        Outcome::Fired(findings)
+    }
+}
+
+/// Splits `operands`, in order, into runs whose bytes fit `budget`; an operand larger than it runs alone.
+fn chunked(operands: &[String], budget: usize) -> Vec<&[String]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut used = 0;
+    for (index, operand) in operands.iter().enumerate() {
+        let cost = operand.len() + ARG_OVERHEAD;
+        if index > start && used + cost > budget {
+            chunks.push(&operands[start..index]);
+            start = index;
+            used = 0;
+        }
+        used += cost;
+    }
+    chunks.push(&operands[start..]);
+    chunks
 }
 
 // A changed file named like an option (`--fix`) reaches the tool as a path, never a flag.

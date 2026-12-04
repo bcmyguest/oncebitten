@@ -135,6 +135,61 @@ fn a_command_without_the_placeholder_ignores_the_scope() {
     );
 }
 
+fn many_files() -> Vec<String> {
+    let count = 2 * native::MAX_COMMAND_BYTES / "pkg/module_0000.py".len() + 1;
+    (0..count)
+        .map(|i| format!("pkg/module_{i:04}.py"))
+        .collect()
+}
+
+#[test]
+fn files_beyond_the_byte_budget_run_in_several_invocations() {
+    let dir = TempDir::new().unwrap();
+    let files = many_files();
+
+    let outcome = native::run_scoped(
+        &echo_files_command(),
+        None,
+        &[FIRED_EXIT],
+        None,
+        &files,
+        dir.path(),
+    );
+
+    let Outcome::Fired(findings) = outcome else {
+        panic!("expected Fired, got {outcome:?}");
+    };
+    assert!(findings.len() > 1, "{} invocations", findings.len());
+    for finding in &findings {
+        assert!(finding.message.len() <= native::MAX_COMMAND_BYTES);
+    }
+    let passed: Vec<&str> = findings
+        .iter()
+        .flat_map(|finding| finding.message.split_whitespace())
+        .collect();
+    assert_eq!(passed, files);
+}
+
+#[test]
+fn one_invocation_that_cannot_run_makes_the_rule_could_not_run() {
+    let dir = TempDir::new().unwrap();
+    let files = many_files();
+
+    let outcome = native::run_scoped(
+        &echo_files_command(),
+        None,
+        &[FIRED_EXIT],
+        Some(files[0].as_str()),
+        &files,
+        dir.path(),
+    );
+
+    assert!(
+        matches!(outcome, Outcome::CouldNotRun(_)),
+        "expected CouldNotRun, got {outcome:?}"
+    );
+}
+
 fn rule_dir(id: &str, toml: &str) -> (TempDir, PathBuf) {
     let root = TempDir::new().unwrap();
     let dir = root.path().join(id);
