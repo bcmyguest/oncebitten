@@ -50,7 +50,7 @@ Precedence, highest first: project `.oncebitten/rules/<id>/`, then sources in co
 
 ## Shipped examples (opt-in: list ids in `rules.use_examples`; a listed example is active)
 
-`py-utcnow`, `py-no-print`, `js-moment`, `ts-no-as-any` (ast-grep); `rust-no-unwrap` (native: `cargo clippy --message-format=json -- -D clippy::unwrap_used`, fired on exit 101 with `"code":"clippy::unwrap_used"` in the output); `arch-diagram`, `ui-screenshot` (diff); `py-constant-source` (judge, `claude-p`); `no-sudo` (steer: denies shell commands matching `^\s*sudo\b`).
+`py-utcnow`, `py-no-print`, `js-moment`, `ts-no-as-any` (ast-grep); `rust-no-unwrap` (native: `cargo clippy --message-format=json -- -D clippy::unwrap_used`, fired on exit 101 with `"code":"clippy::unwrap_used"` in the output); `py-complexity` and `py-banned-api` (native: `ruff check --select C901` or `TID251` on the changed Python files through `{files}`; `py-banned-api` is a template that bans `pickle`); `py-acyclic-siblings` (native: `lint-imports --contract acyclic-siblings`, an import-linter `acyclic_siblings` contract the project defines); `arch-diagram`, `ui-screenshot` (diff); `py-constant-source` (judge, `claude-p`); `no-sudo` (steer: denies shell commands matching `^\s*sudo\b`).
 
 ## Example rule
 

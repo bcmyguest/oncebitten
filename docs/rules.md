@@ -88,11 +88,36 @@ Shipped examples:
 | `js-moment` | ast-grep (javascript) | importing or requiring `moment` |
 | `ts-no-as-any` | ast-grep (typescript) | `x as any` |
 | `rust-no-unwrap` | native, `cargo clippy -D clippy::unwrap_used` | `.unwrap()` in a crate (exit 101 with the `clippy::unwrap_used` diagnostic is fired; a crate that does not compile is could-not-run) |
+| `py-complexity` | native, `ruff check --select C901 {files}` | a changed Python function with McCabe complexity above `lint.mccabe.max-complexity` (default 10) |
+| `py-banned-api` | native, `ruff check --select TID251 {files}` | a changed Python file importing a banned module; the template bans `pickle` |
+| `py-acyclic-siblings` | native, `lint-imports --contract acyclic-siblings` | an import cycle between sibling packages under the contract's `ancestors` |
 | `arch-diagram` | diff | `src/**/mod.rs` or `src/lib.rs` changed without `docs/architecture/*.svg` or `*.png` |
 | `ui-screenshot` | diff | `src/ui/**` changed without `docs/screenshots/*.png` |
 | `py-constant-source` | judge (`claude-p`) | a Python change adds a numeric constant that does not say where its value came from |
 
 Native rules fire only when the command exits with a code in `fired_exit_codes` and its output contains `fired_output_contains`, if set. `rust-no-unwrap` sets both: it fires on exit 101 with the `"code":"clippy::unwrap_used"` JSON diagnostic. Cargo also exits 101 on a compile error, so that case is could-not-run. The `rust-no-unwrap` fixtures are whole crate roots (`src/main.rs`) for the rule's own tests. `check` runs the rule in the repository root.
+
+### Python presets
+
+The three Python presets wrap ruff and import-linter. Install the tools on `PATH` (`uv tool install ruff`, `uv tool install import-linter`); a missing tool is could-not-run. The tools keep their own baselines: ruff `noqa` and `per-file-ignores`, import-linter `ignore_imports`.
+
+- `py-complexity` and `py-banned-api` pass `{files}` with `files = ["**/*.py"]`, so they check only the changed Python files. They run with `--no-fix` and `--force-exclude`, so the project's ruff `exclude` still applies to paths passed by name. Exit 1 with the rule code in ruff's concise output is fired; exit 2 (bad config) is could-not-run.
+- `py-banned-api` is a template: copy it into `.oncebitten/rules/` and edit the `--config "lint.flake8-tidy-imports.banned-api.'<module>'.msg = '<why>'"` argument, or drop that argument and keep `[tool.ruff.lint.flake8-tidy-imports.banned-api]` in the project's ruff config.
+- `py-acyclic-siblings` checks the whole import graph, so it runs without `{files}`. The project defines the contract in `.importlinter`, `setup.cfg` or `pyproject.toml`:
+
+  ```ini
+  [importlinter]
+  root_package = mypkg
+
+  [importlinter:contract:acyclic-siblings]
+  name = No cycles between sibling packages
+  type = acyclic_siblings
+  ancestors = mypkg
+  ```
+
+  `BROKEN` in the output on exit 1 is fired; a missing config or contract also exits 1 without it, which is could-not-run. Its fixtures are `pkg/b/__init__.py` in a package whose `pkg/a` imports `pkg.b`; the rule's tests build that package.
+
+pyrefly's `import-cycle` check is left out until pyrefly 1.6.0 is released (PyPI has 1.6.0.dev2 at most).
 
 A project rule with a bare id equal to a source rule's id is an error unless it sets `overrides`. `overrides` must name an existing id. A project rule with `overrides = "team/x"` replaces `team/x`. Two sources defining the same qualified id is an error.
 
