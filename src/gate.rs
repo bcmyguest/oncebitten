@@ -123,7 +123,8 @@ pub fn run_with_forge(
         let mut judged = run_judges(inputs, &repo, &range, &gated, &changed, &mut warnings);
         for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
             warnings.push(format!(
-                "judge {id} could not run and is excepted on every path: {reason}"
+                "judge {id} could not run and is excepted on every path: {}",
+                check::terminal_safe(&reason)
             ));
             waived += 1;
         }
@@ -314,8 +315,9 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline, Vec<Strin
             }
             Outcome::CouldNotRun(reason) => {
                 return Err(Failure::CouldNotRun(anyhow!(
-                    "{}: could not run: {reason}",
-                    item.id
+                    "{}: could not run: {}",
+                    item.id,
+                    check::terminal_safe(&reason)
                 )))
             }
         }

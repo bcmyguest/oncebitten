@@ -71,7 +71,7 @@ The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: 
 
 The `native` engine runs over the whole repository whatever the range, unless its command has `{files}`: then it sees the range's paths that match its `files` globs. A `diff` rule sees the range's paths.
 
-Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
+Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. A judge rule that could not run at `pr` exits 2 unless a live exception covers it on every path (`paths = ["**"]`; see [lifecycle.md](lifecycle.md#exceptions)). Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
 
 ## Proofs
 
@@ -107,6 +107,8 @@ A shipped example from `rules.use_examples` is active, but its directory sits in
 - `rule` is the qualified id that `rules list` prints.
 - An `ast-grep` entry has `path`, repo-relative and `/`-separated, and `sha256`, the SHA-256 of the matched source text with CRLF read as LF. The line number is not part of the entry, so a known violation stays known when code above it moves. Two identical matches in one file share one entry: a baselined match lets a second copy of the same text in the same file through. A copy in another file is new.
 - A `native` finding is never baselined. It has no path and no per-match text, so an entry could not tell a known violation from a new one; it could only switch the rule off. Silence a native rule with an exception, which carries a reason and an expiry ([lifecycle.md](lifecycle.md)), or with the tool's own baseline (ruff `noqa`, import-linter `ignore_imports`, pyrefly's baseline file). The gate ignores an entry with `rule` only, which older versions wrote, and prints a warning for each one.
+
+**Upgrading from v0.5.0 or earlier breaks native baselines.** Those versions wrote a `{"rule": "<id>"}` entry that let a native rule through; the gate now ignores it, so a native rule that fired and was baselined fails the gate after the upgrade. Replace each such entry with an exception, for example `oncebitten exception add <id> --paths '**' --reason '<why>' --expires <date>`, or with the tool's own baseline.
 - A `diff` finding is never baselined. It belongs to one change, so an entry cannot match it.
 
 ### `oncebitten baseline update`
@@ -154,7 +156,8 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
   "rules": [
     { "id": "py-utcnow", "outcome": "fired", "findings": [{ "path": "src/app.py", "line": 2, "message": "...", "text": "..." }] },
     { "id": "local/lint", "outcome": "could-not-run", "reason": "..." },
-    { "id": "diagram", "outcome": "clean" }
+    { "id": "diagram", "outcome": "clean" },
+    { "id": "py-constant-source", "outcome": "skipped", "reason": "needs model claude-p" }
   ],
   "proofs": [{ "id": "diagram", "status": "missing", "reason": null, "message": "diagram: no replay proof (proof.json); run oncebitten replay diagram" }],
   "known": 0,
@@ -170,25 +173,25 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
 | `stage` | `pre-push` or `pr` |
 | `range` | `{"from", "to"}` revisions of the checked diff, or the string `"all-tracked"` when pre-push found no base and checked every tracked file |
 | `exit_code` | the process exit code (see [Exit codes](#exit-codes)) |
-| `rules` | every gated rule the gate ran, in run order, after the baseline, exceptions and PR attachments apply: a rule whose findings are all known or excepted is `clean` |
-| `rules[].outcome` | `fired` (with `findings`), `could-not-run` (with `reason`) or `clean` |
+| `rules` | every gated rule: those the gate ran, in run order, after the baseline, exceptions and PR attachments apply (a rule whose findings are all known or excepted is `clean`), then those the stage skipped |
+| `rules[].outcome` | `fired` (with `findings`), `could-not-run` (with `reason`), `clean`, or `skipped` (with `reason`, such as `needs model claude-p`: `pre-push` skips every rule with `[needs]`) |
 | `rules[].findings[]` | `path`: repo-relative, `/`-separated, or `null` (native rules); `line`: 1-based or `null`; `message`; `text`: the matched source (ast-grep only) or `null` |
 | `proofs` | rules whose proof does not stand, at both stages (pre-push only warns about them): `status` `missing`, `stale` or `not-proven`; `reason` the cause, `null` for `missing`; `message` the stderr line without its level |
 | `known`, `excepted` | counts of findings the baseline matched and live exceptions covered |
 | `expired_exceptions` | one `<rule> on <paths> until <date>: <reason>` string per expired exception |
-| `warnings` | non-fatal problems, such as an unreadable pull request |
+| `warnings` | non-fatal problems, such as an unreadable pull request; a skipped rule also appears here as `<id> skipped: <reason>` |
 
 When the gate cannot start (rules do not load, a git command fails, the baseline or `exceptions.toml` does not parse), it prints `{"version": 1, "stage": "...", "exit_code": 2, "errors": ["..."]}` instead and exits 2.
 
 ### `--format sarif`
 
-A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) log with one run, for code-scanning tools. It validates against the [OASIS 2.1.0 schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json).
+A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) log with one run, for code-scanning tools. It validates against the [OASIS 2.1.0 schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json): `tests/gate.rs` checks every SARIF log it produces against a copy in `tests/fixtures/sarif-schema-2.1.0.json`.
 
 | SARIF field | Holds |
 |---|---|
-| `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof |
-| `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error`, `message.text`; `locations[0].physicalLocation` with `artifactLocation.uri` (repo-relative, `/`-separated) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
-| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`) and a `warning` per gate warning; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
+| `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof and each skipped rule |
+| `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error`, `message.text`; `locations[0].physicalLocation` with `artifactLocation` (`uri`: the repo-relative path, `/`-separated, each segment percent-encoded as an RFC 3986 relative reference, so `my file.py` is `my%20file.py`; `uriBaseId`: `%SRCROOT%`, the repository root) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
+| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`) and a `warning` per gate warning; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
 | `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted` |
 
 Native-rule findings carry no path, so their results have no `locations`. GitHub code scanning does not display them: it needs at least one location per result ([SARIF support for code scanning, `result` object](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning#result-object)). The JSON format and the exit code still report them.
