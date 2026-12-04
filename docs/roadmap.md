@@ -12,7 +12,7 @@ Status as of 2026-12-03:
 | M4 | 10-11 | Done |
 | M5 | 12-19 | In progress |
 
-"Done" means merged to `main`. "In progress" means work on a branch that is not merged yet.
+"Done" means merged to `main`. "In review" means an open pull request. "In progress" means work on a branch with no pull request yet.
 
 ## M1: steps 0-1
 
@@ -61,11 +61,11 @@ Decisions (2026-12-03):
 
 | Step | What it delivers | Status |
 | --- | --- | --- |
-| 12. Machine-readable gate | `gate pre-push` and `gate pr` take `--format text\|json\|sarif` on stdout. The JSON lists every rule, clean ones included, with proofs and known and excepted counts; adding a field keeps `version`, removing or renaming one bumps it. | In progress (`feat/gate-json-report`) |
-| 13. Native changed files | A native command's `{files}` argument expands to the changed files in the rule's scope; with none, the rule is clean without running. | In progress (`feat/native-changed-files`) |
+| 12. Machine-readable gate | `gate pre-push` and `gate pr` take `--format text\|json\|sarif` on stdout. The JSON lists every rule, clean ones included, with proofs and known and excepted counts; adding a field keeps `version`, removing or renaming one bumps it. | In review (PR #55) |
+| 13. Native changed files | A native command's `{files}` argument expands to the changed files in the rule's scope; with none, the rule is clean without running. Native rules are never baselined: an exception or the tool's own baseline silences them. | In review (PR #56, on #55) |
 | 14. Python presets | Shipped rules: import-linter `acyclic_siblings` (no cycles between sibling packages), ruff complexity on changed files, a ruff TID251 banned-API template, and pyrefly `import-cycle` once pyrefly 1.6.0 is released. | Planned |
-| 15. Judge engine | `engine = "judge"`: a rubric of one or two sentences, `[needs]`, a `claude -p` backend, and findings kept only when the quoted text sits at the cited `path:line`. `gate pre-push` skips rules with needs; `gate pr` runs them. No replay proof yet. | In progress (`feat/judge-engine`) |
-| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | In progress: decision model first |
+| 15. Judge engine | `engine = "judge"`: a rubric of one or two sentences, `[needs]`, a `claude -p` backend, and findings kept only when the quoted text sits at the cited `path:line`. `gate pre-push` skips rules with needs; `gate pr` runs them. No replay proof yet. | In review (PR #57, on #56) |
+| 16. Judge precision | Compare a local decision model (hindsight-ai/hs-decide-1-flash, served in Docker) with `claude -p` on the same fixtures: precision, recall and line accuracy per rule. A judge rule activates only after its precision gate passes. | Planned: decision model first |
 | 17. `init` | Detect the tools a repo already uses, propose presets, write config from templates, and offer personal mode (`.oncebitten/` in `.git/info/exclude`). | Planned |
 | 18. Rules from review comments | Turn recurring review comments into rules: deterministic themes become ast-grep, native or diff rules; the rest become judge rules. | Planned |
 | 19. `pr check` | A read-only check that the recorded verify sha matches the PR head. | Dropped: the verify record is a PR-loop concern; the PR harness's `verify --check` covers it, and `gate pr` in CI enforces oncebitten's rules |
