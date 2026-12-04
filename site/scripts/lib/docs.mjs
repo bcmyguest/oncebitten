@@ -68,6 +68,13 @@ export const PAGES = [
     description: 'Recurring review comment themes as evidence and rule proposals.',
   },
   {
+    slug: 'suggest',
+    source: 'docs/suggest.md',
+    group: 'Guides',
+    title: 'Suggest',
+    description: 'A read-only agent proposes rules for written guidance no rule enforces.',
+  },
+  {
     slug: 'corrections',
     source: 'docs/corrections.md',
     group: 'Guides',
