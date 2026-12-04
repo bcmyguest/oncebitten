@@ -202,6 +202,15 @@ pub fn both(output: &Output) -> String {
     format!("{}{}", stdout(output), stderr(output))
 }
 
+/// Puts `built` at `target` as a hard link, falling back to a copy. A copy holds a
+/// write handle that a child forked by another test thread can inherit, and
+/// spawning the copy then fails with "Text file busy" on Linux.
+pub fn install_binary(built: &Path, target: &Path) {
+    if fs::hard_link(built, target).is_err() {
+        fs::copy(built, target).unwrap();
+    }
+}
+
 /// A copy of the `fake-forge` binary installed under a forge CLI's name in its
 /// own temp directory. Canned replies and the argv log live beside it.
 pub struct FakeForge {
@@ -215,7 +224,7 @@ impl FakeForge {
         let program = dir
             .path()
             .join(format!("{cli}{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_fake-forge"), &program).unwrap();
+        install_binary(Path::new(env!("CARGO_BIN_EXE_fake-forge")), &program);
         FakeForge { dir, program }
     }
 
