@@ -53,7 +53,7 @@ Paths matching `corrections.ignore` (lockfiles, `*.min.js`, `*.snap`, `*.svg`, `
 | Theme | From | Proposal |
 | --- | --- | --- |
 | `Avoid <call>: a later commit replaced it.` | a call `before` made that none of the commit's added lines makes; method names as common as `.clone()` or `.map()`, macros such as `bail!`, calls inside comments, and functions the repo itself defines are left out | ast-grep rule, self-checked by replay |
-| `When <a> changes, also update <b>.` | a correcting commit that touches at most 4 paths, `b` touched by it and not by the introducing commit | diff rule |
+| `When <a> changes, also update <b>.` | a correcting commit that touches at most 4 paths, `b` touched by it and not by the introducing commit, `a` present at `HEAD`, and `b` changed in at least `corrections.min_co_change_percent` (default 50) of the commits that changed `a` | diff rule |
 | `Name <old> <new>: commits renamed it.` | a `rename` edit | ast-grep rule banning the old name |
 | `Rewrite <before shape> as <after shape>.` | other `refactor-pattern` hunks, identifiers both sides share masked as `I` and literals as `L` | ast-grep when the hunk dropped a call, else judge |
 | the correcting commit's subject | each correcting series commit | judge rule |

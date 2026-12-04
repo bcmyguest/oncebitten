@@ -143,6 +143,7 @@ pub fn themes(
     scan: &Scan,
     tracked: &BTreeSet<String>,
     ignored: &GlobSet,
+    min_co_change_percent: u8,
 ) -> Result<Vec<Theme>> {
     let mut out = Vec::new();
     for found in &scan.found {
@@ -189,7 +190,33 @@ pub fn themes(
     for marked in &scan.marked {
         out.extend(marked_themes(marked, &mut touched, tracked, ignored)?);
     }
-    Ok(out)
+    let mut history: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut commits = |path: &str| -> Result<BTreeSet<String>> {
+        if let Some(shas) = history.get(path) {
+            return Ok(shas.clone());
+        }
+        let shas = git::path_commits(repo, path)?;
+        history.insert(path.to_owned(), shas.clone());
+        Ok(shas)
+    };
+    let mut kept = Vec::with_capacity(out.len());
+    for theme in out {
+        if let Shape::CoChange { when, require } = &theme.shape {
+            if !tracked.contains(when)
+                || !co_changes_often(&commits(when)?, &commits(require)?, min_co_change_percent)
+            {
+                continue;
+            }
+        }
+        kept.push(theme);
+    }
+    Ok(kept)
+}
+
+/// Whether `require` changed in at least `min_percent` of `when`'s commits.
+fn co_changes_often(when: &BTreeSet<String>, require: &BTreeSet<String>, min_percent: u8) -> bool {
+    let both = when.intersection(require).count();
+    !when.is_empty() && both * 100 >= when.len() * usize::from(min_percent)
 }
 
 fn marked_themes(

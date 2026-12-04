@@ -59,7 +59,13 @@ pub fn run(
     };
     let scan = scan(&repo, scope, &commits, &ctx)?;
     let ignored = super::globs(&settings.ignore)?;
-    let themes = learn::themes(&repo, &scan, &reviews::tracked_paths(&repo)?, &ignored)?;
+    let themes = learn::themes(
+        &repo,
+        &scan,
+        &reviews::tracked_paths(&repo)?,
+        &ignored,
+        settings.min_co_change_percent,
+    )?;
     let mut report = Report {
         themes,
         ..Report::default()

@@ -1,7 +1,7 @@
 //! The git reads behind `corrections`: commit lists, `-U0` diffs and blame,
 //! each an argument list run in the repo, never a shell string.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -239,6 +239,15 @@ pub fn touched(repo: &Path, sha: &str) -> Result<Vec<String>> {
     .filter(|line| !line.is_empty())
     .map(str::to_owned)
     .collect())
+}
+
+/// The commits reachable from `HEAD` that changed `path`.
+pub fn path_commits(repo: &Path, path: &str) -> Result<BTreeSet<String>> {
+    Ok(run(repo, &["log", "--format=%H", "HEAD", "--", path])?
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Whether the tree at `rev` defines the function `call` names
