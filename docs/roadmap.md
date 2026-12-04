@@ -11,7 +11,7 @@ Status as of 2026-12-03:
 | M3 | 6-9 | Done |
 | M4 | 10-11 | Done |
 | M5 | 12-17, 19 | In progress |
-| M6 | 18 | In review (PR #65) |
+| M6 | 18 | In review: step 18 done (#65), harvest follow-up open (PR #PRNUM) |
 
 "Done" means merged to `main`. "In review" means an open pull request. "In progress" means work on a branch with no pull request yet.
 
@@ -80,7 +80,8 @@ Decision (2026-12-03): M5 closes at step 16; step 18 is M6. Review comments are 
 
 | Step | What it delivers | Status |
 | --- | --- | --- |
-| 18. Rules from review comments | `review-comments <pr>` turns themes two PRs raised into proposals: co-change themes become diff rules, banned calls ast-grep rules, the rest judge rules that cannot be accepted until step 16's precision gate. Native drafts and GitLab and Azure DevOps are not built. | In review (PR #65) |
+| 18. Rules from review comments | `review-comments <pr>` turns themes two PRs raised into proposals: co-change themes become diff rules, banned calls ast-grep rules, the rest judge rules that cannot be accepted until step 16's precision gate. Native drafts and GitLab and Azure DevOps are not built. | Done (#65) |
+| 18 follow-up. Review harvest | `review-comments` without a PR number reads every pull request closed since a cursor (first run: 90 days; `--since`, `--limit`), oldest first, with no model call; the `harvest-reviews` skill previews it, runs it and walks the user through the queue, never accepting on its own. Schedule: a local cron line or systemd timer ([review-comments.md](review-comments.md#schedule-a-harvest)); CI is not a fit because the store and queue are local. | In review (PR #PRNUM) |
 
 ## Experiments
 

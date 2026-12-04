@@ -178,8 +178,7 @@ pub fn learn(
     now: i64,
 ) -> Result<Vec<Learned>> {
     let repo_key = proposals::repo_key(repo);
-    let remote = forge::origin_url(repo)?.map(|url| without_credentials(&url));
-    let session = format!("{}#{pr}", remote.as_deref().unwrap_or(&repo_key));
+    let session = format!("{}#{pr}", source(repo)?);
     let mut judged = stored_judge_themes(store)?;
     let mut keyed = Vec::with_capacity(themes.len());
     for theme in themes {
@@ -337,6 +336,15 @@ fn judge_key(text: &str, judged: &[(String, String)]) -> String {
             let words: Vec<String> = crate::duplicates::tokens(text).into_iter().collect();
             short_hash(&format!("{SHAPE_JUDGE}\0{}", words.join(" ")))
         })
+}
+
+/// Where `repo`'s pull requests live: the `origin` URL without credentials,
+/// else the repo path. Keys review sessions and the harvest cursor.
+pub fn source(repo: &Path) -> Result<String> {
+    Ok(match forge::origin_url(repo)? {
+        Some(url) => without_credentials(&url),
+        None => proposals::repo_key(repo),
+    })
 }
 
 /// `url` without the `user:token@` of an https remote: the store keeps no
