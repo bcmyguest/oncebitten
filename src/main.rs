@@ -13,6 +13,8 @@ use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
 use oncebitten::forge;
 use oncebitten::gate::{self, Stage};
+use oncebitten::gate_json;
+use oncebitten::gate_sarif;
 use oncebitten::hits;
 use oncebitten::hooks::{self, Scope};
 use oncebitten::host::Host;
@@ -237,6 +239,13 @@ enum BaselineAction {
     Update,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Format {
+    Text,
+    Json,
+    Sarif,
+}
+
 #[derive(Subcommand)]
 enum GateStage {
     /// The pre-push hook: checks what the push sends; a missing or stale proof is a warning
@@ -244,12 +253,18 @@ enum GateStage {
         /// Check changes since the merge-base with this ref instead of the pushed range
         #[arg(long)]
         base: Option<String>,
+        /// Output format on stdout
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
     },
     /// CI: checks the pull request against the merge-base with its target; needs rules.lock and valid proofs
     Pr {
         /// The pull request's target branch, such as origin/main
         #[arg(long)]
         base: String,
+        /// Output format on stdout
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
     },
 }
 
@@ -923,13 +938,30 @@ fn run_check(base: &str) -> Result<()> {
 
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
-    let (stage, base) = match &stage {
-        GateStage::PrePush { base } => (Stage::PrePush, base.as_deref()),
-        GateStage::Pr { base } => (Stage::Pr, Some(base.as_str())),
+    let (stage, base, format) = match &stage {
+        GateStage::PrePush { base, format } => (Stage::PrePush, base.as_deref(), *format),
+        GateStage::Pr { base, format } => (Stage::Pr, Some(base.as_str()), *format),
     };
     let report = match gate::run(&inputs, stage, base) {
         Ok(report) => report,
-        Err(failure) => exit_could_not_run(failure),
+        Err(failure) => {
+            let errors: Vec<String> = match &failure {
+                Failure::Invalid(errors) => errors.iter().map(|e| format!("{e:#}")).collect(),
+                Failure::CouldNotRun(error) => vec![format!("{error:#}")],
+            };
+            match format {
+                Format::Text => {}
+                Format::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&gate_json::failure(stage, 2, &errors))?
+                ),
+                Format::Sarif => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&gate_sarif::failure(stage, 2, &errors))?
+                ),
+            }
+            exit_could_not_run(failure)
+        }
     };
     for (id, validity) in &report.proofs {
         let level = match stage {
@@ -941,7 +973,19 @@ fn run_gate(stage: GateStage) -> Result<()> {
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    report_checks(&report.checked);
+    match format {
+        Format::Text => {
+            report_checks(&report.checked);
+        }
+        Format::Json => println!(
+            "{}",
+            serde_json::to_string_pretty(&gate_json::report(&report, stage))?
+        ),
+        Format::Sarif => println!(
+            "{}",
+            serde_json::to_string_pretty(&gate_sarif::report(&report, stage))?
+        ),
+    }
     if report.known > 0 {
         eprintln!(
             "{} known violation(s) matched .oncebitten/baseline.json",
