@@ -10,6 +10,8 @@ use crate::store::{Decision, Kind, Rejection, SignalRow, State, Store};
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOT_RECORDED: &str = "n/a";
+const ACCEPTED_NOTE: &str =
+    "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
 const UNKNOWN_CLASS: &str = "unknown";
 pub const VERSION_DIFFERS: &str =
     "store version differs from this build; stats left the store unchanged";
@@ -158,7 +160,7 @@ pub fn text(report: &Report) -> String {
             ("triage runs", row.triage_runs),
             ("rule-shaped drafts", Some(row.drafts)),
             ("proven", Some(row.proven)),
-            ("accepted", Some(row.accepted)),
+            ("accepted from queue", Some(row.accepted)),
             ("rejected", Some(row.rejected)),
             ("waiting", Some(row.waiting)),
         ];
@@ -167,5 +169,7 @@ pub fn text(report: &Report) -> String {
             lines.push(format!("  {label:<22}{value}"));
         }
     }
+    lines.push(String::new());
+    lines.push(ACCEPTED_NOTE.to_owned());
     lines.join("\n")
 }

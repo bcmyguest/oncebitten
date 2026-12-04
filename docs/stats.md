@@ -34,7 +34,7 @@ gets one block:
 | triage runs | n/a | not recorded (see below) |
 | rule-shaped drafts | triage answers that drafted a rule | proposals queue |
 | proven | drafts whose replay proof stands | proposals queue |
-| accepted | drafts accepted | proposals queue |
+| accepted from queue | drafts accepted through `proposals accept`; hand-written rules are not counted (`oncebitten rules list` shows them) | proposals queue |
 | rejected | drafts rejected | proposals queue |
 | waiting | drafts not yet decided | proposals queue |
 

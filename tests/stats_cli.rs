@@ -219,3 +219,12 @@ fn a_waiting_draft_without_evidence_counts_as_unknown() {
     assert_eq!(unknown["waiting"], 1, "{report}");
     assert_eq!(row(&report, "failure")["drafts"], 0, "{report}");
 }
+
+#[test]
+fn accepted_counts_only_queue_drafts_and_says_so() {
+    let repo = committed_repo();
+    propose(&repo);
+    let text = stdout(&repo.run(&["stats"], &[]));
+    assert!(text.contains("accepted from queue"), "{text}");
+    assert!(text.contains("rules list"), "{text}");
+}
