@@ -1,0 +1,1 @@
+{"event": "tool", "tool": "Bash", "command": "while read -r line; do echo \"$line\"; done < list.txt"}

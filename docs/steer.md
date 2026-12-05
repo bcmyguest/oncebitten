@@ -35,11 +35,22 @@ Triggers:
 
 | Trigger | Matches |
 |---|---|
-| `tool = "<glob>"`, optional `command = "<regex>"` | a tool call whose tool name matches the glob (case-insensitive) and, with `command`, whose shell command matches the regex |
+| `tool = "<glob>"`, optional `command = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, whose shell command matches the regex, and with `input`, whose tool-input fields equal the given values |
 | `paths = ["<glob>", ...]` | an edit or write tool call touching a file that matches a glob. Paths are repo-relative with `/` separators; `*` stays within one directory, `**` crosses directories. Read tools never match. |
 | `prompt = "<regex>"` | a prompt the user submits |
 
 Tool names differ per host: Claude Code and Codex say `Bash`, Cursor `Shell`, opencode `shell`, pi and Copilot `bash`. A glob such as `{bash,shell}` covers them all. Regexes use Rust `regex` syntax.
+
+`input` compares top-level fields of the tool's input object, as the host sends it, with strings, numbers or booleans. A field the call leaves out counts as `false`. Claude Code's `Bash` tool sets `run_in_background`, so this trigger denies a CI watch in the foreground and lets the same command run in the background (the shipped example `no-foreground-wait`):
+
+```toml
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '\bgh\s+(pr\s+checks\b[^\n;&|]*\s--watch\b|run\s+watch\b)'
+input = { run_in_background = false }
+```
+
+A fixture carries the input beside the event: `{"event": "tool", "tool": "Bash", "command": "gh run watch 1", "input": {"run_in_background": true}}`.
 
 Edit paths come from `file_path`, `filePath`, `path` or `notebook_path` in the tool input. Codex `apply_patch` and opencode `patch` carry patch text instead; the paths are read from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines.
 

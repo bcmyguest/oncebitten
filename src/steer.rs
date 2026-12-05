@@ -3,6 +3,7 @@
 //! message to the agent's context or refuses the tool call. A prompt rule with
 //! `at = "stop"` holds its message until the agent tries to finish the turn.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,6 +55,7 @@ enum Kind {
     Tool {
         name: GlobMatcher,
         command: Option<Regex>,
+        input: BTreeMap<String, Value>,
     },
     Path(GlobSet),
     Prompt(Regex),
@@ -62,7 +64,12 @@ enum Kind {
 impl Matcher {
     pub fn new(steer: &Steer) -> Result<Matcher, String> {
         let kind = match &steer.trigger {
-            Trigger::Tool { name, command } => Kind::Tool {
+            Trigger::Tool {
+                name,
+                command,
+                input,
+            } => Kind::Tool {
+                input: input.clone(),
                 name: GlobBuilder::new(name)
                     .case_insensitive(true)
                     .build()
@@ -91,10 +98,20 @@ impl Matcher {
         Ok(Matcher { kind })
     }
 
+    /// Matches an event whose tool input is unknown: every input field counts as missing.
     pub fn matches(&self, event: &SteerEvent) -> bool {
+        self.matches_input(event, &Value::Null)
+    }
+
+    /// Matches an event together with the tool's raw input object.
+    pub fn matches_input(&self, event: &SteerEvent, tool_input: &Value) -> bool {
         match (&self.kind, event) {
             (
-                Kind::Tool { name, command },
+                Kind::Tool {
+                    name,
+                    command,
+                    input,
+                },
                 SteerEvent::Tool {
                     tool,
                     command: given,
@@ -102,6 +119,10 @@ impl Matcher {
                 },
             ) => {
                 name.is_match(tool)
+                    && input.iter().all(|(key, want)| {
+                        let got = tool_input.get(key).unwrap_or(&Value::Null);
+                        got == want || (got.is_null() && *want == Value::Bool(false))
+                    })
                     && match command {
                         None => true,
                         Some(pattern) => {
@@ -136,12 +157,12 @@ pub fn replay(dir: &Path, steer: &Steer) -> Verdict {
     for (path, expect) in std::iter::once((fixtures.join(BAD_FIXTURE), true))
         .chain(clean.into_iter().map(|path| (path, false)))
     {
-        let event = match read_event(&path) {
-            Ok(event) => event,
+        let (event, input) = match read_fixture(&path) {
+            Ok(fixture) => fixture,
             Err(error) => return Verdict::CouldNotRun(error),
         };
         let name = path.display();
-        match (matcher.matches(&event), expect) {
+        match (matcher.matches_input(&event, &input), expect) {
             (false, true) => rejected.push(format!("{name} did not trigger")),
             (true, false) => rejected.push(format!("{name} triggered")),
             _ => {}
@@ -152,6 +173,16 @@ pub fn replay(dir: &Path, steer: &Steer) -> Verdict {
     } else {
         Verdict::Rejected(rejected.join("; "))
     }
+}
+
+/// A fixture's event and its optional `input` object (the tool's raw input).
+pub fn read_fixture(path: &Path) -> Result<(SteerEvent, Value), String> {
+    let event = read_event(path)?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("missing input: {}: {error}", path.display()))?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not a steer event: {error}", path.display()))?;
+    Ok((event, value.get("input").cloned().unwrap_or(Value::Null)))
 }
 
 pub fn read_event(path: &Path) -> Result<SteerEvent, String> {
@@ -206,12 +237,21 @@ pub fn decide<'a>(
     event: &SteerEvent,
     rules: impl IntoIterator<Item = (&'a str, &'a Steer)>,
 ) -> Decision {
+    decide_input(event, &Value::Null, rules)
+}
+
+/// [`decide`] with the tool's raw input, for rules with an `input` trigger.
+pub fn decide_input<'a>(
+    event: &SteerEvent,
+    tool_input: &Value,
+    rules: impl IntoIterator<Item = (&'a str, &'a Steer)>,
+) -> Decision {
     let mut decision = Decision::default();
     for (id, steer) in rules {
         let Ok(matcher) = Matcher::new(steer) else {
             continue;
         };
-        if steer.at == At::Stop || !matcher.matches(event) {
+        if steer.at == At::Stop || !matcher.matches_input(event, tool_input) {
             continue;
         }
         match steer.action {
@@ -228,10 +268,20 @@ pub fn held<'a>(
     event: &SteerEvent,
     rules: impl IntoIterator<Item = (&'a str, &'a Steer)>,
 ) -> Vec<&'a str> {
+    held_input(event, &Value::Null, rules)
+}
+
+/// [`held`] with the tool's raw input.
+pub fn held_input<'a>(
+    event: &SteerEvent,
+    tool_input: &Value,
+    rules: impl IntoIterator<Item = (&'a str, &'a Steer)>,
+) -> Vec<&'a str> {
     rules
         .into_iter()
         .filter(|(_, steer)| {
-            steer.at == At::Stop && Matcher::new(steer).is_ok_and(|matcher| matcher.matches(event))
+            steer.at == At::Stop
+                && Matcher::new(steer).is_ok_and(|matcher| matcher.matches_input(event, tool_input))
         })
         .map(|(id, _)| id)
         .collect()
@@ -327,14 +377,14 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     let inputs = at_cwd(inputs, input.cwd.as_deref());
     let rules = load(&inputs)?;
     let active = active(&rules);
-    let held = held(&input.event, active.iter().copied());
+    let held = held_input(&input.event, &input.input, active.iter().copied());
     if has_boundaries(host) && !held.is_empty() {
         let session = input
             .session
             .context("hook payload has no session id to hold a stop reminder for")?;
         Store::open(&db_path(&inputs)?)?.hold_steer(&session, &held, now_millis()?)?;
     }
-    let decision = decide(&input.event, active);
+    let decision = decide_input(&input.event, &input.input, active);
     Ok(render(host, &input.event, &decision))
 }
 

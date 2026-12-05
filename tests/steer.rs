@@ -64,6 +64,7 @@ fn steer_rule_loads_its_tool_trigger_action_and_message() {
             trigger: Trigger::Tool {
                 name: "{bash,shell}".to_owned(),
                 command: Some(r"^\s*sudo\b".to_owned()),
+                input: Default::default(),
             },
             action: Action::Deny,
             at: At::Prompt,

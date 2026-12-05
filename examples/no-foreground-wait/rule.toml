@@ -1,0 +1,14 @@
+id = "no-foreground-wait"
+description = "Agents run CI watches, poll loops and long sleeps in the background, so they keep answering the user while they wait."
+mode = "steer"
+status = "active"
+engine = "steer"
+
+[steer]
+action = "deny"
+message = "This waits in the foreground, and the user gets no reply until it returns. Run the same command with run_in_background: true; the host tells you when it exits. Keep working or reply meanwhile. To wait for a condition, use the host's monitor tool instead of a sleep loop."
+
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '(\bgh\s+pr\s+checks\b[^\n;&|]*\s--watch\b|\bgh\s+run\s+watch\b|\b(until|while)\b[\s\S]*\bsleep\s+[0-9]|(^|[;&|(\n])\s*sleep\s+([3-9][0-9]|[0-9]{3,})\b|\btimeout\s+([2-9][0-9]{2}|[0-9]{4,})\b)'
+input = { run_in_background = false }

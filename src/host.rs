@@ -213,6 +213,8 @@ fn classify(value: &Value) -> Option<Outcome> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteerInput {
     pub event: SteerEvent,
+    /// The tool's raw input object; null for prompt events.
+    pub input: Value,
     pub cwd: Option<String>,
     pub session: Option<String>,
 }
@@ -272,9 +274,11 @@ pub fn normalize_steer(payload: &str) -> Result<Option<SteerInput>> {
         None => !is_tool && value["initialPrompt"].is_null() && prompt_text(&value).is_some(),
     };
     let cwd = cwd(&value);
+    let mut raw_input = Value::Null;
     let event = if is_tool {
         let tool = first_string(&value, TOOL_KEYS).context("hook payload has no tool name")?;
         let input = tool_input(&value);
+        raw_input = input.clone();
         let command = input["command"].as_str().map(str::to_string);
         let paths = edited_paths(&tool, &input)
             .into_iter()
@@ -293,6 +297,7 @@ pub fn normalize_steer(payload: &str) -> Result<Option<SteerInput>> {
     };
     Ok(Some(SteerInput {
         event,
+        input: raw_input,
         cwd,
         session: first_string(&value, SESSION_KEYS),
     }))
