@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
@@ -142,6 +143,7 @@ struct RawSteer {
 struct RawTrigger {
     tool: Option<String>,
     command: Option<String>,
+    input: Option<BTreeMap<String, serde_json::Value>>,
     paths: Option<Vec<String>>,
     prompt: Option<String>,
 }
@@ -222,6 +224,9 @@ pub enum Trigger {
     Tool {
         name: String,
         command: Option<String>,
+        /// Tool-input fields that must equal these scalars; a missing field
+        /// equals `false` or null.
+        input: BTreeMap<String, serde_json::Value>,
     },
     /// A tool call that edits or writes a file matching one of the globs.
     Path { globs: Vec<String> },
@@ -587,11 +592,30 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
     let RawTrigger {
         tool,
         command,
+        input,
         paths,
         prompt,
     } = raw.trigger;
+    if input.is_some() && tool.is_none() {
+        return Err(invalid(file, "[steer.trigger] input needs tool"));
+    }
+    let input = input.unwrap_or_default();
+    if let Some(key) = input
+        .iter()
+        .find(|(_, value)| value.is_array() || value.is_object())
+        .map(|(key, _)| key)
+    {
+        return Err(invalid(
+            file,
+            format!("[steer.trigger] input.{key} must be a scalar (string, number or boolean)"),
+        ));
+    }
     let trigger = match (tool, command, paths, prompt) {
-        (Some(name), command, None, None) => Trigger::Tool { name, command },
+        (Some(name), command, None, None) => Trigger::Tool {
+            name,
+            command,
+            input,
+        },
         (None, None, Some(globs), None) if !globs.is_empty() => Trigger::Path { globs },
         (None, None, Some(_), None) => {
             return Err(invalid(file, "[steer.trigger] paths is empty"));

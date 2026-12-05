@@ -1,0 +1,1 @@
+{"event": "tool", "tool": "Bash", "command": "gh pr checks 3 --watch --interval 20; gh pr merge 3 --squash", "input": {"run_in_background": true}}

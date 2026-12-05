@@ -329,7 +329,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
         }
         Check::Steer(steer) => {
             let on = match &steer.trigger {
-                Trigger::Tool { name, command } => match command {
+                Trigger::Tool { name, command, .. } => match command {
                     Some(command) => format!("tool {name} command /{command}/"),
                     None => format!("tool {name}"),
                 },
