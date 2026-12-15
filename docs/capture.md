@@ -73,7 +73,7 @@ Codex, cursor, copilot and pi fixtures hold real payloads with personal paths an
 ## Install
 
 ```sh
-oncebitten hooks install --host <claude|codex|cursor|copilot|opencode|pi> --scope <user|project>
+oncebitten hooks install --host <claude|codex|cursor|copilot|opencode|pi|all> --scope <user|project>
 oncebitten hooks uninstall --host <host> --scope <user|project>
 ```
 
@@ -86,6 +86,7 @@ oncebitten hooks uninstall --host <host> --scope <user|project>
 | opencode | user `.config/opencode/plugins/oncebitten.js`, project `.opencode/plugins/oncebitten.js` | JS plugin owned by oncebitten |
 | pi | user `.pi/agent/extensions/oncebitten.js`, project `.pi/extensions/oncebitten.js` | JS extension owned by oncebitten. Project scope is relative to the directory pi starts in, not the git root, and was verified by a real run. User scope is `~/.pi/agent` by pi's source. When `$PI_CODING_AGENT_DIR` is non-empty, `hooks install` and `hooks uninstall` use `$PI_CODING_AGENT_DIR/extensions/oncebitten.js` instead, expanding a leading `~` as pi does; a relative value is an error. |
 
+- `--host all` acts on every host found on this machine (binary on `PATH` or user directory). `oncebitten setup` runs the same install for every host found, minus the hooks its plugin runs ([install.md](install.md#setup)).
 - `<home>` is `HOME`, or on Windows `USERPROFILE`, then `HOMEDRIVE`+`HOMEPATH`.
 - User-scope commands call this executable by absolute, canonicalized path (`std::env::current_exe`), never through `PATH`. Project-scope installs (`.claude/settings.json` and the other project files) write the bare command `oncebitten ...`, resolved from `PATH`, so the committed file works on every machine;. The absolute path is single-quoted on Unix, double-quoted on Windows (cmd), `& '...'` in the copilot `powershell` field. No `${VAR:-default}` syntax. Running install again adds nothing; after the binary moves, it rewrites the path in place.
 - Shared files (claude, codex, cursor) keep other keys and hooks; uninstall removes only oncebitten's entries. Owned files (copilot, opencode, pi) are written whole and deleted on uninstall. Both refuse a file they did not write.

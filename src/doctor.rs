@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use crate::config::{self, Inputs, Platform};
 use crate::engine::native::{find_on_path, spawn_path};
 use crate::exceptions;
 use crate::gate;
-use crate::hooks::{self, Scope};
+use crate::hooks::{self, HookKind, Scope};
 use crate::host::{Host, ALL_HOSTS};
 use crate::lockfile;
 use crate::needs;
@@ -23,6 +23,7 @@ use crate::proof::Validity;
 use crate::registry::Resolved;
 use crate::rule::{Check, Status};
 use crate::rules::{self, Failure};
+use crate::setup;
 use crate::signal::ALL_SIGNALS;
 use crate::store::{self, Probe};
 
@@ -605,17 +606,30 @@ fn capture_hooks(inputs: &Inputs, project: &Path) -> Vec<Line> {
     };
     let mut lines = Vec::new();
     for host in ALL_HOSTS {
-        lines.push(capture_hook(inputs, host, &home, project));
-        if host_installed(host, &home) {
-            lines.push(host_signals(host));
+        if !setup::host_detected(host, &home) {
+            lines.push(ok(format!("capture {}", host.name()), "not installed"));
+            continue;
         }
+        let plugin = setup::plugin_installed(host, &home, project, &inputs.vars);
+        lines.push(host_hook(
+            inputs,
+            HookKind::Capture,
+            host,
+            &home,
+            project,
+            plugin,
+        ));
+        lines.push(host_hook(
+            inputs,
+            HookKind::PostEdit,
+            host,
+            &home,
+            project,
+            plugin,
+        ));
+        lines.push(host_signals(host));
     }
     lines
-}
-
-fn host_installed(host: Host, home: &Path) -> bool {
-    let (program, dir) = host_markers(host, home);
-    find_on_path(program).is_some() || dir.is_dir()
 }
 
 /// The signals a host can produce, from `Host::capabilities`; the rest need
@@ -633,43 +647,46 @@ fn host_signals(host: Host) -> Line {
     ok(format!("signals {}", host.name()), message)
 }
 
-fn capture_hook(inputs: &Inputs, host: Host, home: &Path, project: &Path) -> Line {
-    let check = format!("capture {}", host.name());
-    let (program, dir) = host_markers(host, home);
-    if find_on_path(program).is_none() && !dir.is_dir() {
-        return ok(check, "not installed");
+/// Whether a found host runs oncebitten's `kind` hook: from its plugin, or
+/// from `hooks install` at user or project scope.
+fn host_hook(
+    inputs: &Inputs,
+    kind: HookKind,
+    host: Host,
+    home: &Path,
+    project: &Path,
+    plugin: bool,
+) -> Line {
+    let check = format!("{} {}", kind.name(), host.name());
+    if plugin && setup::plugin_kinds(host).contains(&kind) {
+        return ok(check, "the oncebitten plugin runs it");
     }
     let fix = format!(
         "oncebitten hooks install --host {} --scope user",
         host.name()
     );
-    let targets = [Scope::User, Scope::Project].map(|scope| {
-        hooks::install_target(host, scope, home, project, &inputs.vars)
-            .and_then(|path| hooks::is_installed(host, &path).map(|found| (found, path)))
-    });
     let mut errors = Vec::new();
-    for target in targets {
-        match target {
-            Ok((true, path)) => return ok(check, format!("hook in {}", path.display())),
-            Ok((false, _)) => {}
+    for scope in [Scope::User, Scope::Project] {
+        match hooks::hook_target(kind, host, scope, home, project, &inputs.vars) {
+            Ok(None) => {
+                let why = hooks::post_edit_limits(host).unwrap_or("no such hook on this host");
+                return ok(check, format!("unsupported: {why}"));
+            }
+            Ok(Some(path)) => match hooks::has_hook(kind, host, &path) {
+                Ok(true) => return ok(check, format!("hook in {}", path.display())),
+                Ok(false) => {}
+                Err(error) => errors.push(format!("{error:#}")),
+            },
             Err(error) => errors.push(format!("{error:#}")),
         }
     }
     match errors.is_empty() {
-        true => warn(check, "host found, capture hook not installed", fix),
+        true => warn(
+            check,
+            format!("host found, {} hook not installed", kind.name()),
+            fix,
+        ),
         false => warn(check, errors.join("; "), fix),
-    }
-}
-
-/// A host's executable and user directory; either one marks it installed.
-fn host_markers(host: Host, home: &Path) -> (&'static str, PathBuf) {
-    match host {
-        Host::Claude => ("claude", home.join(".claude")),
-        Host::Codex => ("codex", home.join(".codex")),
-        Host::Cursor => ("cursor-agent", home.join(".cursor")),
-        Host::Copilot => ("copilot", home.join(".copilot")),
-        Host::OpenCode => ("opencode", home.join(".config").join("opencode")),
-        Host::Pi => ("pi", home.join(".pi")),
     }
 }
 

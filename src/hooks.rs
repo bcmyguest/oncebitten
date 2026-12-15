@@ -45,6 +45,7 @@ const POST_EDIT_SCRIPT_FILE: &str = "oncebitten-post-edit.js";
 const PI_POST_EDIT_TEMPLATE: &str = include_str!("../packaging/pi/oncebitten-post-edit.js");
 const COMMAND_PLACEHOLDER: &str = "__ONCEBITTEN_COMMAND__";
 const PI_AGENT_DIR_VAR: &str = "PI_CODING_AGENT_DIR";
+pub const ALL_HOOK_KINDS: [HookKind; 3] = [HookKind::Capture, HookKind::Steer, HookKind::PostEdit];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
@@ -57,6 +58,24 @@ pub enum Shell {
 pub enum Scope {
     User,
     Project,
+}
+
+/// The three hooks `hooks install` writes for a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookKind {
+    Capture,
+    Steer,
+    PostEdit,
+}
+
+impl HookKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            HookKind::Capture => "capture",
+            HookKind::Steer => "steer",
+            HookKind::PostEdit => "post-edit",
+        }
+    }
 }
 
 pub fn settings_path(scope: Scope, home: &Path, project: &Path) -> PathBuf {
@@ -404,6 +423,11 @@ pub fn uninstall(host: Host, path: &Path) -> Result<bool> {
 
 /// Whether `path` holds oncebitten's capture hook for `host`. Reads only.
 pub fn is_installed(host: Host, path: &Path) -> Result<bool> {
+    has_hook(HookKind::Capture, host, path)
+}
+
+/// Whether `path` holds oncebitten's `kind` hook for `host`. Reads only.
+pub fn has_hook(kind: HookKind, host: Host, path: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
@@ -412,6 +436,12 @@ pub fn is_installed(host: Host, path: &Path) -> Result<bool> {
             fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
         return Ok(text.contains(SCRIPT_MARKER));
     }
+    let command: fn(&str) -> bool = match kind {
+        HookKind::Capture => is_capture_command,
+        HookKind::Steer => is_steer_command,
+        HookKind::PostEdit => is_post_edit_command,
+    };
+    let field = |entry: &Value, key: &str| entry[key].as_str().is_some_and(command);
     let value = load(path)?;
     let mut entries = value["hooks"]
         .as_object()
@@ -423,12 +453,47 @@ pub fn is_installed(host: Host, path: &Path) -> Result<bool> {
         Host::Claude | Host::Codex => entries.any(|group| {
             group["hooks"]
                 .as_array()
-                .is_some_and(|hooks| hooks.iter().any(is_ours))
+                .is_some_and(|hooks| hooks.iter().any(|hook| field(hook, "command")))
         }),
-        Host::Cursor => entries.any(is_ours),
-        Host::Copilot => entries.any(is_ours_copilot),
+        Host::Cursor => entries.any(|entry| field(entry, "command")),
+        Host::Copilot => entries.any(|entry| field(entry, "bash")),
         Host::OpenCode | Host::Pi => unreachable!("handled above"),
     })
+}
+
+/// The file `kind` lives in for `host`; `None` when the host has no such hook.
+pub fn hook_target(
+    kind: HookKind,
+    host: Host,
+    scope: Scope,
+    home: &Path,
+    project: &Path,
+    vars: &BTreeMap<String, String>,
+) -> Result<Option<PathBuf>> {
+    match kind {
+        HookKind::Capture => install_target(host, scope, home, project, vars).map(Some),
+        HookKind::Steer => steer_target(host, scope, home, project, vars).map(Some),
+        HookKind::PostEdit => post_edit_target(host, scope, home, project, vars),
+    }
+}
+
+/// Installs `kind` the way `hooks install` does: with the absolute path of
+/// `exe` (user scope), or as a bare command resolved through `PATH` (project scope).
+pub fn install_hook(
+    kind: HookKind,
+    host: Host,
+    path: &Path,
+    exe: Option<&Path>,
+    platform: Platform,
+) -> Result<bool> {
+    match (kind, exe) {
+        (HookKind::Capture, None) => install(host, path),
+        (HookKind::Capture, Some(exe)) => install_exe(host, path, exe, platform),
+        (HookKind::Steer, None) => install_steer(host, path),
+        (HookKind::Steer, Some(exe)) => install_steer_exe(host, path, exe, platform),
+        (HookKind::PostEdit, None) => install_post_edit(host, path),
+        (HookKind::PostEdit, Some(exe)) => install_post_edit_exe(host, path, exe, platform),
+    }
 }
 
 fn uninstall_nested(path: &Path) -> Result<bool> {

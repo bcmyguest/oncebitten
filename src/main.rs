@@ -19,8 +19,8 @@ use oncebitten::gate_json;
 use oncebitten::gate_sarif;
 use oncebitten::harvest;
 use oncebitten::hits;
-use oncebitten::hooks::{self, Scope};
-use oncebitten::host::Host;
+use oncebitten::hooks::{self, HookKind, Scope};
+use oncebitten::host::{Host, ALL_HOSTS};
 use oncebitten::init;
 use oncebitten::lifecycle;
 use oncebitten::precision;
@@ -32,12 +32,29 @@ use oncebitten::reviews;
 use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
 use oncebitten::rules::{self, Failure};
+use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
 use oncebitten::suggest;
 use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
+
+const ALL_HOSTS_ARG: &str = "all";
+const SETUP_NEXT: &[(&str, &str)] = &[
+    (
+        "oncebitten doctor",
+        "check the installation and this repository",
+    ),
+    (
+        "oncebitten corrections --history",
+        "seed rules from corrections in this repository's commit history",
+    ),
+    (
+        "oncebitten review-comments",
+        "seed rules from review comments on closed pull requests",
+    ),
+];
 
 #[derive(Parser)]
 #[command(
@@ -150,6 +167,21 @@ enum Command {
         /// Print the corrections and themes and write nothing
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Install everything in one step: hooks for each detected agent host, the presets init enables and the pre-push gate; exit 0 done or declined, 1 a host failed, 2 error
+    Setup {
+        /// Write without asking
+        #[arg(long)]
+        yes: bool,
+        /// Print the plan and write nothing
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+        /// Only this host, detected or not (repeatable; default: every detected host)
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Where the hooks go
+        #[arg(long, value_enum, default_value = "user")]
+        scope: Scope,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
     Init {
@@ -379,6 +411,7 @@ enum GateStage {
 enum HooksAction {
     /// Add the capture hooks (idempotent)
     Install {
+        /// Agent host, or `all` for every host found on this machine
         #[arg(long)]
         host: String,
         #[arg(long, value_enum)]
@@ -386,6 +419,7 @@ enum HooksAction {
     },
     /// Remove only oncebitten's capture hooks
     Uninstall {
+        /// Agent host, or `all` for every host found on this machine
         #[arg(long)]
         host: String,
         #[arg(long, value_enum)]
@@ -494,6 +528,18 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Setup {
+            yes,
+            dry_run,
+            hosts,
+            scope,
+        } => match run_setup(yes, dry_run, &hosts, scope) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("oncebitten setup: {error:#}");
+                std::process::exit(2)
+            }
+        },
         Command::Init {
             yes,
             personal,
@@ -614,7 +660,7 @@ fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
 fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let root = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let plan = init::plan(&root);
+    let (plan, config_path, config) = setup::plan_presets(&root)?;
     if plan.tools.is_empty() {
         println!("detected: nothing");
     }
@@ -627,14 +673,6 @@ fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
     for note in &plan.notes {
         println!("note: {note}");
     }
-    let config_path = init::config_path(&root);
-    let existing = match std::fs::read_to_string(&config_path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error).context(format!("reading {}", config_path.display())),
-    };
-    let ids: Vec<&str> = plan.presets.iter().map(|preset| preset.id).collect();
-    let config = init::merged_config(existing.as_deref(), &ids)?;
     let personal =
         personal || (!yes && !dry_run && confirm("Personal mode: keep .oncebitten/ out of git?")?);
     let exclude = if personal {
@@ -2080,38 +2118,56 @@ fn run_hooks(action: HooksAction) -> Result<()> {
         HooksAction::Install { host, scope } => (true, host, scope),
         HooksAction::Uninstall { host, scope } => (false, host, scope),
     };
-    let host = Host::parse(&host)?;
     let home = config::home_dir(&inputs.vars, Platform::current())
         .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
-    let path = hooks::install_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
-    let steer_path = hooks::steer_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
-    let post_edit_path = hooks::post_edit_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
+    if host != ALL_HOSTS_ARG {
+        return hooks_for(&inputs, &home, install, Host::parse(&host)?, scope);
+    }
+    let detected: Vec<Host> = ALL_HOSTS
+        .into_iter()
+        .filter(|host| setup::host_detected(*host, &home))
+        .collect();
+    if detected.is_empty() {
+        println!("no agent host found");
+    }
+    for host in detected {
+        println!("{}:", host.name());
+        hooks_for(&inputs, &home, install, host, scope)?;
+    }
+    Ok(())
+}
+
+fn hooks_for(inputs: &Inputs, home: &Path, install: bool, host: Host, scope: Scope) -> Result<()> {
+    let path = hooks::install_target(host, scope, home, &inputs.cwd, &inputs.vars)?;
+    let steer_path = hooks::steer_target(host, scope, home, &inputs.cwd, &inputs.vars)?;
+    let post_edit_path = hooks::post_edit_target(host, scope, home, &inputs.cwd, &inputs.vars)?;
     let exe = if install && scope != hooks::Scope::Project {
         Some(hooks::current_exe()?)
     } else {
         None
     };
-    let (changed, steer_changed) = match (&exe, install) {
-        (None, true) => (
-            hooks::install(host, &path)?,
-            hooks::install_steer(host, &steer_path)?,
-        ),
-        (Some(exe), _) => (
-            hooks::install_exe(host, &path, exe, Platform::current())?,
-            hooks::install_steer_exe(host, &steer_path, exe, Platform::current())?,
-        ),
-        (None, false) => (
+    let platform = Platform::current();
+    let exe = exe.as_deref();
+    let (changed, steer_changed, post_edit_changed) = if install {
+        (
+            hooks::install_hook(HookKind::Capture, host, &path, exe, platform)?,
+            hooks::install_hook(HookKind::Steer, host, &steer_path, exe, platform)?,
+            match &post_edit_path {
+                Some(target) => {
+                    hooks::install_hook(HookKind::PostEdit, host, target, exe, platform)?
+                }
+                None => false,
+            },
+        )
+    } else {
+        (
             hooks::uninstall(host, &path)?,
             hooks::uninstall_steer(host, &steer_path)?,
-        ),
-    };
-    let post_edit_changed = match (&post_edit_path, &exe, install) {
-        (None, _, _) => false,
-        (Some(target), None, true) => hooks::install_post_edit(host, target)?,
-        (Some(target), Some(exe), _) => {
-            hooks::install_post_edit_exe(host, target, exe, Platform::current())?
-        }
-        (Some(target), None, false) => hooks::uninstall_post_edit(host, target)?,
+            match &post_edit_path {
+                Some(target) => hooks::uninstall_post_edit(host, target)?,
+                None => false,
+            },
+        )
     };
     let mut states: Vec<(PathBuf, bool)> = Vec::new();
     for (target, target_changed) in [
@@ -2167,4 +2223,274 @@ fn run_config(action: ConfigAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What setup plans for the repository it runs in.
+struct RepoPlan {
+    root: PathBuf,
+    preset_ids: Vec<&'static str>,
+    config_path: PathBuf,
+    config: Option<(String, Vec<String>)>,
+    gate: ConfigStep,
+    push: PushStep,
+}
+
+impl RepoPlan {
+    fn changes(&self) -> bool {
+        self.config.is_some()
+            || matches!(self.gate, ConfigStep::Write { .. })
+            || matches!(self.push, PushStep::Run(_))
+    }
+}
+
+/// Plans hooks, presets and the gate, prints the plan, asks once and applies
+/// it. Returns the exit code: 0 done or declined, 1 a host or the hook runner failed, 2 refused.
+fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result<i32> {
+    use std::io::IsTerminal;
+
+    let inputs = Inputs::from_process()?;
+    let platform = Platform::current();
+    let home = config::home_dir(&inputs.vars, platform)
+        .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
+    let root = config::repo_root(&inputs.cwd);
+    let project = inputs.cwd.clone();
+    let asked = names
+        .iter()
+        .map(|name| Host::parse(name))
+        .collect::<Result<Vec<Host>>>()?;
+    let exe = match scope {
+        Scope::User => Some(hooks::current_exe()?),
+        Scope::Project => None,
+    };
+    let target = setup::Target {
+        scope,
+        home: &home,
+        project: &project,
+        vars: &inputs.vars,
+        exe: exe.as_deref(),
+        platform,
+    };
+    let mut failed = false;
+    let mut hosts = Vec::new();
+    for host in ALL_HOSTS {
+        let detected = setup::host_detected(host, &home);
+        if (!asked.is_empty() && !asked.contains(&host)) || (asked.is_empty() && !detected) {
+            continue;
+        }
+        hosts.push((host, setup::plan_host(host, detected, &target)));
+    }
+    let mut repo = root.map(|root| plan_repo(&inputs, root)).transpose()?;
+    let changes = hosts.iter().any(|(_, plan)| {
+        plan.as_ref()
+            .is_ok_and(|plan| plan.changes().next().is_some())
+    }) || repo.as_ref().is_some_and(RepoPlan::changes);
+    let scope_name = match scope {
+        Scope::User => "user",
+        Scope::Project => "project",
+    };
+    failed |= hosts.iter().any(|(_, plan)| plan.is_err());
+    let finish = |failed: bool| {
+        println!("next:");
+        for (command, why) in SETUP_NEXT {
+            println!("  {command:<34} {why}");
+        }
+        i32::from(failed)
+    };
+    if !changes {
+        print_setup(scope_name, &hosts, repo.as_ref(), false);
+        println!("nothing to change: already set up");
+        return Ok(finish(failed));
+    }
+    if dry_run || !yes {
+        print_setup(scope_name, &hosts, repo.as_ref(), false);
+    }
+    if dry_run {
+        println!("dry run: nothing written");
+        return Ok(finish(failed));
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            eprintln!(
+                "oncebitten setup: stdin is not a terminal, so setup cannot ask before writing; rerun with --yes to apply this plan, or --dry-run to only print it"
+            );
+            return Ok(2);
+        }
+        if !confirm("Apply this plan?")? {
+            println!("nothing written");
+            return Ok(0);
+        }
+    }
+    for (host, plan) in &mut hosts {
+        if let Ok(ready) = plan {
+            if let Err(error) = setup::apply_host(ready, &target) {
+                *plan = Err(error.context(format!("installing {} hooks", host.name())));
+                failed = true;
+            }
+        }
+    }
+    if let Some(repo) = &mut repo {
+        if let Some((text, _)) = &repo.config {
+            init::write(&repo.config_path, text)?;
+        }
+        if let ConfigStep::Write { path, text, .. } = &repo.gate {
+            init::write(path, text)?;
+        }
+        if let PushStep::Run(command) = &repo.push {
+            if let Err(error) = setup::run_push(command, &repo.root) {
+                eprintln!("oncebitten setup: {error:#}");
+                repo.push = PushStep::Failed(command.join(" "));
+                failed = true;
+            }
+        }
+    }
+    print_setup(scope_name, &hosts, repo.as_ref(), true);
+    Ok(finish(failed))
+}
+
+fn print_setup(
+    scope: &str,
+    hosts: &[(Host, Result<setup::HostPlan>)],
+    repo: Option<&RepoPlan>,
+    applied: bool,
+) {
+    println!("agent hosts ({scope} scope):");
+    if hosts.is_empty() {
+        println!("  none found: install claude, codex, copilot, cursor, opencode or pi, or name one with --host");
+    }
+    for (host, plan) in hosts {
+        match plan {
+            Ok(plan) => print_host(plan, applied),
+            Err(error) => println!("  {:<9} error: {error:#}", host.name()),
+        }
+    }
+    match repo {
+        Some(repo) => print_repo(repo, applied),
+        None => println!(
+            "repository: not inside a git repository; skipped presets and the pre-push gate"
+        ),
+    }
+}
+
+fn plan_repo(inputs: &Inputs, root: PathBuf) -> Result<RepoPlan> {
+    let (plan, config_path, config) = setup::plan_presets(&root)?;
+    let rev = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let gate = setup::plan_config(&root, setup::gate_hook_id(), &rev)?;
+    let push = setup::plan_push(inputs, &root)?;
+    Ok(RepoPlan {
+        preset_ids: plan.presets.iter().map(|preset| preset.id).collect(),
+        root,
+        config_path,
+        config,
+        gate,
+        push,
+    })
+}
+
+/// One line per host: the hooks setup installs, finds present, leaves to the
+/// plugin, or the host lacks; then the files written and any notes.
+fn print_host(plan: &setup::HostPlan, applied: bool) {
+    let install = if applied {
+        "installed"
+    } else {
+        "would install"
+    };
+    let mut groups: Vec<String> = Vec::new();
+    for (label, wanted) in [
+        (install, 0),
+        ("already present", 1),
+        ("plugin covers", 2),
+        ("unsupported", 3),
+    ] {
+        let kinds: Vec<&str> = plan
+            .hooks
+            .iter()
+            .filter(|(_, state)| {
+                let rank = match state {
+                    HookState::Install(_) => 0,
+                    HookState::Present(_) => 1,
+                    HookState::Plugin => 2,
+                    HookState::Unsupported => 3,
+                };
+                rank == wanted
+            })
+            .map(|(kind, _)| kind.name())
+            .collect();
+        if !kinds.is_empty() {
+            groups.push(format!("{label} {}", kinds.join(", ")));
+        }
+    }
+    let found = if plan.detected {
+        ""
+    } else {
+        " (not found; named with --host)"
+    };
+    println!("  {:<9} {}{found}", plan.host.name(), groups.join("; "));
+    let mut files: Vec<&Path> = Vec::new();
+    for (_, path) in plan.changes() {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    for path in files {
+        println!("            {}", path.display());
+    }
+    for (kind, path) in &plan.duplicates {
+        println!(
+            "            note: {} holds oncebitten's {} hook and the plugin runs it too, so it runs twice; remove that entry (docs/install.md)",
+            path.display(),
+            kind.name()
+        );
+    }
+    let unsupported = plan
+        .hooks
+        .iter()
+        .any(|(_, state)| *state == HookState::Unsupported);
+    if let (true, Some(limits)) = (unsupported, hooks::post_edit_limits(plan.host)) {
+        println!("            note: {limits}");
+    }
+}
+
+fn print_repo(repo: &RepoPlan, applied: bool) {
+    println!("repository {}:", repo.root.display());
+    let (enable, add, run) = match applied {
+        true => ("enabled", "added", "ran"),
+        false => ("would enable", "would add", "would run"),
+    };
+    match (&repo.config, repo.preset_ids.is_empty()) {
+        (Some((_, added)), _) => println!(
+            "  presets        {enable} {} in {}",
+            added.join(", "),
+            repo.config_path.display()
+        ),
+        (None, true) => println!("  presets        none fit this repository"),
+        (None, false) => println!(
+            "  presets        already enabled: {}",
+            repo.preset_ids.join(", ")
+        ),
+    }
+    match &repo.gate {
+        ConfigStep::Present { path, id } => {
+            println!("  gate hook      already present: {id} in {}", path.display())
+        }
+        ConfigStep::Write { path, id, .. } => {
+            println!("  gate hook      {add} {id} to {}", path.display())
+        }
+        ConfigStep::Manual { path, id } => println!(
+            "  gate hook      add to {} by hand:\n                 [[repos]]\n                 repo = \"https://github.com/bcmyguest/oncebitten\"\n                 rev = \"v{}\"\n                 hooks = [{{ id = \"{id}\" }}]",
+            path.display(),
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
+    match &repo.push {
+        PushStep::Present(path) => {
+            println!("  pre-push hook  already installed: {}", path.display())
+        }
+        PushStep::Run(command) => println!("  pre-push hook  {run} {}", command.join(" ")),
+        PushStep::Manual(command) => {
+            println!("  pre-push hook  neither prek nor pre-commit is on PATH; run: {command}")
+        }
+        PushStep::Failed(command) => {
+            println!("  pre-push hook  failed: {command}; fix the error above and run it again")
+        }
+    }
 }

@@ -17,16 +17,27 @@ Status: pre-alpha. Capture, evidence clustering, `check`, `replay`, the gate, st
 
 ## Install
 
-Pick the host you use; each section is copy-pasteable. The plugins download the release binary on first use and check its SHA-256. For the command line (gate, `evidence`, `check`) see [Command line](#command-line).
+Put `oncebitten` on your `PATH` ([Command line](#command-line)), then run one command, inside your repository:
 
-### Claude Code
+```sh
+uv tool install oncebitten   # or npm install -g oncebitten, or install.sh below
+oncebitten setup             # hooks for every agent host found, presets, pre-push gate
+```
+
+`setup` prints its plan and asks once before writing; `--dry-run` writes nothing and `--yes` skips the question. For each agent host it finds (claude, codex, copilot, cursor, opencode, pi) it installs the capture, steer and post-edit hooks that the host's oncebitten plugin does not already run, at user scope. Inside a git repository it also enables the presets `oncebitten init` picks, adds the oncebitten gate hook to `.pre-commit-config.yaml` and installs the pre-push hook with prek or pre-commit. A second run changes nothing. Details: [docs/install.md](docs/install.md#setup).
+
+### Agent plugins
+
+The plugins are the other route: each downloads the release binary on first use and checks its SHA-256. Install one per host; `oncebitten setup` then adds only the hooks it lacks.
+
+#### Claude Code
 
 ```
 /plugin marketplace add bcmyguest/oncebitten
 /plugin install oncebitten@oncebitten
 ```
 
-### Codex
+#### Codex
 
 ```sh
 codex plugin marketplace add bcmyguest/oncebitten
@@ -34,32 +45,28 @@ codex plugin marketplace add bcmyguest/oncebitten
 
 Then install `oncebitten` from `/plugins`.
 
-### Copilot CLI
+#### Copilot CLI
 
 ```sh
 copilot plugin marketplace add bcmyguest/oncebitten
 copilot plugin install oncebitten@oncebitten
 ```
 
-### Cursor
+#### Cursor
 
 Import `https://github.com/bcmyguest/oncebitten` as a team marketplace (Dashboard, Settings, Plugins).
 
-### pi
+#### pi
 
 ```sh
 pi install git:github.com/bcmyguest/oncebitten
 ```
 
-### opencode
+#### opencode
 
-opencode loads plugins from npm or local files only, so install the command line below, then:
+opencode loads plugins from npm or local files only and has no oncebitten plugin: `oncebitten setup` installs its hooks.
 
-```sh
-oncebitten hooks install --host opencode --scope user
-```
-
-Do not run `hooks install` for a host whose plugin is installed: each event would be captured twice.
+Do not run `hooks install` for a hook a plugin already runs: each event would be captured twice. `setup` reads each host's plugin records and skips those hooks.
 
 ### Command line
 
@@ -112,7 +119,8 @@ oncebitten lsp                    # opt-in language server: rule violations as d
 oncebitten replay <rule-id>       # prove a rule in an OpenShell sandbox; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
-oncebitten hooks install --host claude --scope user   # capture, steer and post-edit hooks; also codex, cursor, copilot, opencode, pi
+oncebitten setup [--dry-run] [--yes]   # hooks for every host found, presets, pre-push gate
+oncebitten hooks install --host claude --scope user   # capture, steer and post-edit hooks; also codex, cursor, copilot, opencode, pi, or all
 oncebitten hooks uninstall --host claude --scope user
 oncebitten evidence list          # mistake clusters seen in 2+ sessions, or stated once
 oncebitten evidence reject <id> --reason "one-off"
