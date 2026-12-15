@@ -1,0 +1,489 @@
+//! `oncebitten setup`: detects agent hosts and their oncebitten plugins, plans
+//! the hooks `hooks install` would add, the presets `init` would enable and
+//! the pre-push gate, and applies that plan.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+
+use crate::check;
+use crate::config::{Inputs, Platform};
+use crate::doctor;
+use crate::engine::native::find_on_path;
+use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
+use crate::host::Host;
+use crate::init;
+
+const PLUGIN_ID_PREFIX: &str = "oncebitten@";
+const PLUGIN_NAME: &str = "oncebitten";
+const PI_PACKAGE_SOURCE: &str = "github.com/bcmyguest/oncebitten";
+const CLAUDE_CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+const CODEX_HOME_VAR: &str = "CODEX_HOME";
+pub const PRE_COMMIT_CONFIG: &str = ".pre-commit-config.yaml";
+const PRE_COMMIT_CONFIG_YML: &str = ".pre-commit-config.yml";
+const PREK_TOML: &str = "prek.toml";
+const GATE_REPO: &str = "https://github.com/bcmyguest/oncebitten";
+const GATE_HOOK_SYSTEM: &str = "oncebitten-gate-system";
+const GATE_HOOK_PYTHON: &str = "oncebitten-gate-python";
+const BIN_NAME: &str = "oncebitten";
+const PREK: &str = "prek";
+const PRE_COMMIT: &str = "pre-commit";
+const UVX: &str = "uvx";
+const HOOK_TYPE_ARGS: [&str; 3] = ["install", "--hook-type", "pre-push"];
+/// Text the pre-push scripts that prek and pre-commit install both carry.
+const RUNNER_MARKERS: [&str; 2] = ["prek", "pre-commit"];
+
+/// Project config text with presets added, and the ids added.
+pub type MergedConfig = (String, Vec<String>);
+
+/// What setup does with one hook of one host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookState {
+    /// Absent or stale in this file: setup writes it.
+    Install(PathBuf),
+    /// Already in this file, at the requested scope or the other one.
+    Present(PathBuf),
+    /// The host's oncebitten plugin runs this hook.
+    Plugin,
+    /// The host has no such hook.
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPlan {
+    pub host: Host,
+    pub detected: bool,
+    pub plugin: bool,
+    pub hooks: Vec<(HookKind, HookState)>,
+    /// Hooks from `hooks install` that the plugin also runs, and their files.
+    pub duplicates: Vec<(HookKind, PathBuf)>,
+}
+
+/// The settings one setup run plans against.
+pub struct Target<'a> {
+    pub scope: Scope,
+    pub home: &'a Path,
+    pub project: &'a Path,
+    pub vars: &'a BTreeMap<String, String>,
+    /// The executable user-scope hooks run; `None` writes the bare `oncebitten`.
+    pub exe: Option<&'a Path>,
+    pub platform: Platform,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigStep {
+    Present {
+        path: PathBuf,
+        id: String,
+    },
+    Write {
+        path: PathBuf,
+        text: String,
+        id: String,
+    },
+    /// A config oncebitten does not edit; the user adds the hook by hand.
+    Manual {
+        path: PathBuf,
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushStep {
+    Present(PathBuf),
+    Run(Vec<String>),
+    /// No hook runner on PATH: the command the user runs.
+    Manual(String),
+    /// The runner's install command failed; the command to rerun by hand.
+    Failed(String),
+}
+
+impl HostPlan {
+    pub fn changes(&self) -> impl Iterator<Item = (HookKind, &Path)> {
+        self.hooks.iter().filter_map(|(kind, state)| match state {
+            HookState::Install(path) => Some((*kind, path.as_path())),
+            _ => None,
+        })
+    }
+}
+
+/// A host's executable and user directory; either one marks it installed.
+pub fn host_markers(host: Host, home: &Path) -> (&'static str, PathBuf) {
+    match host {
+        Host::Claude => ("claude", home.join(".claude")),
+        Host::Codex => ("codex", home.join(".codex")),
+        Host::Cursor => ("cursor-agent", home.join(".cursor")),
+        Host::Copilot => ("copilot", home.join(".copilot")),
+        Host::OpenCode => ("opencode", home.join(".config").join("opencode")),
+        Host::Pi => ("pi", home.join(".pi")),
+    }
+}
+
+/// Whether the host's binary is on `PATH` or its user directory exists.
+pub fn host_detected(host: Host, home: &Path) -> bool {
+    let (program, dir) = host_markers(host, home);
+    find_on_path(program).is_some() || dir.is_dir()
+}
+
+/// The hooks the host's oncebitten plugin runs (packaging/<host>/hooks).
+pub fn plugin_kinds(host: Host) -> &'static [HookKind] {
+    match host {
+        Host::Claude | Host::Codex => &ALL_HOOK_KINDS,
+        Host::Copilot | Host::Cursor | Host::Pi => &[HookKind::Capture],
+        Host::OpenCode => &[],
+    }
+}
+
+/// Whether the oncebitten plugin is installed and enabled for `host`, read from
+/// the host's own plugin records. A record that cannot be read counts as absent.
+pub fn plugin_installed(
+    host: Host,
+    home: &Path,
+    project: &Path,
+    vars: &BTreeMap<String, String>,
+) -> bool {
+    match host {
+        Host::Claude => claude_plugin(
+            &dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude"),
+            project,
+        ),
+        Host::Codex => codex_plugin(&dir_var(vars, CODEX_HOME_VAR, home, ".codex")),
+        Host::Copilot => copilot_plugin(&home.join(".copilot")),
+        Host::Cursor => cursor_plugin(&home.join(".cursor")),
+        Host::Pi => {
+            let agent = hooks::install_target(Host::Pi, Scope::User, home, project, vars)
+                .ok()
+                .and_then(|path| path.parent()?.parent().map(Path::to_path_buf));
+            agent.is_some_and(|dir| pi_plugin(&dir.join("settings.json")))
+                || pi_plugin(&project.join(".pi").join("settings.json"))
+        }
+        Host::OpenCode => false,
+    }
+}
+
+fn dir_var(vars: &BTreeMap<String, String>, name: &str, home: &Path, default: &str) -> PathBuf {
+    match vars.get(name).filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value),
+        None => home.join(default),
+    }
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// `plugins/installed_plugins.json` lists `oncebitten@<marketplace>` at user
+/// scope or for this project, and `settings.json` does not disable it.
+fn claude_plugin(dir: &Path, project: &Path) -> bool {
+    let Some(installed) = read_json(&dir.join("plugins").join("installed_plugins.json")) else {
+        return false;
+    };
+    let disabled = read_json(&dir.join("settings.json"))
+        .and_then(|settings| settings["enabledPlugins"].as_object().cloned())
+        .unwrap_or_default();
+    installed["plugins"].as_object().is_some_and(|plugins| {
+        plugins.iter().any(|(id, entries)| {
+            id.starts_with(PLUGIN_ID_PREFIX)
+                && disabled.get(id) != Some(&Value::Bool(false))
+                && entries.as_array().is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|entry| match entry["projectPath"].as_str() {
+                            Some(path) => Path::new(path) == project,
+                            None => true,
+                        })
+                })
+        })
+    })
+}
+
+/// `config.toml` has `[plugins."oncebitten@<marketplace>"]` without `enabled = false`.
+fn codex_plugin(dir: &Path) -> bool {
+    let Some(config) = fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+    else {
+        return false;
+    };
+    config
+        .get("plugins")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|plugins| {
+            plugins.iter().any(|(id, plugin)| {
+                id.starts_with(PLUGIN_ID_PREFIX)
+                    && plugin.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+            })
+        })
+}
+
+/// `config.json` `installedPlugins` has an enabled entry named `oncebitten`.
+fn copilot_plugin(dir: &Path) -> bool {
+    read_json(&dir.join("config.json")).is_some_and(|config| {
+        config["installedPlugins"]
+            .as_array()
+            .is_some_and(|plugins| {
+                plugins
+                    .iter()
+                    .any(|plugin| plugin["name"] == PLUGIN_NAME && plugin["enabled"] != false)
+            })
+    })
+}
+
+/// A plugin directory named `oncebitten` under `plugins/local` or a
+/// marketplace's `plugins/cache/<marketplace>/`.
+fn cursor_plugin(dir: &Path) -> bool {
+    let plugins = dir.join("plugins");
+    if plugins.join("local").join(PLUGIN_NAME).is_dir() {
+        return true;
+    }
+    fs::read_dir(plugins.join("cache")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join(PLUGIN_NAME).is_dir())
+    })
+}
+
+/// pi `settings.json` `packages` holds this repository as a string or a `source`.
+fn pi_plugin(path: &Path) -> bool {
+    read_json(path).is_some_and(|settings| {
+        settings["packages"].as_array().is_some_and(|packages| {
+            packages.iter().any(|package| {
+                package
+                    .as_str()
+                    .or_else(|| package["source"].as_str())
+                    .is_some_and(|source| source.contains(PI_PACKAGE_SOURCE))
+            })
+        })
+    })
+}
+
+/// What setup would do for `host`. Reads only: whether a hook would change is
+/// found by running the `hooks install` code on a scratch copy of its file.
+pub fn plan_host(host: Host, detected: bool, target: &Target) -> Result<HostPlan> {
+    let plugin = plugin_installed(host, target.home, target.project, target.vars);
+    let other = match target.scope {
+        Scope::User => Scope::Project,
+        Scope::Project => Scope::User,
+    };
+    let mut plan = HostPlan {
+        host,
+        detected,
+        plugin,
+        hooks: Vec::new(),
+        duplicates: Vec::new(),
+    };
+    for kind in ALL_HOOK_KINDS {
+        let at =
+            |scope| hooks::hook_target(kind, host, scope, target.home, target.project, target.vars);
+        let Some(path) = at(target.scope)? else {
+            plan.hooks.push((kind, HookState::Unsupported));
+            continue;
+        };
+        let elsewhere = at(other)?;
+        if plugin && plugin_kinds(host).contains(&kind) {
+            for found in [Some(path), elsewhere].into_iter().flatten() {
+                if hooks::has_hook(kind, host, &found)? {
+                    plan.duplicates.push((kind, found));
+                }
+            }
+            plan.hooks.push((kind, HookState::Plugin));
+            continue;
+        }
+        if let Some(found) = elsewhere
+            .filter(|found| *found != path && hooks::has_hook(kind, host, found).unwrap_or(false))
+        {
+            plan.hooks.push((kind, HookState::Present(found)));
+            continue;
+        }
+        let state = match would_change(kind, host, &path, target)? {
+            true => HookState::Install(path),
+            false => HookState::Present(path),
+        };
+        plan.hooks.push((kind, state));
+    }
+    Ok(plan)
+}
+
+fn would_change(kind: HookKind, host: Host, path: &Path, target: &Target) -> Result<bool> {
+    let scratch = tempfile::tempdir().context("cannot create a scratch directory")?;
+    let name = path.file_name().context("hook file has no name")?;
+    let copy = scratch.path().join(name);
+    if path.exists() {
+        fs::copy(path, &copy).with_context(|| format!("cannot read {}", path.display()))?;
+    }
+    hooks::install_hook(kind, host, &copy, target.exe, target.platform)
+        .with_context(|| format!("{} hook in {}", kind.name(), path.display()))
+}
+
+/// Writes every hook the plan marks `Install`.
+pub fn apply_host(plan: &HostPlan, target: &Target) -> Result<()> {
+    for (kind, path) in plan.changes() {
+        hooks::install_hook(kind, plan.host, path, target.exe, target.platform)?;
+    }
+    Ok(())
+}
+
+/// The gate hook to add: the binary on `PATH` when there is one, else the
+/// PyPI wheel, which needs no other install.
+pub fn gate_hook_id() -> &'static str {
+    match find_on_path(BIN_NAME) {
+        Some(_) => GATE_HOOK_SYSTEM,
+        None => GATE_HOOK_PYTHON,
+    }
+}
+
+/// The pre-commit config step: present, a merged `.pre-commit-config.yaml`,
+/// or a `prek.toml` left for the user to edit.
+pub fn plan_config(root: &Path, id: &str, rev: &str) -> Result<ConfigStep> {
+    let yaml = [PRE_COMMIT_CONFIG, PRE_COMMIT_CONFIG_YML]
+        .into_iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file());
+    let prek = root.join(PREK_TOML);
+    let path = match (yaml, prek.is_file()) {
+        (Some(path), _) => path,
+        (None, true) => {
+            let text = fs::read_to_string(&prek)
+                .with_context(|| format!("cannot read {}", prek.display()))?;
+            return Ok(match doctor::gate_hook(&text) {
+                Some(found) => ConfigStep::Present {
+                    path: prek,
+                    id: found,
+                },
+                None => ConfigStep::Manual {
+                    path: prek,
+                    id: id.to_owned(),
+                },
+            });
+        }
+        (None, false) => root.join(PRE_COMMIT_CONFIG),
+    };
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context(format!("cannot read {}", path.display())),
+    };
+    if let Some(found) = existing.as_deref().and_then(doctor::gate_hook) {
+        return Ok(ConfigStep::Present { path, id: found });
+    }
+    Ok(ConfigStep::Write {
+        text: with_gate_hook(existing.as_deref(), id, rev),
+        path,
+        id: id.to_owned(),
+    })
+}
+
+/// The repo entry for the gate hook, each line indented by `indent` spaces.
+pub fn gate_entry(id: &str, rev: &str, indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    format!("{pad}- repo: {GATE_REPO}\n{pad}  rev: {rev}\n{pad}  hooks:\n{pad}    - id: {id}\n")
+}
+
+/// `existing` pre-commit YAML with the gate repo appended to the top-level
+/// `repos:` list, or a new config. Edited as text so comments and layout stay.
+pub fn with_gate_hook(existing: Option<&str>, id: &str, rev: &str) -> String {
+    let Some(text) = existing.filter(|text| !text.trim().is_empty()) else {
+        return format!("repos:\n{}", gate_entry(id, rev, 2));
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let content = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let Some(start) = lines.iter().position(|line| {
+        line.strip_prefix("repos:")
+            .is_some_and(|rest| rest.trim().is_empty() || rest.trim().starts_with('#'))
+    }) else {
+        let mut out = text.to_owned();
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!("repos:\n{}", gate_entry(id, rev, 2)));
+        return out;
+    };
+    let block_end = lines[start + 1..]
+        .iter()
+        .position(|line| content(line) && !line.starts_with([' ', '-']))
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    let last = lines[start + 1..block_end]
+        .iter()
+        .rposition(|line| content(line))
+        .map_or(start, |offset| start + 1 + offset);
+    let indent = lines[start + 1..block_end]
+        .iter()
+        .find(|line| content(line))
+        .map_or(2, |line| line.len() - line.trim_start().len());
+    let mut out = String::new();
+    for line in &lines[..=last] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(&gate_entry(id, rev, indent));
+    for line in &lines[last + 1..] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The pre-push hook step: present when git's pre-push hook was written by
+/// prek or pre-commit, else the install command of whichever is on `PATH`.
+pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
+    let hook = check::git_paths(inputs, root, &["rev-parse", "--git-path", "hooks/pre-push"])?
+        .into_iter()
+        .next()
+        .context("git rev-parse printed no path")?;
+    let hook = root.join(hook);
+    let ours = fs::read_to_string(&hook)
+        .is_ok_and(|text| RUNNER_MARKERS.iter().any(|marker| text.contains(marker)));
+    if ours {
+        return Ok(PushStep::Present(hook));
+    }
+    let command = |program: &str| {
+        std::iter::once(program.to_owned())
+            .chain(HOOK_TYPE_ARGS.map(str::to_owned))
+            .collect()
+    };
+    Ok(match [PREK, PRE_COMMIT].into_iter().find(|p| find_on_path(p).is_some()) {
+        Some(program) => PushStep::Run(command(program)),
+        None => PushStep::Manual(match find_on_path(UVX) {
+            Some(_) => format!("{UVX} {PREK} {}", HOOK_TYPE_ARGS.join(" ")),
+            None => format!(
+                "uv tool install {PREK} && {PREK} {}  (uv: https://docs.astral.sh/uv/getting-started/installation/)",
+                HOOK_TYPE_ARGS.join(" ")
+            ),
+        }),
+    })
+}
+
+/// Runs the hook runner's install command in `root`.
+pub fn run_push(command: &[String], root: &Path) -> Result<()> {
+    let (program, args) = command.split_first().context("empty command")?;
+    let program = find_on_path(program).with_context(|| format!("{program} is not on PATH"))?;
+    let status = std::process::Command::new(&program)
+        .args(args)
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("cannot run {}", program.display()))?;
+    anyhow::ensure!(
+        status.success(),
+        "`{}` exited with {status}",
+        command.join(" ")
+    );
+    Ok(())
+}
+
+/// The presets `init` would enable and the project config with them added;
+/// `None` for the config when every preset is already listed.
+pub fn plan_presets(root: &Path) -> Result<(init::Plan, PathBuf, Option<MergedConfig>)> {
+    let plan = init::plan(root);
+    let path = init::config_path(root);
+    let existing = match fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context(format!("reading {}", path.display())),
+    };
+    let ids: Vec<&str> = plan.presets.iter().map(|preset| preset.id).collect();
+    let config = init::merged_config(existing.as_deref(), &ids)?;
+    Ok((plan, path, config))
+}

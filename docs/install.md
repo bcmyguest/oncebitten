@@ -8,6 +8,55 @@ No route needs a Rust toolchain. Every release on GitHub carries `oncebitten-<ta
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | macOS |
 | `x86_64-pc-windows-msvc` | Windows |
 
+## Setup
+
+Once `oncebitten` is on `PATH` ([Command line](#command-line)), one command installs everything else:
+
+```sh
+oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
+```
+
+| Step | What `setup` does |
+| --- | --- |
+| Hosts | Finds claude, codex, copilot, cursor, opencode and pi by their binary on `PATH` (`claude`, `codex`, `copilot`, `cursor-agent`, `opencode`, `pi`) or their user directory (`~/.claude`, `~/.codex`, `~/.copilot`, `~/.cursor`, `~/.config/opencode`, `~/.pi`), as `doctor` does. `--host` (repeatable) picks hosts, found or not. |
+| Plugins | Reads each host's plugin records. A hook the plugin runs is left to it, and `setup` warns when `hooks install` also wrote it. |
+| Hooks | Installs the capture, steer and post-edit hooks the plugin lacks, with the same code as `hooks install`, at user scope unless `--scope project`. A hook already present at either scope is left alone. |
+| Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. |
+| Gate hook | Adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
+| Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, it prints the command to run. A `.git/hooks/pre-push` that prek or pre-commit wrote counts as installed. |
+
+Outside a git repository `setup` does the host steps only and says so. It ends with the next steps: `oncebitten doctor`, then seeding rules with `oncebitten corrections --history` and `oncebitten review-comments`.
+
+It prints one line per host: the hooks it installed (or would install), those already present, those the plugin covers and those the host does not support (post-edit on cursor and opencode):
+
+```text
+agent hosts (user scope):
+  claude    plugin covers capture, steer, post-edit
+  copilot   would install steer, post-edit; plugin covers capture
+            /home/me/.copilot/hooks/oncebitten-steer.json
+            /home/me/.copilot/hooks/oncebitten-post-edit.json
+```
+
+- `--dry-run` prints the plan and writes nothing. Whether a hook would change is found by running the install code on a scratch copy of its file.
+- Without `--yes`, `setup` prints the plan and asks once. When stdin is not a terminal it refuses and exits 2; rerun with `--yes`.
+- A second run prints `nothing to change: already set up` and writes nothing.
+- Exit 0 when done, declined or already set up; 1 when a host or the hook runner failed; 2 on a refusal or an error.
+
+Plugin records read:
+
+| Host | Plugin installed when |
+| --- | --- |
+| claude | `~/.claude/plugins/installed_plugins.json` (`$CLAUDE_CONFIG_DIR` if set) lists `oncebitten@<marketplace>` at user scope or for this project, and `settings.json` `enabledPlugins` does not set it to `false` |
+| codex | `~/.codex/config.toml` (`$CODEX_HOME` if set) has `[plugins."oncebitten@<marketplace>"]` without `enabled = false` |
+| copilot | `~/.copilot/config.json` `installedPlugins` has an entry named `oncebitten` without `enabled: false` |
+| cursor | a directory `~/.cursor/plugins/local/oncebitten` or `~/.cursor/plugins/cache/<marketplace>/oncebitten`; inferred from the plugin directory layout, not from a live team-marketplace install |
+| pi | `packages` in `~/.pi/agent/settings.json` (`$PI_CODING_AGENT_DIR`) or `.pi/settings.json` names `github.com/bcmyguest/oncebitten` |
+| opencode | never: it has no oncebitten plugin |
+
+The claude and codex plugins run all three hooks; the copilot, cursor and pi plugins run capture only.
+
+`oncebitten hooks install --host all --scope user` installs the hooks for every host found, plugin or not.
+
 ## Agent plugins
 
 The repository is a plugin marketplace for four hosts and a pi package. Each host below has its own steps.
@@ -52,7 +101,7 @@ pi install git:github.com/bcmyguest/oncebitten
 
 ### opencode
 
-opencode loads plugins from npm or local files only, and oncebitten is not an opencode plugin: install the binary from [Command line](#command-line), then:
+opencode loads plugins from npm or local files only, and oncebitten is not an opencode plugin: install the binary from [Command line](#command-line), then run `oncebitten setup`, or:
 
 ```sh
 oncebitten hooks install --host opencode --scope user
@@ -66,7 +115,7 @@ oncebitten hooks install --host opencode --scope user
 - A `capture` or `steer` call that finds no binary yet drains stdin, starts the download in the background and exits 0, so a hook never waits on a download and never blocks the agent.
 - The launcher is a POSIX `sh` script. On Windows it needs Git Bash (or another `sh` on `PATH`); otherwise use `install.ps1` and `oncebitten hooks install`.
 - Verified here: `claude plugin validate` on the marketplace and plugin; the launcher and the pi package against a local release with the real Linux binary. The Codex, Copilot and Cursor marketplace formats come from their CLIs and docs, not from a live install.
-- Do not also run `oncebitten hooks install` for a host whose plugin is installed: each event would then be captured twice, and the store drops a duplicate only when both captures land in the same millisecond. On claude and codex the steer hook would run twice as well and repeat each message. Plugins and the command line share one events database.
+- Do not also run `oncebitten hooks install` for a host whose plugin is installed: each event would then be captured twice, and the store drops a duplicate only when both captures land in the same millisecond. On claude and codex the steer hook would run twice as well and repeat each message. `oncebitten setup` skips the hooks a plugin runs. Plugins and the command line share one events database.
 
 
 ## Command line
@@ -112,7 +161,7 @@ irm https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.ps1 | ie
 
 `install.sh` needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. `install.ps1` needs Windows 10 1803 or later for `tar.exe`, and adds the install dir to the user `PATH`. Both refuse an archive whose checksum does not match.
 
-Then install hooks for any other host: `oncebitten hooks install --host <codex|cursor|copilot|opencode|pi> --scope user`.
+Then run `oncebitten setup` ([Setup](#setup)), or install hooks one host at a time: `oncebitten hooks install --host <claude|codex|cursor|copilot|opencode|pi|all> --scope user`.
 
 ## Teams
 
