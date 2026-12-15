@@ -502,7 +502,8 @@ fn queue_written(
     Ok(Recorded::Proposed { proven })
 }
 
-/// Flips a waiting proposal to `status = "active"` when its proof stands.
+/// Flips a waiting proposal to `status = "active"` when its proof stands, or
+/// when its engine is exempt from replay proofs.
 /// Returns the rule directory.
 pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
     let row = find(store, id)?;
@@ -530,7 +531,9 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
             rule.id
         );
     }
+    let needs_proof = crate::gate::needs_proof(&rule.check);
     match proof::validity(&rule) {
+        _ if !needs_proof => {}
         Validity::Valid => {}
         Validity::Missing => {
             let in_local = dir
@@ -557,8 +560,11 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
         .with_context(|| format!("{} has no `{PROPOSED_LINE}` line", rule.file.display()))?;
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
-    let check = rule::load_rule(&dir).map(|active| (active.status, proof::validity(&active)));
-    if !matches!(check, Ok((Status::Active, Validity::Valid))) {
+    let check = rule::load_rule(&dir).map(|active| {
+        let proven = !needs_proof || proof::validity(&active) == Validity::Valid;
+        (active.status, proven)
+    });
+    if !matches!(check, Ok((Status::Active, true))) {
         std::fs::write(&rule.file, original)
             .with_context(|| format!("restoring {}", rule.file.display()))?;
         bail!("activating `{}` did not keep its proof valid", rule.id);
