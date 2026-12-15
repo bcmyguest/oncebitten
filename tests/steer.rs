@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use oncebitten::replay::Verdict;
-use oncebitten::rule::{load_rule, Action, At, Check, Mode, Rule, Steer, Trigger};
+use oncebitten::rule::{load_rule, Action, At, Check, Mode, OnOpaque, Rule, Steer, Trigger};
 use oncebitten::steer::{self, Matcher, SteerEvent};
 use tempfile::TempDir;
 
@@ -68,6 +68,7 @@ fn steer_rule_loads_its_tool_trigger_action_and_message() {
             },
             action: Action::Deny,
             at: At::Prompt,
+            on_opaque: OnOpaque::Allow,
             message: "Ask the user to run sudo.".to_owned(),
         }
     );

@@ -1,5 +1,5 @@
 id = "no-sudo"
-description = "Agents never run sudo; the user runs privileged commands. Matches sudo as a command at the start or after &&, ||, ;, |, a newline or (, optionally behind env, command, exec, nohup, time or a path. Misses sudo behind other wrappers (xargs, sh -c, bash -c), command substitution and variables."
+description = "Agents never run sudo; the user runs privileged commands. Matches sudo as the program of any simple command on the line, including behind launchers (env, xargs, timeout, ...), shells' -c scripts, subshells and command substitutions. Misses sudo behind a variable or an opaque program (ssh, docker exec)."
 mode = "steer"
 status = "proposed"
 engine = "steer"
@@ -10,4 +10,4 @@ message = "Do not run sudo. Print the command and ask the user to run it."
 
 [steer.trigger]
 tool = "{bash,shell,run_shell_command}"
-command = '(^|[;&|(\n])\s*(env\s+(-\S+\s+|\w+=\S*\s+)*|command\s+|exec\s+|nohup\s+|time\s+)?(\S*/)?sudo($|[\s;&|)])'
+command = '^sudo(\s|$)'
