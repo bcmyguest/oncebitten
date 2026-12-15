@@ -19,8 +19,9 @@ use crate::host::{self, Boundary, Host};
 use crate::proposals;
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
-use crate::rule::{Action, At, Check, Status, Steer, Trigger};
+use crate::rule::{Action, At, Check, OnOpaque, Status, Steer, Trigger};
 use crate::rules::{self, Failure};
+use crate::shell;
 use crate::store::{self, Store};
 
 const BAD_FIXTURE: &str = "bad.json";
@@ -49,6 +50,17 @@ pub enum SteerEvent {
 /// A compiled trigger.
 pub struct Matcher {
     kind: Kind,
+    on_opaque: OnOpaque,
+}
+
+/// How a trigger matched an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// The trigger matched what the event shows.
+    Plain,
+    /// The command pattern matched only text behind a program that hides
+    /// what it runs; the rule's `on_opaque` decides.
+    Opaque,
 }
 
 enum Kind {
@@ -95,7 +107,10 @@ impl Matcher {
             }
             Trigger::Prompt { pattern } => Kind::Prompt(regex(pattern)?),
         };
-        Ok(Matcher { kind })
+        Ok(Matcher {
+            kind,
+            on_opaque: steer.on_opaque,
+        })
     }
 
     /// Matches an event whose tool input is unknown: every input field counts as missing.
@@ -103,9 +118,21 @@ impl Matcher {
         self.matches_input(event, &Value::Null)
     }
 
-    /// Matches an event together with the tool's raw input object.
+    /// Matches an event together with the tool's raw input object. An
+    /// opaque hit counts unless the rule's `on_opaque` is `allow`.
     pub fn matches_input(&self, event: &SteerEvent, tool_input: &Value) -> bool {
-        match (&self.kind, event) {
+        match self.hit(event, tool_input) {
+            Some(Hit::Plain) => true,
+            Some(Hit::Opaque) => self.on_opaque != OnOpaque::Allow,
+            None => false,
+        }
+    }
+
+    /// How the trigger matches an event and its tool input, if it does. A
+    /// command pattern runs against every simple command of the line (see
+    /// [`shell::parse`]), never the raw text.
+    pub fn hit(&self, event: &SteerEvent, tool_input: &Value) -> Option<Hit> {
+        let plain = match (&self.kind, event) {
             (
                 Kind::Tool {
                     name,
@@ -126,7 +153,7 @@ impl Matcher {
                     && match command {
                         None => true,
                         Some(pattern) => {
-                            given.as_deref().is_some_and(|text| pattern.is_match(text))
+                            return given.as_deref().and_then(|text| command_hit(pattern, text));
                         }
                     }
             }
@@ -135,8 +162,21 @@ impl Matcher {
             }
             (Kind::Prompt(pattern), SteerEvent::Prompt { prompt }) => pattern.is_match(prompt),
             _ => false,
-        }
+        };
+        plain.then_some(Hit::Plain)
     }
+}
+
+fn command_hit(pattern: &Regex, command: &str) -> Option<Hit> {
+    let line = shell::parse(command);
+    if line.commands.iter().any(|simple| pattern.is_match(simple)) {
+        return Some(Hit::Plain);
+    }
+    let opaque = line
+        .opaque
+        .iter()
+        .any(|text| shell::word_starts(text).any(|suffix| pattern.is_match(suffix)));
+    opaque.then_some(Hit::Opaque)
 }
 
 /// Replays a steer rule against its fixtures: `fixtures/bad.json` must match,
@@ -220,13 +260,16 @@ fn regex(pattern: &str) -> Result<Regex, String> {
 pub struct Decision {
     /// `<rule id>: <message>` for each matching deny rule.
     pub deny: Vec<String>,
+    /// `<rule id>: <message>` for each rule with `on_opaque = "ask"` whose
+    /// pattern matched only behind an opaque program.
+    pub ask: Vec<String>,
     /// `<rule id>: <message>` for each matching inform rule.
     pub inform: Vec<String>,
 }
 
 impl Decision {
     pub fn is_empty(&self) -> bool {
-        self.deny.is_empty() && self.inform.is_empty()
+        self.deny.is_empty() && self.ask.is_empty() && self.inform.is_empty()
     }
 }
 
@@ -251,13 +294,22 @@ pub fn decide_input<'a>(
         let Ok(matcher) = Matcher::new(steer) else {
             continue;
         };
-        if steer.at == At::Stop || !matcher.matches_input(event, tool_input) {
+        if steer.at == At::Stop {
             continue;
         }
-        match steer.action {
-            Action::Deny => decision.deny.push(line(id, steer)),
-            Action::Inform => decision.inform.push(line(id, steer)),
-        }
+        let list = match (
+            matcher.hit(event, tool_input),
+            steer.on_opaque,
+            steer.action,
+        ) {
+            (None, ..) | (Some(Hit::Opaque), OnOpaque::Allow, _) => continue,
+            (Some(Hit::Opaque), OnOpaque::Ask, _) => &mut decision.ask,
+            (Some(Hit::Opaque), OnOpaque::Deny, _) | (Some(Hit::Plain), _, Action::Deny) => {
+                &mut decision.deny
+            }
+            (Some(Hit::Plain), _, Action::Inform) => &mut decision.inform,
+        };
+        list.push(line(id, steer));
     }
     decision
 }
@@ -308,7 +360,14 @@ pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<Str
     if decision.is_empty() {
         return None;
     }
-    let deny = (!decision.deny.is_empty()).then(|| decision.deny.join("\n"));
+    // Codex parses but ignores "ask"; cursor, opencode and pi have no confirmed ask, so they deny.
+    let can_ask = matches!(host, Host::Claude | Host::Copilot);
+    let mut denied = decision.deny.clone();
+    if !can_ask {
+        denied.extend(decision.ask.iter().cloned());
+    }
+    let deny = (!denied.is_empty()).then(|| denied.join("\n"));
+    let ask = (can_ask && !decision.ask.is_empty()).then(|| decision.ask.join("\n"));
     let inform = (!decision.inform.is_empty()).then(|| decision.inform.join("\n"));
     let is_tool = matches!(event, SteerEvent::Tool { .. });
     let value = match host {
@@ -320,9 +379,16 @@ pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<Str
                 "UserPromptSubmit"
             };
             output.insert("hookEventName".into(), json!(event_name));
-            if let (true, Some(reason)) = (is_tool, &deny) {
-                output.insert("permissionDecision".into(), json!("deny"));
-                output.insert("permissionDecisionReason".into(), json!(reason));
+            match (is_tool, &deny, &ask) {
+                (true, Some(reason), _) => {
+                    output.insert("permissionDecision".into(), json!("deny"));
+                    output.insert("permissionDecisionReason".into(), json!(reason));
+                }
+                (true, None, Some(reason)) => {
+                    output.insert("permissionDecision".into(), json!("ask"));
+                    output.insert("permissionDecisionReason".into(), json!(reason));
+                }
+                _ => {}
             }
             if let Some(context) = &inform {
                 output.insert("additionalContext".into(), json!(context));
@@ -337,8 +403,15 @@ pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<Str
             json!({ "permission": "deny", "user_message": reason, "agent_message": reason })
         }
         Host::Copilot => {
-            let reason = deny.filter(|_| is_tool)?;
-            json!({ "permissionDecision": "deny", "permissionDecisionReason": reason })
+            let (decision, reason) = match (deny, ask) {
+                (Some(reason), _) => ("deny", reason),
+                (None, Some(reason)) => ("ask", reason),
+                (None, None) => return None,
+            };
+            if !is_tool {
+                return None;
+            }
+            json!({ "permissionDecision": decision, "permissionDecisionReason": reason })
         }
         // The plugin scripts in packaging/<host>/oncebitten-steer.js read this
         // shape and act through the host's plugin API.

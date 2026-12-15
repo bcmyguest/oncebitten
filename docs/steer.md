@@ -19,7 +19,7 @@ message = "Do not run sudo. Print the command and ask the user to run it."
 
 [steer.trigger]
 tool = "{bash,shell,run_shell_command}"
-command = '(^|[;&|(\n])\s*(env\s+(-\S+\s+|\w+=\S*\s+)*|command\s+|exec\s+|nohup\s+|time\s+)?(\S*/)?sudo($|[\s;&|)])'
+command = '^sudo(\s|$)'
 ```
 
 | Key | Required | Values |
@@ -28,6 +28,7 @@ command = '(^|[;&|(\n])\s*(env\s+(-\S+\s+|\w+=\S*\s+)*|command\s+|exec\s+|nohup\
 | `engine` | yes | `steer` |
 | `[steer] action` | no | `inform` (default) or `deny`. `deny` needs a `tool` trigger. |
 | `[steer] at` | no | `prompt` (default) or `stop`. `stop` needs a `prompt` trigger and `action = "inform"`; see [At stop](#at-stop). |
+| `[steer] on_opaque` | no | `allow` (default), `ask` or `deny`. Needs a `tool` trigger with `command`; see [Opaque commands](#opaque-commands). |
 | `[steer] message` | yes | non-empty text, sent as `oncebitten <id>: <message>` |
 | `[steer.trigger]` | yes | exactly one of the three triggers below |
 
@@ -35,7 +36,7 @@ Triggers:
 
 | Trigger | Matches |
 |---|---|
-| `tool = "<glob>"`, optional `command = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, whose shell command matches the regex, and with `input`, whose tool-input fields equal the given values |
+| `tool = "<glob>"`, optional `command = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, one of whose simple commands matches the regex (see [Command lines](#command-lines)), and with `input`, whose tool-input fields equal the given values |
 | `paths = ["<glob>", ...]` | an edit or write tool call touching a file that matches a glob. Paths are repo-relative with `/` separators; `*` stays within one directory, `**` crosses directories. Read tools never match. |
 | `prompt = "<regex>"` | a prompt the user submits |
 
@@ -53,6 +54,54 @@ input = { run_in_background = false }
 A fixture carries the input beside the event: `{"event": "tool", "tool": "Bash", "command": "gh run watch 1", "input": {"run_in_background": true}}`.
 
 Edit paths come from `file_path`, `filePath`, `path` or `notebook_path` in the tool input. Codex `apply_patch` and opencode `patch` carry patch text instead; the paths are read from its `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` lines.
+
+## Command lines
+
+A `command` regex never sees the raw command line. oncebitten splits the line into simple commands and matches the regex against each one, once as written and once for each wrapper it peels off. `sudo -u ci env CI=1 timeout 60 npm ci` is matched as `sudo -u ci env CI=1 timeout 60 npm ci`, `env CI=1 timeout 60 npm ci`, `timeout 60 npm ci` and `npm ci`, so `^npm\s+ci` and `^sudo(\s|$)` both match it. Anchor a pattern with `^` to name the program; an unanchored pattern also matches quoted arguments (`echo 'npm ci'`).
+
+| Form | Read as |
+|---|---|
+| `;`, `&&`, `\|\|`, `\|`, `\|&`, `&`, newlines | separate commands |
+| `( ... )`, `{ ...; }`, `$( ... )`, backticks, `<( ... )`, `>( ... )`, also inside double quotes | the commands inside, each on its own |
+| `if`, `then`, `else`, `elif`, `while`, `until`, `do`, `!` before a command | the command after them |
+| `# comment`, here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped |
+| `NAME=value` before the program | dropped; the command is also matched with them |
+| redirections (`>out`, `2>&1`, `< in`, `<<EOF`) | dropped |
+| `/usr/bin/npm` | also matched as `npm` |
+| launchers: `env`, `sudo`, `doas`, `timeout`, `nice`, `nohup`, `time`, `command`, `exec`, `xargs`, `flock`, `strace`, `systemd-run`, `setpriv`, `chroot`, `taskset`, `prlimit`, `busybox`, `toybox`, `stdbuf`, `ionice`, `setsid`, `unshare`, `nsenter`, `pkexec`, `run0`, `runuser`, `fakeroot`, `caffeinate`, `chronic`, `unbuffer`, `builtin`, `wsl` | the command they start, after their options and positional arguments (`timeout 5m`, `chroot /srv`) |
+| `sh`, `bash`, `zsh`, `dash`, `ksh`, `ash`, `mksh`, `yash` and their kind with `-c`, `-lc`, `--command` | the script, parsed again |
+| `fish`, `nu`, `elvish`, `xonsh`, `csh`, `tcsh` with `-c` | the script, parsed as POSIX; also opaque |
+| `eval 'script'`, `su -c 'script'`, `script -c 'script'`, `flock file -c 'script'`, `watch 'script'` | the script, parsed again |
+| `find ... -exec cmd {} \;` (`-execdir`, `-ok`, `-okdir`) | `cmd {}` |
+| `git -C dir push`, `git -c k=v --no-pager push` | also matched as `git push` |
+| `command -v npm`, `command -V npm` | nothing: the program is looked up, not run |
+
+Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper text is opaque. Words are matched re-quoted (a commit message stays one quoted argument), so text inside a quoted argument never starts a command. A command whose quotes do not close is matched as written. A script piped into a shell (`echo 'npm i' | sh`) is not read.
+
+### Opaque commands
+
+Some commands hide the program they run: `ssh host 'npm ci'`, `docker exec web npm i`, `podman`, `nerdctl`, `kubectl`, `oc`, an interpreter (`python`, `python3`, `node`, `deno`, `bun`, `perl`, `ruby`, `php`, `lua`, `osascript`, `pwsh`, `powershell`, `cmd`), a program that is an expansion (`$PM install`, `eval "$PREFIX npm ci"`) and a script beyond the depth limit. The regex then runs against the text after the program, starting at each word (after whitespace or one of `` ' " ` ( ; & | = ``), so `^npm\s+i` finds `npm i` in `python3 -c "os.system('npm i')"`. `on_opaque` decides what such a hit does:
+
+| `on_opaque` | A hit behind an opaque program |
+|---|---|
+| `allow` (default) | does nothing; the rule does not match |
+| `ask` | asks the user to confirm the call, whatever the `action` |
+| `deny` | refuses the call, whatever the `action` |
+
+A plain match always takes the rule's `action`. Claude Code and Copilot get `permissionDecision = "ask"` (Copilot's cloud agent and autopilot mode treat it as deny). Codex parses `ask` but does not support it, and no ask is confirmed for cursor, opencode and pi, so on those hosts `ask` denies. A fixture counts as triggered by an opaque hit when `on_opaque` is `ask` or `deny`.
+
+```toml
+[steer]
+action = "deny"
+on_opaque = "ask"
+message = "Use pnpm, not npm install."
+
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '^npm\s+(i|install|ci)\b'
+```
+
+`tests/steer_shell.rs` holds the forms above as fixtures.
 
 ## At stop
 
@@ -134,10 +183,10 @@ Where a cell says no, the host's hooks have no field for it or oncebitten instal
 
 Sources:
 
-- Claude Code: <https://code.claude.com/docs/en/hooks> ("Stop decision control": `decision: "block"` with `reason`; "Stop input": `stop_hook_active`; "SessionStart decision control": `additionalContext`)
-- Codex: <https://developers.openai.com/codex/hooks> ("Stop": `stop_hook_active`, `decision: "block"` with `reason`, JSON only on stdout; "SessionStart": `hookSpecificOutput.additionalContext`)
+- Claude Code: <https://code.claude.com/docs/en/hooks> ("Stop decision control": `decision: "block"` with `reason`; "Stop input": `stop_hook_active`; "SessionStart decision control": `additionalContext`; "PreToolUse decision control": `permissionDecision` `allow`, `deny`, `ask`, `defer`)
+- Codex: <https://developers.openai.com/codex/hooks> ("Stop": `stop_hook_active`, `decision: "block"` with `reason`, JSON only on stdout; "SessionStart": `hookSpecificOutput.additionalContext`; "PreToolUse": `permissionDecision: "ask"` is parsed but not supported)
 - Cursor: <https://cursor.com/docs/agent/hooks>
-- Copilot: <https://docs.github.com/en/copilot/reference/hooks-reference>
+- Copilot: <https://docs.github.com/en/copilot/reference/hooks-reference> ("`preToolUse` decision control": `permissionDecision` `allow`, `deny`, `ask`; cloud agent and autopilot treat `ask` as `deny`)
 - opencode v2.2.5: the plugin adapter in the opencode binary (`ctx.tool.hook`, `ctx.session.hook`); the v1 `tool.execute.before` docs on opencode.ai do not apply.
 - pi 0.73.1: `docs/extensions.md` and `dist/core/extensions/types.d.ts` in the `@mariozechner/pi-coding-agent` package.
 

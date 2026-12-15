@@ -57,8 +57,9 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/hooks.rs`: installs and removes capture and steer hooks for every host.
 - `src/intent.rs`: experimental prompt-intent classifier, compiled only with the cargo feature `intent` and called by nothing in the binary. `bench/intent` and `docs/research/intent-classifier.md` hold its measurements; regex signals in `src/signal.rs` stay the capture path.
 - `src/steer.rs`: steer rules: normalized event, trigger matcher, replay, per-host output, `oncebitten steer`, `at = "stop"` reminders held in the store until the host's stop event, and the session-start notice of waiting proposals. `src/host.rs` `normalize_steer` maps payloads onto its events and `normalize_boundary` maps session-start and stop payloads.
-- `docs/steer.md`: steer rule format, fixtures, the steer hook and what each host supports. Keep it in step with `src/steer.rs`, `src/host.rs` and `src/hooks.rs`.
-- `tests/steer.rs`, `tests/steer_gate.rs`, `tests/steer_hook.rs`, `tests/hooks_steer.rs`: steer schema, matcher, proof, gate, hook output and install tests.
+- `src/shell.rs`: pure shell command-line reader for steer `command` triggers: splits a line into simple commands, peels launchers, shells' `-c` scripts, `eval`, `find -exec` and `git` global options, and collects the text behind opaque programs for `on_opaque`. `tests/steer_shell.rs` holds its fixtures.
+- `docs/steer.md`: steer rule format, fixtures, the steer hook and what each host supports. Keep it in step with `src/steer.rs`, `src/shell.rs`, `src/host.rs` and `src/hooks.rs`.
+- `tests/steer.rs`, `tests/steer_gate.rs`, `tests/steer_hook.rs`, `tests/steer_shell.rs`, `tests/hooks_steer.rs`: steer schema, matcher, proof, gate, hook output and install tests.
 - `tests/config.rs`: loader tests (precedence, merge, validation). `tests/cli.rs`: binary tests.
 - `tests/proof.rs`: proof hash, validity and `replay` CLI tests. `tests/gate.rs`: `gate` CLI tests. `tests/baseline_cli.rs`: `baseline update` tests. `tests/common/mod.rs`: shared temp git repo helper for the newer CLI tests.
 - `tests/rule.rs`, `tests/registry.rs`: rule schema and resolution tests. `tests/sources.rs`: clone, sync and lockfile tests, using local git repos. `tests/rules_cli.rs`: `rules` subcommand tests.

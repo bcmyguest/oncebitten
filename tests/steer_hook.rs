@@ -40,14 +40,14 @@ fn prompt(text: &str) -> SteerEvent {
 fn deny() -> Decision {
     Decision {
         deny: vec!["oncebitten no-sudo: ask the user".to_owned()],
-        inform: Vec::new(),
+        ..Decision::default()
     }
 }
 
 fn inform() -> Decision {
     Decision {
-        deny: Vec::new(),
         inform: vec!["oncebitten gen: regenerate instead".to_owned()],
+        ..Decision::default()
     }
 }
 

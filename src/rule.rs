@@ -83,6 +83,21 @@ impl Action {
     }
 }
 
+/// What a command trigger does with a command that hides its program
+/// (`ssh host '...'`, `docker exec`, `python -c`, `eval "$x ..."`) when its
+/// pattern appears in the hidden text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOpaque {
+    /// Lets the call through.
+    #[default]
+    Allow,
+    /// Asks the user to confirm the call, where the host can ask.
+    Ask,
+    /// Refuses the call.
+    Deny,
+}
+
 /// When a prompt steer rule delivers its message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -134,6 +149,8 @@ struct RawSteer {
     action: Action,
     #[serde(default)]
     at: At,
+    #[serde(default)]
+    on_opaque: OnOpaque,
     message: String,
     trigger: RawTrigger,
 }
@@ -213,6 +230,7 @@ pub struct Steer {
     pub trigger: Trigger,
     pub action: Action,
     pub at: At,
+    pub on_opaque: OnOpaque,
     pub message: String,
 }
 
@@ -643,10 +661,25 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
             "at = \"stop\" needs a prompt trigger and action = \"inform\"",
         ));
     }
+    if raw.on_opaque != OnOpaque::Allow
+        && !matches!(
+            trigger,
+            Trigger::Tool {
+                command: Some(_),
+                ..
+            }
+        )
+    {
+        return Err(invalid(
+            file,
+            "on_opaque needs a tool trigger with a command",
+        ));
+    }
     let steer = Steer {
         trigger,
         action: raw.action,
         at: raw.at,
+        on_opaque: raw.on_opaque,
         message: raw.message,
     };
     crate::steer::Matcher::new(&steer).map_err(|error| invalid(file, error))?;

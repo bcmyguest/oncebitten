@@ -35,6 +35,7 @@ pub mod replay;
 pub mod reviews;
 pub mod rule;
 pub mod rules;
+pub mod shell;
 pub mod signal;
 pub mod sources;
 pub mod stats;
