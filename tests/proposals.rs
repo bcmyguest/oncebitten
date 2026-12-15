@@ -374,6 +374,40 @@ fn accept_refuses_an_unproven_proposal_and_a_finding() {
 }
 
 #[test]
+fn accept_activates_a_native_proposal_that_replay_exempts_from_proof() {
+    let sandbox = Sandbox::new();
+    let store = Store::open_in_memory().unwrap();
+    let cluster = cluster(&store);
+    let draft = serde_json::json!({
+        "id": "lines-cap",
+        "description": "keep files short",
+        "mode": "block",
+        "engine": "native",
+        "command": ["oncebitten", "file-lines", "--max", "1", "{files}"],
+        "fired_exit_codes": [1],
+        "bad": {"name": "bad.py", "content": "a\nb\n"},
+        "fixed": {"name": "fixed.py", "content": "a\n"},
+        "rationale": "files grew past the cap"
+    });
+    proposals::record(
+        &store,
+        &sandbox.inputs(),
+        &cluster,
+        &answer_with(Some(draft)),
+        &proving,
+        10,
+    )
+    .unwrap();
+    proposals::accept(&store, &cluster.id).unwrap();
+    let rule = rule::load_rule(&sandbox.rules_dir().join("lines-cap")).unwrap();
+    assert_eq!(rule.status, Status::Active);
+    assert_eq!(
+        store.proposal(&cluster.id).unwrap().unwrap().state,
+        State::Accepted
+    );
+}
+
+#[test]
 fn accept_of_a_local_proposal_without_a_proof_names_the_qualified_id() {
     let sandbox = Sandbox::new();
     let store = Store::open_in_memory().unwrap();
