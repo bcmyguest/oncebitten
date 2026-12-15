@@ -41,6 +41,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/oncebitten\" post-edit --host claude",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

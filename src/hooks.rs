@@ -35,6 +35,14 @@ const CURSOR_STEER_EVENTS: &[&str] = &["preToolUse"];
 const COPILOT_STEER_EVENTS: &[&str] = &["preToolUse"];
 const STEER_JSON_FILE: &str = "oncebitten-steer.json";
 const STEER_SCRIPT_FILE: &str = "oncebitten-steer.js";
+// The post-edit hook runs after a file-writing tool; matchers keep other tools from spawning it.
+const CLAUDE_POST_EDIT_MATCHER: &str = "Edit|Write|MultiEdit";
+const CODEX_POST_EDIT_MATCHER: &str = "apply_patch|Edit|Write";
+const POST_TOOL_EVENT: &str = "PostToolUse";
+const COPILOT_POST_EDIT_EVENTS: &[&str] = &["postToolUse"];
+const POST_EDIT_JSON_FILE: &str = "oncebitten-post-edit.json";
+const POST_EDIT_SCRIPT_FILE: &str = "oncebitten-post-edit.js";
+const PI_POST_EDIT_TEMPLATE: &str = include_str!("../packaging/pi/oncebitten-post-edit.js");
 const COMMAND_PLACEHOLDER: &str = "__ONCEBITTEN_COMMAND__";
 const PI_AGENT_DIR_VAR: &str = "PI_CODING_AGENT_DIR";
 
@@ -328,7 +336,7 @@ fn remove_owned_file(path: &Path, owned: impl Fn(&str) -> bool) -> Result<bool> 
 }
 
 fn install_nested(path: &Path, command: &str, events: &[&str]) -> Result<bool> {
-    install_nested_with(path, command, events, is_ours)
+    install_nested_with(path, command, events, is_ours, None)
 }
 
 fn install_nested_with(
@@ -336,6 +344,7 @@ fn install_nested_with(
     command: &str,
     events: &[&str],
     mine: fn(&Value) -> bool,
+    matcher: Option<&str>,
 ) -> Result<bool> {
     let mut value = load(path)?;
     let root = value
@@ -356,7 +365,11 @@ fn install_nested_with(
         if groups.iter().any(|group| holds(group, mine)) {
             changed |= refresh_ours(groups, command, mine);
         } else {
-            groups.push(json!({"hooks": [{"type": "command", "command": command}]}));
+            let mut group = json!({"hooks": [{"type": "command", "command": command}]});
+            if let Some(matcher) = matcher {
+                group["matcher"] = json!(matcher);
+            }
+            groups.push(group);
             changed = true;
         }
     }
@@ -589,8 +602,8 @@ pub fn install_steer_exe(host: Host, path: &Path, exe: &Path, platform: Platform
 
 pub fn install_steer_with(host: Host, path: &Path, command: &str) -> Result<bool> {
     match host {
-        Host::Claude => install_nested_with(path, command, CLAUDE_STEER_EVENTS, is_steer),
-        Host::Codex => install_nested_with(path, command, CODEX_STEER_EVENTS, is_steer),
+        Host::Claude => install_nested_with(path, command, CLAUDE_STEER_EVENTS, is_steer, None),
+        Host::Codex => install_nested_with(path, command, CODEX_STEER_EVENTS, is_steer, None),
         Host::Cursor => install_cursor_events(path, command, CURSOR_STEER_EVENTS, is_steer),
         Host::Copilot => install_copilot_events(
             path,
@@ -635,6 +648,138 @@ fn is_steer_command(command: &str) -> bool {
     ALL_HOSTS.into_iter().any(|host| {
         command
             .strip_suffix(&steer_args(host))
+            .is_some_and(|head| !head.trim().is_empty())
+    })
+}
+
+/// The file the post-edit hook lives in: the capture hooks' settings file on
+/// Claude Code and Codex, a second owned file on Copilot and pi. `None` for
+/// Cursor and opencode, whose post-tool output reaching the model is not
+/// documented; see docs/lsp.md.
+pub fn post_edit_target(
+    host: Host,
+    scope: Scope,
+    home: &Path,
+    project: &Path,
+    vars: &BTreeMap<String, String>,
+) -> Result<Option<PathBuf>> {
+    let path = install_target(host, scope, home, project, vars)?;
+    Ok(match host {
+        Host::Claude | Host::Codex => Some(path),
+        Host::Copilot => Some(path.with_file_name(POST_EDIT_JSON_FILE)),
+        Host::Pi => Some(path.with_file_name(POST_EDIT_SCRIPT_FILE)),
+        Host::Cursor | Host::OpenCode => None,
+    })
+}
+
+/// Why the host gets no post-edit hook, for `hooks install` to print.
+pub fn post_edit_limits(host: Host) -> Option<&'static str> {
+    match host {
+        Host::Cursor => Some(
+            "no post-edit hook on cursor: oncebitten found no Cursor documentation of post-tool output reaching the model, so rule findings arrive at check or push time",
+        ),
+        Host::OpenCode => Some(
+            "no post-edit hook on opencode: its docs do not say what tool.execute.after output the model sees; add `oncebitten lsp` under `lsp` in opencode.json instead (docs/lsp.md)",
+        ),
+        _ => None,
+    }
+}
+
+pub fn post_edit_command(exe: &Path, host: Host, shell: Shell) -> String {
+    let capture = capture_command(exe, host, shell);
+    let head = capture
+        .strip_suffix(&capture_args(host))
+        .unwrap_or(&capture);
+    format!("{head}{}", post_edit_args(host))
+}
+
+fn post_edit_args(host: Host) -> String {
+    format!("post-edit --host {}", host.name())
+}
+
+/// Installs the post-edit hook as a bare command resolved through `PATH`.
+pub fn install_post_edit(host: Host, path: &Path) -> Result<bool> {
+    install_post_edit_with(host, path, &format!("{BIN_NAME} {}", post_edit_args(host)))
+}
+
+/// Installs the post-edit hook with the absolute path of the running executable.
+pub fn install_post_edit_exe(
+    host: Host,
+    path: &Path,
+    exe: &Path,
+    platform: Platform,
+) -> Result<bool> {
+    match host {
+        Host::Copilot => install_copilot_events(
+            path,
+            &post_edit_command(exe, host, Shell::Posix),
+            &post_edit_command(exe, host, Shell::PowerShell),
+            COPILOT_POST_EDIT_EVENTS,
+            is_post_edit_command,
+        ),
+        _ => install_post_edit_with(
+            host,
+            path,
+            &post_edit_command(exe, host, default_shell(platform)),
+        ),
+    }
+}
+
+pub fn install_post_edit_with(host: Host, path: &Path, command: &str) -> Result<bool> {
+    match host {
+        Host::Claude => install_nested_with(
+            path,
+            command,
+            &[POST_TOOL_EVENT],
+            is_post_edit,
+            Some(CLAUDE_POST_EDIT_MATCHER),
+        ),
+        Host::Codex => install_nested_with(
+            path,
+            command,
+            &[POST_TOOL_EVENT],
+            is_post_edit,
+            Some(CODEX_POST_EDIT_MATCHER),
+        ),
+        Host::Copilot => install_copilot_events(
+            path,
+            command,
+            command,
+            COPILOT_POST_EDIT_EVENTS,
+            is_post_edit_command,
+        ),
+        Host::Pi => install_script(path, PI_POST_EDIT_TEMPLATE, command),
+        Host::Cursor | Host::OpenCode => {
+            bail!("{} has no post-edit hook", host.name())
+        }
+    }
+}
+
+pub fn uninstall_post_edit(host: Host, path: &Path) -> Result<bool> {
+    match host {
+        Host::Claude | Host::Codex => uninstall_nested_with(path, is_post_edit),
+        Host::Copilot => remove_owned_file(path, |text| {
+            serde_json::from_str::<Value>(text).is_ok_and(|value| {
+                value["hooks"].as_object().is_some_and(|map| {
+                    map.values()
+                        .flat_map(|v| v.as_array().into_iter().flatten())
+                        .all(|entry| entry["bash"].as_str().is_some_and(is_post_edit_command))
+                })
+            })
+        }),
+        Host::Pi => remove_owned_file(path, |text| text.contains(SCRIPT_MARKER)),
+        Host::Cursor | Host::OpenCode => Ok(false),
+    }
+}
+
+fn is_post_edit(hook: &Value) -> bool {
+    hook["command"].as_str().is_some_and(is_post_edit_command)
+}
+
+fn is_post_edit_command(command: &str) -> bool {
+    ALL_HOSTS.into_iter().any(|host| {
+        command
+            .strip_suffix(&post_edit_args(host))
             .is_some_and(|head| !head.trim().is_empty())
     })
 }

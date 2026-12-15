@@ -1,18 +1,17 @@
-# Language server
+# Live rule checks
 
-```sh
-oncebitten lsp
-```
+oncebitten checks a file as soon as an agent writes it, so the agent sees a rule violation in the same turn, before `gate pre-push` or CI would. Two front ends share one per-file scan (`src/live.rs`):
 
-`oncebitten lsp` is a language server on stdin and stdout. When a client opens, changes or saves a file, it runs the project's rules on that file and publishes each violation as a diagnostic. An agent host that feeds diagnostics back to the model shows the agent a rule violation right after the edit that caused it, before `gate pre-push` or CI would. Editor features such as completion, hover and code actions are out of scope.
+- the **post-edit hook**, `oncebitten post-edit --host <host>`, which `hooks install` and the Claude Code and Codex plugins install. It is on by default.
+- the **language server**, `oncebitten lsp`, opt-in. See [Enable the language server](#enable-the-language-server).
 
 ## What runs
 
-The server runs the rules `oncebitten check` runs (active, `mode = "block"`, no `[needs]`), on the one file the client reports, and drops the findings `gate pre-push` lets through.
+Both run the rules `oncebitten check` runs (active, `mode = "block"`, no `[needs]`) on one file, and drop the findings `gate pre-push` lets through.
 
 | Rule kind | Runs live | Input |
 |---|---|---|
-| `ast-grep` | yes | the text the client sent, so unsaved edits count |
+| `ast-grep` | yes | the language server: the text the client sent, so unsaved edits count; the hook: the file on disk |
 | `native` with `{files}` in `command` | yes, when the file exists on disk | the file on disk; `{files}` is that one path, filtered by the rule's `files` globs |
 | `native` without `{files}` | no | it checks the whole project, too slow per edit |
 | `diff` | yes, on a file that matches `when_changed` | the working tree against the merge-base of `HEAD` with `origin/HEAD`, else with `@{upstream}`; skipped when neither resolves |
@@ -22,7 +21,34 @@ The server runs the rules `oncebitten check` runs (active, `mode = "block"`, no 
 
 Findings in `.oncebitten/baseline.json` and `.oncebitten/baseline.local.json` and findings a live exception in `.oncebitten/exceptions.toml` covers are dropped, by the same code the gate uses. A file outside a git repository, a file git ignores and a file under `.oncebitten/rules/` or `.oncebitten/rules.local/` get no diagnostics.
 
-The server reads the rules, baseline and exceptions again for every file, so an edited rule or a new baseline entry applies on the next change. Edits are debounced: the rules run 200 ms after the last notification for a file.
+Both read the rules, baseline and exceptions again for every file, so an edited rule or a new baseline entry applies on the next change.
+
+## Post-edit hook
+
+```sh
+oncebitten post-edit --host <claude|codex|copilot|pi>
+```
+
+It reads the host's post-tool hook payload from stdin. For a successful `Edit`, `Write`, `MultiEdit`, `apply_patch` or `patch` call it scans each file the call wrote, and prints the findings in the host's output form. It prints nothing for any other tool, for a file no rule covers, or when every rule passes. It always exits 0, and a failure goes to stderr.
+
+The rules share a 2 s budget per hook call. They run cheapest first: ast-grep, then diff, then native. A rule that has started runs to the end; once the budget is spent, the rest are not started, and the output names them by rule id and path under "not checked within the 2 s budget". `oncebitten check` and the gate still run them. A rule that could not run, such as a missing linter, is named with its reason.
+
+Each finding is one line, `<path>:<line>: <rule id>: <message>`, followed by the ast-grep rule's `note` and the rule's `description`, indented.
+
+| Host | Event `hooks install` writes | Output | Source |
+|---|---|---|---|
+| Claude Code | `PostToolUse`, matcher `Edit\|Write\|MultiEdit`, in `.claude/settings.json` | With a finding, `{"decision": "block", "reason": "<report>"}`: Claude Code adds the reason next to the tool result as feedback. With only skipped or failed rules, `hookSpecificOutput.additionalContext` | [PostToolUse decision control](https://code.claude.com/docs/en/hooks#posttooluse-decision-control) |
+| Codex | `PostToolUse`, matcher `apply_patch\|Edit\|Write`, in `.codex/hooks.json` | `hookSpecificOutput.additionalContext`, added as developer context. Codex's `decision: "block"` would replace the patch result, so oncebitten does not use it | [Codex hooks, PostToolUse](https://developers.openai.com/codex/hooks) |
+| Copilot CLI | `postToolUse` in `.copilot/hooks/oncebitten-post-edit.json` (user) or `.github/hooks/oncebitten-post-edit.json` (project) | `{"additionalContext": "<report>"}`, appended to the tool result the model reads | [Hooks reference, postToolUse output](https://docs.github.com/en/copilot/reference/hooks-reference) |
+| pi | `tool_result` in the extension `oncebitten-post-edit.js` beside the capture extension | The extension appends the report to the tool result's `content` | [pi extensions, tool_result](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md#tool_result) |
+| Cursor | none | Not verified: `cursor.com/docs/agent/hooks` redirects to a page oncebitten could not confirm as Cursor's documentation. `hooks install --host cursor` prints a note | |
+| opencode | none | opencode's plugin docs list `tool.execute.after` without saying which output the model sees. Use the language server under opencode's `lsp` key instead (below). `hooks install --host opencode` prints a note | [opencode plugins](https://opencode.ai/docs/plugins/) |
+
+The Claude Code and Codex plugins in `packaging/` ship the same hook. The Copilot plugin does not: its hooks file uses the `PostToolUse` form, whose output shape is not verified. The pi package (`package.json`) ships only capture.
+
+## Language server
+
+The server publishes the findings for each opened, changed or saved file as diagnostics. Edits are debounced: the rules run 200 ms after the last notification for a file. It has no time budget. Editor features such as completion, hover and code actions are out of scope.
 
 ## Diagnostics
 
@@ -38,21 +64,38 @@ The server reads the rules, baseline and exceptions again for every file, so an 
 
 For the same changed file, the ast-grep findings equal what `oncebitten check` prints: `tests/lsp.rs` asserts it.
 
-## Claude Code
+## Enable the language server
 
-The oncebitten Claude Code plugin declares the server in `packaging/claude/.lsp.json`, in the format [`lspServers`](https://code.claude.com/docs/en/plugins/manifest-reference#lspservers) describes. It starts `sh ${CLAUDE_PLUGIN_ROOT}/bin/oncebitten lsp` for `.py`, `.pyi`, `.rs`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts` and `.tsx`, the extensions of the languages the ast-grep engine parses. Claude Code sends the diagnostics into the conversation after each edit or write of such a file ([Code intelligence](https://code.claude.com/docs/en/plugins/code-intelligence#see-what-claude-gains)).
+### Claude Code
 
-Claude Code gives each file extension one server: when two enabled plugins claim an extension, the first registered handles it and the other is not used for it ([LSP servers](https://code.claude.com/docs/en/plugins/components#lsp-servers)). With a code intelligence plugin such as `pyright-lsp` enabled, either it or oncebitten serves `.py` files, not both. The `/plugin` Errors tab names the server left out.
+Claude Code gives each file extension one language server: when two enabled plugins claim an extension, the first registered handles it and the other is not used for it ([LSP servers](https://code.claude.com/docs/en/plugins/components#lsp-servers)). An oncebitten server for `.py` would push out `pyright-lsp`, and for `.rs` `rust-analyzer-lsp`, taking away the agent's code intelligence. So the oncebitten plugin registers no server, and the post-edit hook brings the findings instead.
 
-## Other hosts
+To run the server anyway, on a machine without a code intelligence plugin for those extensions, put it in a plugin of your own:
 
-| Host | Language servers |
-|---|---|
-| opencode | Custom servers under the `lsp` key of `opencode.json`, with `command` and `extensions`; it uses their diagnostics as agent feedback and allows several servers per extension ([opencode LSP docs](https://opencode.ai/docs/lsp/)). Not tested with oncebitten |
-| Codex CLI | No language server setting found in OpenAI's Codex configuration docs |
-| Cursor | Not verified |
+```sh
+mkdir -p ~/.claude/oncebitten-lsp/.claude-plugin
+echo '{"name": "oncebitten-lsp"}' > ~/.claude/oncebitten-lsp/.claude-plugin/plugin.json
+cat > ~/.claude/oncebitten-lsp/.lsp.json <<'JSON'
+{
+  "oncebitten": {
+    "command": "oncebitten",
+    "args": ["lsp"],
+    "extensionToLanguage": {
+      ".py": "python", ".pyi": "python", ".rs": "rust",
+      ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascriptreact",
+      ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescriptreact"
+    }
+  }
+}
+JSON
+claude --plugin-dir ~/.claude/oncebitten-lsp
+```
 
-An opencode entry would look like this:
+`.lsp.json` follows [`lspServers`](https://code.claude.com/docs/en/plugins/manifest-reference#lspservers); `--plugin-dir` loads a plugin from its folder ([Develop without a marketplace](https://code.claude.com/docs/en/plugins/create#develop-without-a-marketplace)). Keep only the extensions no other server claims. Claude Code sends the diagnostics into the conversation after each edit or write ([Code intelligence](https://code.claude.com/docs/en/plugins/code-intelligence#see-what-claude-gains)). The `/plugin` Errors tab names a server left out of an extension.
+
+### opencode
+
+opencode takes custom servers under the `lsp` key of `opencode.json`, with `command` and `extensions`, uses their diagnostics as agent feedback and runs several servers per extension, so oncebitten runs beside the language's own server ([opencode LSP docs](https://opencode.ai/docs/lsp/)). Not tested with oncebitten.
 
 ```json
 {
@@ -64,3 +107,7 @@ An opencode entry would look like this:
   }
 }
 ```
+
+### Other hosts
+
+No language server setting was found in OpenAI's Codex configuration docs. Cursor is not verified.

@@ -116,6 +116,12 @@ pub fn scan_source(check_file: &Path, rel: &str, source: &str) -> Result<Vec<Loc
     Ok(matches(&collection, Path::new(rel), rel, source))
 }
 
+/// Whether any of the check file's rules selects `rel`; `false` when the file does not load.
+pub fn applies(check_file: &Path, rel: &str) -> bool {
+    SupportLang::from_path(rel).is_some()
+        && load(check_file).is_ok_and(|collection| !select(&collection, rel).is_empty())
+}
+
 fn load(check_file: &Path) -> Result<RuleCollection<SupportLang>, String> {
     let shown = check_file.display().to_string();
     let text = std::fs::read_to_string(check_file).map_err(|error| format!("{shown}: {error}"))?;

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -45,6 +45,9 @@ const PROMPT_EVENTS: &[&str] = &[
     "before_agent_start",
     "prompt",
 ];
+/// Events after a tool ran: Claude Code, Codex and Cursor `PostToolUse`,
+/// opencode `tool.execute.after`, pi `tool_result`.
+const POST_TOOL_EVENTS: &[&str] = &["posttooluse", "tool.execute.after", "tool_result"];
 const SESSION_START_EVENT: &str = "sessionstart";
 const STOP_EVENT: &str = "stop";
 
@@ -301,6 +304,47 @@ pub fn normalize_steer(payload: &str) -> Result<Option<SteerInput>> {
         cwd,
         session: first_string(&value, SESSION_KEYS),
     }))
+}
+
+/// The files an edit, write or patch tool call wrote, from a post-tool payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditInput {
+    pub tool: String,
+    /// Absolute paths; a relative path is joined to the payload's `cwd`.
+    pub paths: Vec<PathBuf>,
+}
+
+/// Maps a post-tool payload of a successful edit, write or patch tool onto
+/// the files it wrote. Every other payload maps to `None`.
+pub fn normalize_edit(payload: &str) -> Result<Option<EditInput>> {
+    let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
+    let post_tool = match first_string(&value, EVENT_KEYS) {
+        Some(name) => POST_TOOL_EVENTS.contains(&name.to_ascii_lowercase().as_str()),
+        // Copilot payloads may carry no event name: a result marks postToolUse.
+        None => value["toolResult"].is_object() || value["tool_result"].is_object(),
+    };
+    if !post_tool || matches!(classify(&value), Some(Outcome::ToolError)) {
+        return Ok(None);
+    }
+    let Some(tool) = first_string(&value, TOOL_KEYS) else {
+        return Ok(None);
+    };
+    if !is_edit_tool(&tool) && !is_patch_tool(&tool) {
+        return Ok(None);
+    }
+    let cwd = cwd(&value).map(PathBuf::from);
+    let paths = edited_paths(&tool, &tool_input(&value))
+        .into_iter()
+        .filter_map(|path| {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                Some(path)
+            } else {
+                cwd.as_ref().map(|cwd| cwd.join(path))
+            }
+        })
+        .collect();
+    Ok(Some(EditInput { tool, paths }))
 }
 
 /// The tool's input object. Copilot's camelCase payload sends it as a JSON

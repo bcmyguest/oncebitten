@@ -24,22 +24,16 @@ use lsp_types::{
 };
 use serde_json::json;
 
-use crate::baseline;
-use crate::check::{self, Checked};
-use crate::config::{self, Inputs};
-use crate::engine::{astgrep, diff, native, Finding, Outcome};
-use crate::exceptions;
-use crate::gate;
+use crate::config;
+use crate::engine::Finding;
+use crate::live;
 use crate::proof;
 use crate::registry::Resolved;
 use crate::rule::Check;
-use crate::rules::{self, Failure};
 
 /// Quiet time after the last edit before the rules run.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const SOURCE: &str = "oncebitten";
-/// Refs whose merge-base with `HEAD` diff rules compare the working tree with, in order.
-const BASES: [&str; 2] = ["refs/remotes/origin/HEAD", "@{upstream}"];
 
 /// A document to diagnose, or to clear when `text` is `None`.
 struct Job {
@@ -104,104 +98,33 @@ pub fn serve_on(connection: Connection) -> Result<()> {
     Ok(())
 }
 
-/// The diagnostics for the file at `path` holding `text`: the findings of
-/// every rule `check` runs that can run on one file, minus baselined and
-/// excepted findings, as `gate pre-push` filters them. Judge rules, rules with
-/// `[needs]` and native rules without `{files}` do not run. A file outside a
-/// git repository, ignored by git or inside a rule directory gets none.
+/// The diagnostics for the file at `path` holding `text`: what
+/// [`live::scan_file`] finds, one diagnostic per finding, and a warning for
+/// each rule that could not run.
 pub fn diagnostics(
     vars: &BTreeMap<String, String>,
     path: &Path,
     text: &str,
 ) -> Result<Vec<Diagnostic>> {
-    let Some(dir) = path.parent() else {
+    let Some(scanned) = live::scan_file(vars, path, text, None)? else {
         return Ok(Vec::new());
     };
-    let Some(repo) = config::repo_root(dir) else {
-        return Ok(Vec::new());
-    };
-    let Ok(inside) = path.strip_prefix(&repo) else {
-        return Ok(Vec::new());
-    };
-    let rel = inside
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
-    let inputs = Inputs {
-        cwd: dir.to_path_buf(),
-        vars: vars.clone(),
-    };
-    if check::without_rule_dirs(vec![rel.clone()]).is_empty() || ignored(&inputs, &repo, &rel)? {
-        return Ok(Vec::new());
-    }
-    let rules = rules::load(&inputs, false).map_err(|failure| match failure {
-        Failure::Invalid(errors) => anyhow!(
-            "{}",
-            errors
-                .iter()
-                .map(|error| format!("{error:#}"))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ),
-        Failure::CouldNotRun(error) => error,
-    })?;
-    let baseline = baseline::read_all(&repo, false)?;
-    let exceptions = exceptions::read(&repo)?;
-    let today = exceptions::today();
-    let mut changed: Option<Option<Vec<String>>> = None;
     let mut diagnostics = Vec::new();
-    for resolved in rules.iter().filter(|resolved| check::runs(resolved, false)) {
-        let located = match &resolved.rule.check {
-            Check::AstGrep { file } => match astgrep::scan_source(file, &rel, text) {
-                Ok(found) => Ok(found
-                    .into_iter()
-                    .map(|located| {
-                        let range = Range::new(
-                            position(text, located.span.start),
-                            position(text, located.span.end),
-                        );
-                        let hint = located.note;
-                        (located.finding, range, hint)
-                    })
-                    .collect()),
-                Err(reason) => Err(reason),
-            },
-            Check::Native { command }
-                if command.iter().any(|arg| arg == native::FILES_PLACEHOLDER)
-                    && repo.join(inside).is_file() =>
-            {
-                let rule = &resolved.rule;
-                outcome_findings(native::run_scoped(
-                    command,
-                    rule.files.as_deref(),
-                    &rule.fired_exit_codes,
-                    rule.fired_output_contains.as_deref(),
-                    std::slice::from_ref(&rel),
-                    &repo,
-                ))
-            }
-            Check::Diff {
-                when_changed,
-                require_changed,
-            } if triggers(when_changed, &rel) => {
-                match changed.get_or_insert_with(|| changed_since_base(&inputs, &repo)) {
-                    Some(paths) => {
-                        outcome_findings(diff::run(when_changed, require_changed, paths))
-                    }
-                    None => Ok(Vec::new()),
-                }
-            }
-            _ => Ok(Vec::new()),
-        };
-        match located {
-            Ok(located) => diagnostics.extend(
-                kept(resolved, &repo, &baseline, &exceptions, today, located)
-                    .into_iter()
-                    .flat_map(|(finding, range, note)| {
-                        diagnose(resolved, &rel, &finding, range, note.as_deref())
-                    }),
-            ),
+    for result in &scanned.results {
+        let resolved = &result.resolved;
+        match &result.hits {
+            Ok(hits) => diagnostics.extend(hits.iter().flat_map(|hit| {
+                let range = hit.span.as_ref().map_or_else(Range::default, |span| {
+                    Range::new(position(text, span.start), position(text, span.end))
+                });
+                diagnose(
+                    resolved,
+                    &scanned.rel,
+                    &hit.finding,
+                    range,
+                    hit.note.as_deref(),
+                )
+            })),
             Err(reason) => diagnostics.push(Diagnostic {
                 range: Range::default(),
                 severity: Some(DiagnosticSeverity::WARNING),
@@ -212,8 +135,6 @@ pub fn diagnostics(
     }
     Ok(diagnostics)
 }
-
-type Located = (Finding, Range, Option<String>);
 
 fn work(
     queue: &Receiver<Job>,
@@ -317,85 +238,6 @@ fn job(notification: Notification, texts: &mut HashMap<Url, String>) -> Option<J
         }
         _ => None,
     }
-}
-
-/// Whether git ignores `rel`; `check` never sees an ignored file.
-fn ignored(inputs: &Inputs, repo: &Path, rel: &str) -> Result<bool> {
-    let listed = check::git_names(
-        inputs,
-        repo,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            rel,
-        ],
-    )?;
-    Ok(!listed.is_empty())
-}
-
-fn triggers(when_changed: &[String], rel: &str) -> bool {
-    diff::glob_set(when_changed).is_ok_and(|set| set.is_match(rel))
-}
-
-/// The working tree's changed paths since the merge-base of `HEAD` with the
-/// first ref in [`BASES`] that resolves; `None` when none does.
-fn changed_since_base(inputs: &Inputs, repo: &Path) -> Option<Vec<String>> {
-    let base = BASES.iter().find_map(|base| {
-        check::git_paths(inputs, repo, &["merge-base", base, "HEAD"])
-            .ok()?
-            .into_iter()
-            .next()
-    })?;
-    check::changed_paths(inputs, repo, &base).ok()
-}
-
-fn outcome_findings(outcome: Outcome) -> Result<Vec<Located>, String> {
-    match outcome {
-        Outcome::Clean => Ok(Vec::new()),
-        Outcome::Fired(findings) => Ok(findings
-            .into_iter()
-            .map(|finding| (finding, Range::default(), None))
-            .collect()),
-        Outcome::CouldNotRun(reason) => Err(reason),
-    }
-}
-
-/// The findings the gate would still fail on: `apply_baseline` then
-/// `exceptions::apply`, as `gate pre-push` runs them.
-fn kept(
-    resolved: &Resolved,
-    repo: &Path,
-    baseline: &baseline::Baseline,
-    exceptions: &[exceptions::Exception],
-    today: jiff::civil::Date,
-    located: Vec<Located>,
-) -> Vec<Located> {
-    if located.is_empty() {
-        return located;
-    }
-    let checked = vec![Checked {
-        id: resolved.id.clone(),
-        outcome: Outcome::Fired(
-            located
-                .iter()
-                .map(|(finding, _, _)| finding.clone())
-                .collect(),
-        ),
-    }];
-    let (checked, _) = gate::apply_baseline(checked, &[resolved], repo, baseline);
-    let (checked, _) = exceptions::apply(checked, exceptions, today);
-    let survivors = match checked.into_iter().next().map(|item| item.outcome) {
-        Some(Outcome::Fired(findings)) => findings,
-        _ => return Vec::new(),
-    };
-    located
-        .into_iter()
-        .filter(|(finding, _, _)| survivors.contains(finding))
-        .collect()
 }
 
 /// One diagnostic per finding. A native finding has no position, so each

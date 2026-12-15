@@ -43,8 +43,8 @@ export const PAGES = [
     slug: 'lsp',
     source: 'docs/lsp.md',
     group: 'Guides',
-    title: 'Language server',
-    description: 'Rule violations as diagnostics after each edit, for agents.',
+    title: 'Live rule checks',
+    description: 'Rule findings back to the agent after each edit: the post-edit hook and the opt-in language server.',
   },
   {
     slug: 'capture',
