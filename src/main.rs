@@ -177,6 +177,8 @@ enum Command {
         #[arg(long, default_value = "HEAD")]
         base: String,
     },
+    /// Serve rule findings as diagnostics to an agent or editor over stdio (Language Server Protocol)
+    Lsp,
     /// Print the capture-to-rule funnel per mistake class; read-only
     Stats {
         /// Count only records from the last N days
@@ -488,6 +490,7 @@ fn main() -> Result<()> {
         Command::Hooks { action } => run_hooks(action),
         Command::Rules { action } => run_rules(action),
         Command::Check { base } => run_check(&base),
+        Command::Lsp => oncebitten::lsp::serve(),
         Command::Stats { since, json } => run_stats(since, json),
         Command::Corrections {
             pr,

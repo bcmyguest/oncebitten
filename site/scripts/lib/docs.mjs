@@ -40,6 +40,13 @@ export const PAGES = [
     description: 'The pre-push and pull request gate, proofs and the baseline.',
   },
   {
+    slug: 'lsp',
+    source: 'docs/lsp.md',
+    group: 'Guides',
+    title: 'Language server',
+    description: 'Rule violations as diagnostics after each edit, for agents.',
+  },
+  {
     slug: 'capture',
     source: 'docs/capture.md',
     group: 'Guides',

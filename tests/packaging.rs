@@ -116,6 +116,28 @@ fn json(path: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(root().join(path)).unwrap()).unwrap()
 }
 
+#[test]
+fn claude_plugin_runs_the_language_server_for_every_ast_grep_language() {
+    let config = json("packaging/claude/.lsp.json");
+    let server = &config["oncebitten"];
+    assert_eq!(server["command"], "sh");
+    assert_eq!(
+        server["args"],
+        serde_json::json!(["${CLAUDE_PLUGIN_ROOT}/bin/oncebitten", "lsp"])
+    );
+    let extensions = server["extensionToLanguage"].as_object().unwrap();
+    assert!(!extensions.is_empty());
+    for extension in extensions.keys() {
+        assert!(
+            <ast_grep_language::SupportLang as ast_grep_language::Language>::from_path(format!(
+                "file{extension}"
+            ))
+            .is_some(),
+            "{extension}"
+        );
+    }
+}
+
 const MARKETPLACES: [(&str, &str, &str); 4] = [
     (
         ".claude-plugin/marketplace.json",

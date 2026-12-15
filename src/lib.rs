@@ -23,6 +23,7 @@ pub mod init;
 pub mod intent;
 pub mod lifecycle;
 pub mod lockfile;
+pub mod lsp;
 pub mod needs;
 pub mod precision;
 pub mod proof;

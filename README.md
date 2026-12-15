@@ -107,6 +107,7 @@ oncebitten config show            # merged configuration as TOML
 oncebitten config show --origin   # annotate each value with its layer
 oncebitten config path            # configuration files it reads
 oncebitten check                  # run active rules against changes since HEAD
+oncebitten lsp                    # language server: rule violations as diagnostics after each edit
 oncebitten replay <rule-id>       # prove a rule in an OpenShell sandbox; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
@@ -120,7 +121,7 @@ oncebitten suggest [--dry-run]    # a read-only agent proposes rules for guidanc
 oncebitten stats [--since <days>] [--json]   # read-only funnel: signals to clusters to drafts to decisions
 ```
 
-Rules: [docs/rules.md](docs/rules.md). Example rules: [examples/](examples/README.md). Gate, proofs and baseline: [docs/gate.md](docs/gate.md). Agent-facing summary: [llms.txt](llms.txt).
+Rules: [docs/rules.md](docs/rules.md). Example rules: [examples/](examples/README.md). Gate, proofs and baseline: [docs/gate.md](docs/gate.md). Language server for agents: [docs/lsp.md](docs/lsp.md). Agent-facing summary: [llms.txt](llms.txt).
 
 Funnel counts per mistake class: [docs/stats.md](docs/stats.md).
 
