@@ -59,6 +59,9 @@ toml = "0.9"
 toml_edit = "0.25"
 percent-encoding = "2.3.2"
 ureq = { version = "3.5.2", default-features = false, features = ["json"] }
+lsp-server = "0.10"
+lsp-types = "0.95.1"
+crossbeam-channel = "0.5"
 
 [[example]]
 name = "intent_eval"

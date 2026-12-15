@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ast_grep_config::{from_yaml_string, GlobalRules, RuleCollection, RuleConfig};
@@ -8,6 +9,14 @@ use ast_grep_language::SupportLang;
 use super::{Finding, Outcome};
 
 pub type Rule = RuleConfig<SupportLang>;
+
+/// A finding with the byte span of its match in the scanned source.
+pub struct Located {
+    pub finding: Finding,
+    pub span: Range<usize>,
+    /// The ast-grep rule's `note`, a fix hint.
+    pub note: Option<String>,
+}
 
 /// Runs the check file's rules on `files`, matching `files:` and `ignores:`
 /// against each path as given. Gate code passes `run_in` instead.
@@ -79,36 +88,71 @@ fn scan(check_file: &Path, files: &[(PathBuf, String)]) -> Outcome {
 }
 
 fn scan_checked(check_file: &Path, files: &[(PathBuf, String)]) -> Result<Outcome, String> {
-    let shown = check_file.display().to_string();
-    let text = std::fs::read_to_string(check_file).map_err(|error| format!("{shown}: {error}"))?;
-    let collection = collection(parse_rules(&text, &shown)?, &shown)?;
+    let collection = load(check_file)?;
     let mut findings = Vec::new();
     for (file, rel) in files {
-        let Some(lang) = SupportLang::from_path(rel) else {
-            continue;
-        };
-        let rules = select(&collection, rel);
-        if rules.is_empty() {
+        if SupportLang::from_path(rel).is_none() || select(&collection, rel).is_empty() {
             continue;
         }
         let source = std::fs::read_to_string(file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
-        let grep = lang.ast_grep(&source);
-        let root = grep.root();
-        for rule in rules {
-            for found in root.find_all(&rule.matcher) {
-                findings.push(Finding {
-                    path: Some(file.clone()),
-                    line: Some(found.start_pos().line() + 1),
-                    message: rule.get_message(&found),
-                    text: Some(found.text().to_string()),
-                });
-            }
-        }
+        findings.extend(
+            matches(&collection, file, rel, &source)
+                .into_iter()
+                .map(|located| located.finding),
+        );
     }
     Ok(if findings.is_empty() {
         Outcome::Clean
     } else {
         Outcome::Fired(findings)
     })
+}
+
+/// Runs the check file's rules on `source`, the text at the repo-relative
+/// `/`-separated path `rel`. Findings carry `rel` as their path, as `run_in` reports.
+pub fn scan_source(check_file: &Path, rel: &str, source: &str) -> Result<Vec<Located>, String> {
+    let collection = load(check_file)?;
+    Ok(matches(&collection, Path::new(rel), rel, source))
+}
+
+/// Whether any of the check file's rules selects `rel`; `false` when the file does not load.
+pub fn applies(check_file: &Path, rel: &str) -> bool {
+    SupportLang::from_path(rel).is_some()
+        && load(check_file).is_ok_and(|collection| !select(&collection, rel).is_empty())
+}
+
+fn load(check_file: &Path) -> Result<RuleCollection<SupportLang>, String> {
+    let shown = check_file.display().to_string();
+    let text = std::fs::read_to_string(check_file).map_err(|error| format!("{shown}: {error}"))?;
+    collection(parse_rules(&text, &shown)?, &shown)
+}
+
+fn matches(
+    collection: &RuleCollection<SupportLang>,
+    file: &Path,
+    rel: &str,
+    source: &str,
+) -> Vec<Located> {
+    let Some(lang) = SupportLang::from_path(rel) else {
+        return Vec::new();
+    };
+    let grep = lang.ast_grep(source);
+    let root = grep.root();
+    let mut located = Vec::new();
+    for rule in select(collection, rel) {
+        for found in root.find_all(&rule.matcher) {
+            located.push(Located {
+                finding: Finding {
+                    path: Some(file.to_path_buf()),
+                    line: Some(found.start_pos().line() + 1),
+                    message: rule.get_message(&found),
+                    text: Some(found.text().to_string()),
+                },
+                span: found.range(),
+                note: rule.note.clone(),
+            });
+        }
+    }
+    located
 }

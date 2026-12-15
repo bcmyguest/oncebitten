@@ -31,6 +31,9 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/rules.rs`: `rules sync`, `rules list` and `rules validate` logic, including `--ci` checks.
 - `src/proof.rs`: `proof.json` in a rule directory: directory hash, validity, writing a proof after an OpenShell or matcher replay.
 - `src/gate.rs`: `gate pre-push|pr`: range of changed paths, proof checks, baseline filtering. Reuses `src/check.rs`.
+- `src/live.rs`: the per-file scan shared by the language server and the post-edit hook: ast-grep on the given text, native rules with `{files}`, diff rules against the default branch's merge-base, cheapest first under an optional deadline; drops baselined and excepted findings with `gate::apply_baseline` and `exceptions::apply`. `docs/lsp.md` has the behavior.
+- `src/lsp.rs`: `oncebitten lsp`, an opt-in stdio language server on `lsp-server`: runs `live::scan_file` on each opened, changed or saved file and publishes diagnostics. No plugin registers it. `tests/lsp.rs` drives it over stdio.
+- `src/post_edit.rs`: `oncebitten post-edit`: reads a post-tool payload (`host::normalize_edit`), runs `live::scan_file` on the written files within a 2 s budget and prints the host's output (claude `decision: "block"`, codex and copilot `additionalContext`, pi `context`). `src/hooks.rs` installs it; `packaging/pi/oncebitten-post-edit.js` is the pi extension. `tests/post_edit.rs` covers it.
 - `src/baseline.rs`: `.oncebitten/baseline.json` and the gitignored `baseline.local.json` (entries of `local/` rules) entries, matching, reading (union outside CI) and writing. `gate::current_baseline` backs `baseline update`.
 - `src/exceptions.rs`: `.oncebitten/exceptions.toml`: parsing, expiry, matching findings, appending entries. Applied by `check`, `gate` and `baseline update`.
 - `src/lifecycle.rs`: `rules retire` and `rules rollback`: in-place `rule.toml` status edits for project and local rules.
@@ -44,7 +47,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/attachments.rs`: pure matcher for attachment links in PR text; `gate pr` uses it for diff rules. `tests/gate_attachments.rs`.
 - `src/precision.rs`: judge precision: cases from a rule's fixtures and corpus, scores, `precision.json`, and the gate `gate pr` and `doctor` apply. `src/engine/decide.rs`: the `hs-decide` judge backend (`POST /v1/systemone`). `bench/judge/Dockerfile`: the CPU hs-decide-1-flash server. `tests/judge_precision.rs` covers them with a fake server.
 - `src/suggest.rs`: `oncebitten suggest`: guidance files, rule summaries, the prompt and schema, the read-only claude and codex calls, candidate parsing, duplicate checks and queueing as `suggestion` evidence. `tests/suggest_cli.rs` runs the CLI against the `fake-host` binary; `docs/suggest.md` has the flow.
-- `src/main.rs`: CLI (`init`, `suggest`, `config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`, `judge eval`).
+- `src/main.rs`: CLI (`init`, `suggest`, `config show`, `config path`, `rules sync|list|validate|retire|rollback`, `check`, `lsp`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`, `judge eval`).
 - `src/lib.rs`: library root.
 - `src/store.rs`: SQLite event store (`events`, `signals`, `rejections`, `proposals`, `decisions`, `steer_pending`). Events expire; see `docs/evidence.md`.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.

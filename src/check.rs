@@ -65,16 +65,21 @@ pub fn run_rules<'a>(
 ) -> Vec<Checked> {
     rules
         .into_iter()
-        .filter(|resolved| {
-            resolved.rule.status == Status::Active && resolved.rule.mode == Mode::Block
-        })
-        .filter(|resolved| !matches!(resolved.rule.check, Check::Judge { .. }))
-        .filter(|resolved| with_needs || resolved.rule.needs.is_empty())
+        .filter(|resolved| runs(resolved, with_needs))
         .map(|resolved| Checked {
             id: resolved.id.clone(),
             outcome: run_rule(resolved, repo, changed),
         })
         .collect()
+}
+
+/// Whether `run_rules` runs the rule: active, block mode, not a judge, and
+/// without `[needs]` unless `with_needs`.
+pub fn runs(resolved: &Resolved, with_needs: bool) -> bool {
+    resolved.rule.status == Status::Active
+        && resolved.rule.mode == Mode::Block
+        && !matches!(resolved.rule.check, Check::Judge { .. })
+        && (with_needs || resolved.rule.needs.is_empty())
 }
 
 /// Runs `git -c core.quotePath=false <args>` in `repo` and returns its
@@ -202,7 +207,9 @@ fn existing_files(repo: &Path, changed: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn changed_paths(inputs: &Inputs, repo: &Path, base: &str) -> Result<Vec<String>> {
+/// The paths that differ between `base` and the working tree, plus untracked
+/// files git does not ignore, minus the rule directories.
+pub fn changed_paths(inputs: &Inputs, repo: &Path, base: &str) -> Result<Vec<String>> {
     let mut paths = git_names(inputs, repo, &["diff", "-z", "--name-only", base])?;
     paths.extend(git_names(
         inputs,

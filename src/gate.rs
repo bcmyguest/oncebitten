@@ -491,7 +491,8 @@ fn changed(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String>> {
     Ok(check::without_rule_dirs(paths))
 }
 
-fn apply_baseline(
+/// Removes the findings `baseline` lists. Returns the remaining outcomes and how many it matched.
+pub fn apply_baseline(
     checked: Vec<Checked>,
     gated: &[&Resolved],
     repo: &Path,

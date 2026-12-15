@@ -65,6 +65,13 @@ enum Command {
         #[arg(long)]
         host: String,
     },
+    /// Run the per-file rules on the files an agent's post-tool hook payload
+    /// from stdin names and print the host's feedback (always exits 0)
+    PostEdit {
+        /// Agent host that sent the payload
+        #[arg(long)]
+        host: String,
+    },
     /// Inspect mistake clusters built from captured signals
     Evidence {
         #[command(subcommand)]
@@ -177,6 +184,8 @@ enum Command {
         #[arg(long, default_value = "HEAD")]
         base: String,
     },
+    /// Serve rule findings as diagnostics to an agent or editor over stdio (Language Server Protocol)
+    Lsp,
     /// Print the capture-to-rule funnel per mistake class; read-only
     Stats {
         /// Count only records from the last N days
@@ -446,6 +455,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::PostEdit { host } => {
+            if let Err(err) = oncebitten::post_edit::run_from_process(&host) {
+                eprintln!("oncebitten post-edit: {err:#}");
+            }
+            Ok(())
+        }
         Command::Evidence { action } => run_evidence(action),
         Command::Triage { id, host, queue } => run_triage(&id, host.as_deref(), queue),
         Command::ReviewComments {
@@ -488,6 +503,7 @@ fn main() -> Result<()> {
         Command::Hooks { action } => run_hooks(action),
         Command::Rules { action } => run_rules(action),
         Command::Check { base } => run_check(&base),
+        Command::Lsp => oncebitten::lsp::serve(),
         Command::Stats { since, json } => run_stats(since, json),
         Command::Corrections {
             pr,
@@ -2069,31 +2085,58 @@ fn run_hooks(action: HooksAction) -> Result<()> {
         .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
     let path = hooks::install_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
     let steer_path = hooks::steer_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
-    let (changed, steer_changed) = if install && scope == hooks::Scope::Project {
-        (
+    let post_edit_path = hooks::post_edit_target(host, scope, &home, &inputs.cwd, &inputs.vars)?;
+    let exe = if install && scope != hooks::Scope::Project {
+        Some(hooks::current_exe()?)
+    } else {
+        None
+    };
+    let (changed, steer_changed) = match (&exe, install) {
+        (None, true) => (
             hooks::install(host, &path)?,
             hooks::install_steer(host, &steer_path)?,
-        )
-    } else if install {
-        let exe = hooks::current_exe()?;
-        (
-            hooks::install_exe(host, &path, &exe, Platform::current())?,
-            hooks::install_steer_exe(host, &steer_path, &exe, Platform::current())?,
-        )
-    } else {
-        (
+        ),
+        (Some(exe), _) => (
+            hooks::install_exe(host, &path, exe, Platform::current())?,
+            hooks::install_steer_exe(host, &steer_path, exe, Platform::current())?,
+        ),
+        (None, false) => (
             hooks::uninstall(host, &path)?,
             hooks::uninstall_steer(host, &steer_path)?,
-        )
+        ),
     };
-    let state = |changed: bool| if changed { "changed" } else { "unchanged" };
-    if steer_path == path {
-        println!("{}  {}", state(changed || steer_changed), path.display());
-    } else {
-        println!("{}  {}", state(changed), path.display());
-        println!("{}  {}", state(steer_changed), steer_path.display());
+    let post_edit_changed = match (&post_edit_path, &exe, install) {
+        (None, _, _) => false,
+        (Some(target), None, true) => hooks::install_post_edit(host, target)?,
+        (Some(target), Some(exe), _) => {
+            hooks::install_post_edit_exe(host, target, exe, Platform::current())?
+        }
+        (Some(target), None, false) => hooks::uninstall_post_edit(host, target)?,
+    };
+    let mut states: Vec<(PathBuf, bool)> = Vec::new();
+    for (target, target_changed) in [
+        (Some(path), changed),
+        (Some(steer_path), steer_changed),
+        (post_edit_path, post_edit_changed),
+    ] {
+        let Some(target) = target else { continue };
+        match states.iter_mut().find(|(seen, _)| *seen == target) {
+            Some((_, seen_changed)) => *seen_changed |= target_changed,
+            None => states.push((target, target_changed)),
+        }
+    }
+    for (target, target_changed) in &states {
+        let state = if *target_changed {
+            "changed"
+        } else {
+            "unchanged"
+        };
+        println!("{state}  {}", target.display());
     }
     if let (true, Some(limits)) = (install, hooks::steer_limits(host)) {
+        println!("note: {limits}");
+    }
+    if let (true, Some(limits)) = (install, hooks::post_edit_limits(host)) {
         println!("note: {limits}");
     }
     Ok(())

@@ -39,10 +39,11 @@ fn plugin_hooks_use_the_plugin_root_variable_and_the_right_host() {
         assert!(!found.is_empty(), "{host}");
         let fetch = format!("\"${{{var}}}/bin/oncebitten\" --version > /dev/null");
         let steer = steer_command(host, var);
+        let post_edit = format!("\"${{{var}}}/bin/oncebitten\" post-edit --host {host}");
         let ships_steer = STEER_HOSTS.contains(&host);
         for command in found
             .into_iter()
-            .filter(|c| *c != fetch && !(ships_steer && *c == steer))
+            .filter(|c| *c != fetch && !(ships_steer && (*c == steer || *c == post_edit)))
         {
             assert_eq!(
                 command,
@@ -114,6 +115,32 @@ fn root() -> std::path::PathBuf {
 
 fn json(path: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(root().join(path)).unwrap()).unwrap()
+}
+
+#[test]
+fn claude_and_codex_plugins_run_post_edit_after_file_writes_and_register_no_language_server() {
+    for (host, matcher) in [
+        ("claude", "Edit|Write|MultiEdit"),
+        ("codex", "apply_patch|Edit|Write"),
+    ] {
+        let value = json(&format!("packaging/{host}/hooks/hooks.json"));
+        let groups: Vec<&Value> = value["hooks"]["PostToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|group| {
+                commands(group)
+                    .iter()
+                    .any(|command| command.contains(" post-edit --host "))
+            })
+            .collect();
+        assert_eq!(groups.len(), 1, "{host}");
+        assert_eq!(groups[0]["matcher"], matcher, "{host}");
+        assert!(
+            !root().join(format!("packaging/{host}/.lsp.json")).exists(),
+            "{host}"
+        );
+    }
 }
 
 const MARKETPLACES: [(&str, &str, &str); 4] = [

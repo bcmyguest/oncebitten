@@ -22,8 +22,11 @@ pub mod init;
 #[cfg(feature = "intent")]
 pub mod intent;
 pub mod lifecycle;
+pub mod live;
 pub mod lockfile;
+pub mod lsp;
 pub mod needs;
+pub mod post_edit;
 pub mod precision;
 pub mod proof;
 pub mod proposals;
