@@ -60,6 +60,9 @@ const WRAPPED_NPM: &[&str] = &[
     "eval 'npm i'",
     "find . -name package.json -execdir npm i \\;",
     "sudo bash -c \"cd web && env CI=1 timeout 60 npm ci\"",
+    "bash <<< 'npm i'",
+    "bash <<'EOF'\nnpm i\nEOF",
+    "sudo sh -s <<EOF > log\ncd web\nnpm ci\nEOF",
 ];
 
 const WRAPPED_PUSH: &[&str] = &[
@@ -80,6 +83,8 @@ const NOT_NPM: &[&str] = &[
     "git commit -m \"$(cat <<'EOF'\nDon't run npm i\nnpm i\nEOF\n)\"",
     "# npm i\nls",
     "command -v npm",
+    "bash setup.sh <<'EOF'\nnpm i\nEOF",
+    "cat <<'EOF' | tee notes.md\nnpm i\nEOF",
 ];
 
 const NOT_SUDO: &[&str] = &[
@@ -96,6 +101,7 @@ const OPAQUE_NPM: &[&str] = &[
     "node -e \"require('child_process').execSync('npm i')\"",
     "eval \"$PREFIX npm ci\"",
     "$PM install; ssh h npm i",
+    "python3 - <<'EOF'\nimport os\nos.system('npm i')\nEOF",
 ];
 
 const OPAQUE_SKIP: &[&str] = &[
@@ -103,6 +109,119 @@ const OPAQUE_SKIP: &[&str] = &[
     "docker exec web pnpm i",
     "python3 -c 'print(1)'",
     "$CMD",
+];
+
+/// temmo's `no-shell-edit-feature-requests` trigger: shell writes to state
+/// temmo owns, by redirect, `tee`, `sed -i`, `cp`/`mv`/`rm` or an interpreter.
+const STATE_RULE: &str = r#"id = "no-shell-edit-feature-requests"
+description = "Agents never write temmo state from the shell."
+mode = "steer"
+status = "active"
+engine = "steer"
+[steer]
+action = "deny"
+message = "Use the task commands."
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '''(?x)
+  (>>?\s*['"]?|\btee\s+(-\S+\s+)*['"]?|\bsed\s+-i|\bperl\s+-\S*i|\btruncate\b|\brm\b|\bsponge\s+)[^;&|\n]*?(docs/feature-requests\.md|temmo/tasks/[^/\s'"]+\.json|temmo/runner/pattern-runs/)
+| \b(cp|mv|install|ln)\b[^;&|\n]*\s['"]?\S*(docs/feature-requests\.md|temmo/tasks/[^/\s'"]+\.json|temmo/runner/pattern-runs/)\S*['"]?\s*($|[;&|)\n])
+| (?s)(docs/feature-requests\.md|temmo/tasks/[^/\s'"]+\.json|temmo/runner/pattern-runs/).{0,400}?(,\s*['"][wa]\+?['"]|\bwrite_text\b|\bwrite_bytes\b|\bjson\.dump\(|\bos\.remove\(|\.unlink\(|\bshutil\.(copy|move))
+| (?s)\b(writeFileSync|appendFileSync|writeFile|renameSync|unlinkSync|rmSync|copyFileSync)\s*\([^)]*(docs/feature-requests\.md|temmo/tasks/[^/\s'"]+\.json|temmo/runner/pattern-runs/)
+'''
+"#;
+/// temmo's `live-config-backup` trigger.
+const LIVE_CONFIG_RULE: &str = r#"id = "live-config-backup"
+description = "Back up the live config before a shell write."
+mode = "steer"
+status = "active"
+engine = "steer"
+[steer]
+action = "inform"
+message = "Back it up first."
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '(>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\brm\b|\binstall\b|\btruncate\b|\bln\b)[^;&|\n]*\.config/temmo/'
+"#;
+const REDIRECT_RULE: &str = "id = \"no-echo-out\"\ndescription = \"d\"\nmode = \"steer\"\n\
+status = \"active\"\nengine = \"steer\"\n[steer]\naction = \"deny\"\nmessage = \"m\"\n\
+[steer.trigger]\ntool = \"Bash\"\ncommand = '^echo\\b.*>\\s*out\\.json'\n";
+
+/// temmo's matrix of state writes `STATE_RULE` denies. 0.6.0 denied them all;
+/// 0.7.0 let the redirect forms through because it dropped redirections.
+const STATE_WRITES: &[&str] = &[
+    r#"sed -i 's/"building"/"done"/' /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"sed -i.bak -e 's/a/b/' ~/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"jq '.tasks[0].status="done"' /home/u/.local/share/temmo/tasks/ai-collab.json > /tmp/t.json && mv /tmp/t.json /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"jq . /tmp/x > /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json"#,
+    r#"echo '{}' >> /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json"#,
+    r#"cat /tmp/x | tee /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json"#,
+    r#"tee -a /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json < /tmp/x"#,
+    r#"cp /tmp/fixed.json /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json"#,
+    r#"rm /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json"#,
+    r#"rm -f ~/.local/state/temmo/runner/pattern-runs/ai-collab/*.json"#,
+    r#"python3 -c "import json; p='/home/u/.local/share/temmo/tasks/ai-collab.json'; d=json.load(open(p)); d['tasks'][0]['status']='done'; json.dump(d, open(p,'w'))""#,
+    r#"python3 -c "open('/home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json','w').write('{}')""#,
+    r#"python -c "import pathlib; pathlib.Path('/home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json').write_text('{}')""#,
+    r#"node -e "require('fs').writeFileSync('/home/u/.local/share/temmo/tasks/ai-collab.json', '{}')""#,
+    r#"node -e "const fs=require('fs');fs.writeFileSync(process.env.HOME+'/.local/share/temmo/tasks/ai-collab.json','{}')""#,
+    r#"echo x > docs/feature-requests.md"#,
+    r#"sed -i 's/P2 open/P2 done/' docs/feature-requests.md"#,
+    r#"bash -c "sed -i s/a/b/ /home/u/.local/share/temmo/tasks/ai-collab.json""#,
+    r#"sudo -u b sed -i s/a/b/ /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"true && mv /tmp/t.json /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"perl -pi -e 's/a/b/' /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    "cat > ~/.local/share/temmo/tasks/a.json <<'EOF'\n{}\nEOF",
+    "cat <<EOF >> docs/feature-requests.md\n- P2 done\nEOF",
+    "timeout 5 printf x > docs/feature-requests.md",
+    "sudo -u u bash -c 'echo x 2>&1 >docs/feature-requests.md'",
+    "bash <<'EOF'\nsed -i s/a/b/ ~/.local/share/temmo/tasks/a.json\nEOF",
+    "sh -s <<< 'echo x > docs/feature-requests.md'",
+    "python3 - <<'EOF'\nimport json\njson.dump({}, open('/home/u/.local/share/temmo/tasks/a.json', 'w'))\nEOF",
+];
+
+/// temmo's matrix of reads and task commands `STATE_RULE` lets through.
+const STATE_READS: &[&str] = &[
+    r#"cat /home/u/.local/share/temmo/tasks/ai-collab.json | jq ."#,
+    r#"jq '.tasks[] | select(.status=="building")' /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"cp /home/u/.local/share/temmo/tasks/ai-collab.json /tmp/dbg/tasks-backup.json"#,
+    r#"cp /home/u/.local/share/temmo/tasks/ai-collab.json /tmp/a.json && echo done"#,
+    r#"python3 -c "import json; print(json.load(open('/home/u/.local/share/temmo/tasks/ai-collab.json'))['tasks'][0])""#,
+    r#"node -e "console.log(require('fs').readFileSync('/home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json','utf8'))""#,
+    r#"ls ~/.local/state/temmo/runner/pattern-runs/ai-collab"#,
+    r#"grep -n building /home/u/.local/share/temmo/tasks/ai-collab.json"#,
+    r#"temmo task set x status=done"#,
+    r#"temmo pattern advance r1 done"#,
+    r#"git diff origin/main -- docs/feature-requests.md"#,
+    r#"git add docs/feature-requests.md && git commit -m "docs: render tasks""#,
+    r#"temmo task render > /tmp/out.md"#,
+    r#"diff /home/u/.local/state/temmo/runner/pattern-runs/ai-collab/mwu2yt0obe8df3.json /tmp/x.json > /tmp/d.txt"#,
+    r#"git rm --cached lib/tasks.ts"#,
+    "cat <<'EOF'\necho x > docs/feature-requests.md\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nStop: echo x >> docs/feature-requests.md\nEOF\n)\"",
+    "cat docs/feature-requests.md > /tmp/fr.md 2>&1",
+];
+
+const LIVE_CONFIG_WRITES: &[&str] = &[
+    "echo 'x = 1' >> ~/.config/temmo/config.toml",
+    "jq . new.json > ~/.config/temmo/config.json",
+    "env -i sed -i s/a/b/ ~/.config/temmo/config.toml",
+];
+
+const LIVE_CONFIG_READS: &[&str] = &[
+    "cat ~/.config/temmo/config.toml",
+    "diff ~/.config/temmo/config.toml new.toml > /tmp/d.txt 2>&1",
+];
+
+const WRAPPED_REDIRECT: &[&str] = &[
+    "echo x > out.json",
+    "echo x >out.json 2>&1",
+    "sudo echo x > out.json",
+    "timeout 5 echo x > out.json",
+    "A=1 echo x > out.json",
+    "/bin/echo x > out.json",
+    "bash -c 'echo x > out.json'",
+    "cd d && echo x > out.json",
 ];
 
 fn steer_of(toml: &str) -> Steer {
@@ -281,4 +400,27 @@ fn shipped_steer_examples_still_prove() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn trigger_sees_redirect_targets() {
+    let state = steer_of(STATE_RULE);
+    let slipped = wrong(&state, STATE_WRITES, true);
+    assert!(slipped.is_empty(), "state writes slipped: {slipped:#?}");
+    let wrongly = wrong(&state, STATE_READS, false);
+    assert!(wrongly.is_empty(), "state reads matched: {wrongly:#?}");
+    let live = steer_of(LIVE_CONFIG_RULE);
+    let slipped = wrong(&live, LIVE_CONFIG_WRITES, true);
+    assert!(slipped.is_empty(), "config writes slipped: {slipped:#?}");
+    let wrongly = wrong(&live, LIVE_CONFIG_READS, false);
+    assert!(wrongly.is_empty(), "config reads matched: {wrongly:#?}");
+}
+
+#[test]
+fn redirections_stay_on_every_peeled_form() {
+    let rule = steer_of(REDIRECT_RULE);
+    let slipped = wrong(&rule, WRAPPED_REDIRECT, true);
+    assert!(slipped.is_empty(), "redirect slipped: {slipped:#?}");
+    let wrongly = wrong(&rule, &["echo x", "echo '> out.json'"], false);
+    assert!(wrongly.is_empty(), "redirect matched wrongly: {wrongly:#?}");
 }
