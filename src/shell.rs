@@ -4,6 +4,8 @@
 
 const MAX_DEPTH: usize = 8;
 const PLACEHOLDER: &str = "$()";
+/// Joins a here-document's delimiter to the index of its body in a word.
+const BODY_MARK: char = '\0';
 const SHELLS: &[&str] = &[
     "ash", "bash", "dash", "hush", "ksh", "ksh93", "loksh", "mksh", "oksh", "pdksh", "posh",
     "rbash", "rksh", "sh", "yash", "zsh",
@@ -242,6 +244,8 @@ const fn launcher(
 pub struct Line {
     /// Each simple command, once as written and once per wrapper peeled off
     /// (`sudo env X=1 npm i`, `env X=1 npm i`, `npm i`), words re-quoted.
+    /// A command with redirections is listed once without them and once
+    /// with them at the end (`npm i`, `npm i > log`).
     pub commands: Vec<String>,
     /// The text after a program that hides what it runs (`ssh`, `docker`,
     /// an interpreter, a program that is an expansion).
@@ -249,9 +253,10 @@ pub struct Line {
 }
 
 /// Splits `line` into simple commands across `;`, `&&`, `||`, `|`, `&`,
-/// newlines, subshells, groups and command substitutions, skipping comments
-/// and here-document bodies, and peels launchers, shells' `-c` scripts,
-/// `eval`, `find -exec` and `git` global options.
+/// newlines, subshells, groups and command substitutions, skipping comments,
+/// and peels launchers, shells' `-c` scripts, `eval`, `find -exec` and `git`
+/// global options. A here-document body is read only as a shell's script or
+/// an interpreter's input.
 pub fn parse(line: &str) -> Line {
     let mut out = Line::default();
     parse_into(line, 0, &mut out);
@@ -275,9 +280,11 @@ pub fn word_starts(text: &str) -> impl Iterator<Item = &str> {
 fn parse_into(script: &str, depth: usize, out: &mut Line) {
     let chars: Vec<char> = script.chars().collect();
     let mut segments = Vec::new();
+    let mut bodies = Vec::new();
     Scanner {
         chars: &chars,
         segments: &mut segments,
+        bodies: &mut bodies,
     }
     .scan(0, false);
     for segment in segments {
@@ -285,8 +292,11 @@ fn parse_into(script: &str, depth: usize, out: &mut Line) {
             continue;
         }
         match shlex::split(&segment) {
-            Some(words) => unwrap(words, depth, out),
-            None => push(&mut out.commands, segment.trim().to_owned()),
+            Some(words) => {
+                let (words, io) = split_redirections(words, &bodies);
+                unwrap(words, &io, depth, out);
+            }
+            None => push(&mut out.commands, without_marks(segment.trim())),
         }
     }
 }
@@ -294,6 +304,19 @@ fn parse_into(script: &str, depth: usize, out: &mut Line) {
 struct Scanner<'a> {
     chars: &'a [char],
     segments: &'a mut Vec<String>,
+    /// Here-document bodies, indexed by the number after [`BODY_MARK`].
+    bodies: &'a mut Vec<String>,
+}
+
+/// A simple command's redirections and the input it reads.
+#[derive(Default)]
+struct Io {
+    /// `> out`, `2>&1`, `<<EOF`, `<<< word`, re-quoted.
+    redirections: Vec<String>,
+    /// Here-document tails as written: newline, body, delimiter.
+    heredocs: Vec<String>,
+    /// Here-document bodies and here-string words: the command's input.
+    stdin: Vec<String>,
 }
 
 impl Scanner<'_> {
@@ -302,7 +325,7 @@ impl Scanner<'_> {
     fn scan(&mut self, mut at: usize, in_paren: bool) -> usize {
         let chars = self.chars;
         let mut current = String::new();
-        let mut heredocs: Vec<(String, bool)> = Vec::new();
+        let mut heredocs: Vec<(String, bool, usize)> = Vec::new();
         while at < chars.len() {
             let ch = chars[at];
             let next = chars.get(at + 1).copied();
@@ -341,8 +364,12 @@ impl Scanner<'_> {
                     self.segments.push(current);
                     return at + 1;
                 }
-                '<' if next == Some('<') && chars.get(at + 2) != Some(&'<') => {
-                    at = heredoc(chars, at + 2, &mut current, &mut heredocs);
+                '<' if next == Some('<') && chars.get(at + 2) == Some(&'<') => {
+                    current.push_str("<<<");
+                    at += 3;
+                }
+                '<' if next == Some('<') => {
+                    at = heredoc(chars, at + 2, &mut current, &mut heredocs, self.bodies);
                 }
                 '&' if current.ends_with(['<', '>']) || next == Some('>') => {
                     current.push(ch);
@@ -359,7 +386,7 @@ impl Scanner<'_> {
                         at += 1;
                     }
                     if ch == '\n' {
-                        at = skip_heredocs(chars, at, &mut heredocs);
+                        at = read_heredocs(chars, at, &mut heredocs, self.bodies);
                     }
                 }
                 _ => {
@@ -410,6 +437,7 @@ impl Scanner<'_> {
         Scanner {
             chars: &body,
             segments: self.segments,
+            bodies: self.bodies,
         }
         .scan(0, false);
         current.push_str(PLACEHOLDER);
@@ -425,13 +453,14 @@ fn word_start(current: &str) -> bool {
     current.chars().next_back().is_none_or(char::is_whitespace)
 }
 
-/// Reads a here-document operator's delimiter word after `<<`; the body is
-/// skipped at the next newline.
+/// Reads a here-document operator's delimiter word after `<<` and marks it
+/// with the index of its body, which is read at the next newline.
 fn heredoc(
     chars: &[char],
     mut at: usize,
     current: &mut String,
-    heredocs: &mut Vec<(String, bool)>,
+    heredocs: &mut Vec<(String, bool, usize)>,
+    bodies: &mut Vec<String>,
 ) -> usize {
     current.push_str("<<");
     let strip_tabs = chars.get(at) == Some(&'-');
@@ -453,13 +482,23 @@ fn heredoc(
     }
     current.push_str(&delimiter);
     if !delimiter.is_empty() {
-        heredocs.push((delimiter, strip_tabs));
+        current.push(BODY_MARK);
+        current.push_str(&bodies.len().to_string());
+        current.push(' ');
+        heredocs.push((delimiter, strip_tabs, bodies.len()));
+        bodies.push(String::new());
     }
     at
 }
 
-fn skip_heredocs(chars: &[char], mut at: usize, heredocs: &mut Vec<(String, bool)>) -> usize {
-    for (delimiter, strip_tabs) in heredocs.drain(..) {
+/// Reads the bodies of the here-documents opened on the line that just ended.
+fn read_heredocs(
+    chars: &[char],
+    mut at: usize,
+    heredocs: &mut Vec<(String, bool, usize)>,
+    bodies: &mut [String],
+) -> usize {
+    for (delimiter, strip_tabs, index) in heredocs.drain(..) {
         while at < chars.len() {
             let end = find(chars, at, '\n').unwrap_or(chars.len());
             let line: String = chars[at..end].iter().collect();
@@ -472,13 +511,30 @@ fn skip_heredocs(chars: &[char], mut at: usize, heredocs: &mut Vec<(String, bool
             if line == delimiter {
                 break;
             }
+            bodies[index].push_str(line);
+            bodies[index].push('\n');
         }
     }
     at.min(chars.len())
 }
 
-fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
-    let mut words = strip_redirections(words);
+/// `text` with the here-document body marks removed.
+fn without_marks(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == BODY_MARK {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Lists one simple command, words without redirections, and peels its
+/// wrappers; `io` holds the redirections, which every peeled form keeps.
+fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
     while words
         .first()
         .is_some_and(|word| KEYWORDS.contains(&word.as_str()))
@@ -488,19 +544,19 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
     if words.is_empty() {
         return;
     }
-    push(&mut out.commands, render(&words));
+    emit(out, &words, io);
     let assignments = words.iter().take_while(|word| is_assignment(word)).count();
     if assignments == words.len() {
         return;
     }
     let mut words = words.split_off(assignments);
     if assignments > 0 {
-        push(&mut out.commands, render(&words));
+        emit(out, &words, io);
     }
     let program = basename(&words[0]).to_owned();
     if program != words[0] {
         words[0] = program.clone();
-        push(&mut out.commands, render(&words));
+        emit(out, &words, io);
     }
     let args = &words[1..];
     if program.contains(['$', '`']) || depth >= MAX_DEPTH {
@@ -510,7 +566,12 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
     let program = program.to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
     if SHELLS.contains(&program) || FOREIGN_SHELLS.contains(&program) {
-        if let Some(script) = shell_script(args) {
+        let scripts = match shell_script(args) {
+            Some(script) => vec![script],
+            None if reads_stdin(args) => io.stdin.clone(),
+            None => Vec::new(),
+        };
+        for script in scripts {
             if FOREIGN_SHELLS.contains(&program) {
                 push(&mut out.opaque, script.clone());
             }
@@ -519,7 +580,14 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
         return;
     }
     if OPAQUE_PROGRAMS.contains(&program) {
+        if !io.heredocs.is_empty() {
+            let full = with_redirections(&words, io) + &io.heredocs.concat();
+            push(&mut out.commands, full);
+        }
         push(&mut out.opaque, args.join(" "));
+        for input in &io.stdin {
+            push(&mut out.opaque, input.clone());
+        }
         return;
     }
     match program {
@@ -537,7 +605,7 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
                         parse_into(script, depth + 1, out);
                     }
                 }
-                Some(_) => unwrap(rest[1..].to_vec(), depth + 1, out),
+                Some(_) => unwrap(rest[1..].to_vec(), io, depth + 1, out),
                 None => {}
             }
         }
@@ -545,7 +613,7 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
             let rest = skip_options(args, "nd", &["--interval"]);
             parse_into(&rest.join(" "), depth + 1, out);
         }
-        "find" => find_exec(args, depth, out),
+        "find" => find_exec(args, io, depth, out),
         "git" => {
             let rest = git_subcommand(args);
             if rest.len() != args.len() {
@@ -562,11 +630,28 @@ fn unwrap(words: Vec<String>, depth: usize, out: &mut Line) {
             if let Some(launcher) = LAUNCHERS.iter().find(|launcher| launcher.name == program) {
                 let rest = launched(launcher, args);
                 if !rest.is_empty() {
-                    unwrap(rest.to_vec(), depth + 1, out);
+                    unwrap(rest.to_vec(), io, depth + 1, out);
                 }
             }
         }
     }
+}
+
+/// Lists `words` without and, when there are any, with the redirections.
+fn emit(out: &mut Line, words: &[String], io: &Io) {
+    push(&mut out.commands, render(words));
+    if !io.redirections.is_empty() {
+        push(&mut out.commands, with_redirections(words, io));
+    }
+}
+
+fn with_redirections(words: &[String], io: &Io) -> String {
+    let mut text = render(words);
+    for redirection in &io.redirections {
+        text.push(' ');
+        text.push_str(redirection);
+    }
+    text
 }
 
 fn push(list: &mut Vec<String>, text: String) {
@@ -597,9 +682,11 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// Drops `>file`, `2>&1`, `< file`, `<<EOF` and their targets.
-fn strip_redirections(words: Vec<String>) -> Vec<String> {
+/// Splits `>file`, `2>&1`, `< file`, `<<EOF` and their targets from the
+/// words; `bodies` holds the here-document bodies the scanner read.
+fn split_redirections(words: Vec<String>, bodies: &[String]) -> (Vec<String>, Io) {
     let mut kept = Vec::new();
+    let mut io = Io::default();
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
@@ -610,16 +697,52 @@ fn strip_redirections(words: Vec<String>) -> Vec<String> {
         let operator = ["<<<", "<<-", "<<", "<>", "<&", ">&", ">>", ">|", "<", ">"]
             .iter()
             .find(|op| rest.starts_with(**op));
-        match operator {
-            Some(op) => {
-                if rest.len() == op.len() {
-                    words.next();
-                }
+        let Some(op) = operator else {
+            kept.push(word);
+            continue;
+        };
+        let written = &word[..word.len() - rest.len() + op.len()];
+        let (target, joined) = if rest.len() == op.len() {
+            (words.next().unwrap_or_default(), " ")
+        } else {
+            (rest[op.len()..].to_owned(), "")
+        };
+        let target = match target.split_once(BODY_MARK) {
+            Some((delimiter, index)) => {
+                let body = index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| bodies.get(index))
+                    .cloned()
+                    .unwrap_or_default();
+                io.heredocs.push(format!("\n{body}{delimiter}"));
+                io.stdin.push(body);
+                delimiter.to_owned()
             }
-            None => kept.push(word),
+            None => {
+                if *op == "<<<" {
+                    io.stdin.push(target.clone());
+                }
+                render(std::slice::from_ref(&target))
+            }
+        };
+        io.redirections.push(format!("{written}{joined}{target}"));
+    }
+    (kept, io)
+}
+
+/// Whether a shell without `-c` reads its script from standard input: no
+/// script file argument, or `-s`.
+fn reads_stdin(args: &[String]) -> bool {
+    for word in args {
+        if word == "--" || !word.starts_with(['-', '+']) || word.len() < 2 {
+            return false;
+        }
+        if !word.starts_with("--") && word.contains('s') {
+            return true;
         }
     }
-    kept
+    true
 }
 
 /// The script of `sh -c 'script'`, `bash -lc 'script'`, `fish --command=script`.
@@ -724,7 +847,7 @@ fn launched<'a>(launcher: &Launcher, args: &'a [String]) -> &'a [String] {
     &args[(at + launcher.positional).min(args.len())..]
 }
 
-fn find_exec(args: &[String], depth: usize, out: &mut Line) {
+fn find_exec(args: &[String], io: &Io, depth: usize, out: &mut Line) {
     let mut words = args.iter();
     while let Some(word) = words.next() {
         if matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
@@ -734,7 +857,7 @@ fn find_exec(args: &[String], depth: usize, out: &mut Line) {
                 .cloned()
                 .collect();
             if !command.is_empty() {
-                unwrap(command, depth + 1, out);
+                unwrap(command, io, depth + 1, out);
             }
         }
     }

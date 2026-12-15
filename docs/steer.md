@@ -64,12 +64,15 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | `;`, `&&`, `\|\|`, `\|`, `\|&`, `&`, newlines | separate commands |
 | `( ... )`, `{ ...; }`, `$( ... )`, backticks, `<( ... )`, `>( ... )`, also inside double quotes | the commands inside, each on its own |
 | `if`, `then`, `else`, `elif`, `while`, `until`, `do`, `!` before a command | the command after them |
-| `# comment`, here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped |
+| `# comment` | skipped |
+| here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped, except as a shell's script or an interpreter's input (below) |
 | `NAME=value` before the program | dropped; the command is also matched with them |
-| redirections (`>out`, `2>&1`, `< in`, `<<EOF`) | dropped |
+| redirections (`>out`, `2>&1`, `< in`, `<<EOF`, `<<< word`) | matched both ways: the command without them, and with them at the end (`echo x > out.json`); every peeled form keeps them (`sudo echo x > f` is also `echo x > f`) |
 | `/usr/bin/npm` | also matched as `npm` |
 | launchers: `env`, `sudo`, `doas`, `timeout`, `nice`, `nohup`, `time`, `command`, `exec`, `xargs`, `flock`, `strace`, `systemd-run`, `setpriv`, `chroot`, `taskset`, `prlimit`, `busybox`, `toybox`, `stdbuf`, `ionice`, `setsid`, `unshare`, `nsenter`, `pkexec`, `run0`, `runuser`, `fakeroot`, `caffeinate`, `chronic`, `unbuffer`, `builtin`, `wsl` | the command they start, after their options and positional arguments (`timeout 5m`, `chroot /srv`) |
 | `sh`, `bash`, `zsh`, `dash`, `ksh`, `ash`, `mksh`, `yash` and their kind with `-c`, `-lc`, `--command` | the script, parsed again |
+| a shell with no script file or with `-s`, fed by `<<EOF` or `<<< 'script'` | the here-document body or here-string, parsed again |
+| an interpreter fed by `<<EOF` (`python3 - <<'EOF'`) | the command, its redirections and the body as written; the body is also opaque |
 | `fish`, `nu`, `elvish`, `xonsh`, `csh`, `tcsh` with `-c` | the script, parsed as POSIX; also opaque |
 | `eval 'script'`, `su -c 'script'`, `script -c 'script'`, `flock file -c 'script'`, `watch 'script'` | the script, parsed again |
 | `find ... -exec cmd {} \;` (`-execdir`, `-ok`, `-okdir`) | `cmd {}` |
@@ -77,6 +80,11 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | `command -v npm`, `command -V npm` | nothing: the program is looked up, not run |
 
 Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper text is opaque. Words are matched re-quoted (a commit message stays one quoted argument), so text inside a quoted argument never starts a command. A command whose quotes do not close is matched as written. A script piped into a shell (`echo 'npm i' | sh`) is not read.
+
+Known gaps:
+
+- A relative path after `cd` keeps its relative form: `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
+- A redirection written inside a word without a space before it (`echo x>out`) stays part of that word, quoted: `'x>out'`.
 
 ### Opaque commands
 
