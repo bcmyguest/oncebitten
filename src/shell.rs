@@ -416,7 +416,9 @@ impl Scanner<'_> {
                     if ch == '\n' {
                         let start = at;
                         at = read_heredocs(chars, at, &mut heredocs, self.bodies);
-                        self.skipped.push((start, at));
+                        if at > start {
+                            self.skipped.push((start, at));
+                        }
                     }
                 }
                 _ => {
