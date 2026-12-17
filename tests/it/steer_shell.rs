@@ -2,6 +2,7 @@ use std::path::Path;
 
 use oncebitten::host::Host;
 use oncebitten::rule::{load_rule, Check, Steer};
+use oncebitten::shell;
 use oncebitten::steer::{self, Decision, Matcher, SteerEvent};
 use serde_json::{json, Value};
 
@@ -211,6 +212,44 @@ const LIVE_CONFIG_WRITES: &[&str] = &[
 const LIVE_CONFIG_READS: &[&str] = &[
     "cat ~/.config/temmo/config.toml",
     "diff ~/.config/temmo/config.toml new.toml > /tmp/d.txt 2>&1",
+];
+
+/// temmo's `no-service-restart` trigger: a kill whose pid comes from a
+/// `pgrep` naming a temmo service. 0.6.0 matched it against the raw line;
+/// 0.8.1 replaced the substitution with `$()` and let every form through.
+const KILL_RULE: &str = r#"id = "no-service-restart"
+description = "Never kill a temmo service."
+mode = "steer"
+status = "active"
+engine = "steer"
+[steer]
+action = "deny"
+message = "m"
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '(^|[;&|(\n\x22\x27\x60])\s*((sudo\s+|env\s+(\S+=\S+\s+)*)?systemctl\b[^;&|\n]*\s(restart|stop|kill|try-restart|reload-or-restart|try-reload-or-restart)\b[^;&|\n]*temmo|(pkill|killall)\b[^;&|\n]*temmo|kill\b[^;&|\n]*(\$\(|\x60)\s*pgrep\b[^;&|\n]*temmo)'
+"#;
+
+const KILL_BY_PGREP: &[&str] = &[
+    "kill $(pgrep -f temmo-runner)",
+    "kill -9 $(pgrep temmo-bus)",
+    "kill `pgrep -f temmo-ui`",
+    "# operator approved the kill\nkill $(pgrep -f temmo-runner)",
+    "echo 'operator approved' && kill -9 $(pgrep -f temmo-bus)",
+    "kill \"$(pgrep -f temmo-runner)\"",
+    "kill $(echo $(pgrep -f temmo-runner))",
+    "kill $(pgrep -f temmo-runner) 2>/dev/null",
+    "sudo kill $(pgrep -f temmo-runner)",
+    "bash -c 'kill $(pgrep -f temmo-runner)'",
+    "bash -c \"kill $(pgrep -f temmo-runner)\"",
+];
+
+const KILL_OTHER: &[&str] = &[
+    "kill $(pgrep -f vite)",
+    "kill 4242",
+    "kill -9 $(pgrep -f node)",
+    "pkill -f 'vite --port 5173'",
+    "kill $(pgrep -f vite # temmo\n)",
 ];
 
 const WRAPPED_REDIRECT: &[&str] = &[
@@ -423,4 +462,57 @@ fn redirections_stay_on_every_peeled_form() {
     assert!(slipped.is_empty(), "redirect slipped: {slipped:#?}");
     let wrongly = wrong(&rule, &["echo x", "echo '> out.json'"], false);
     assert!(wrongly.is_empty(), "redirect matched wrongly: {wrongly:#?}");
+}
+
+#[test]
+fn substitutions_match_inlined_and_on_their_own() {
+    let rule = steer_of(KILL_RULE);
+    let slipped = wrong(&rule, KILL_BY_PGREP, true);
+    assert!(slipped.is_empty(), "kill by pgrep slipped: {slipped:#?}");
+    let wrongly = wrong(&rule, KILL_OTHER, false);
+    assert!(wrongly.is_empty(), "other kills matched: {wrongly:#?}");
+}
+
+#[test]
+fn a_substitution_is_listed_with_its_source_and_redirections() {
+    let line = shell::parse("sudo kill \"$(pgrep -f `id -u` x)\" > log");
+    for form in [
+        "pgrep -f '$()' x",
+        "pgrep -f `id -u` x",
+        "id -u",
+        "kill '$()'",
+        "kill '$()' > log",
+        "kill $(pgrep -f `id -u` x)",
+        "kill $(pgrep -f `id -u` x) > log",
+        "sudo kill $(pgrep -f `id -u` x) > log",
+    ] {
+        assert!(
+            line.commands.iter().any(|c| c == form),
+            "{form:?} missing from {:#?}",
+            line.commands
+        );
+    }
+    let quoted = shell::parse("echo \"a b $(date)\"");
+    assert!(
+        quoted.commands.iter().any(|c| c == "echo \"a b $(date)\""),
+        "{:#?}",
+        quoted.commands
+    );
+}
+
+#[test]
+fn a_misplaced_on_opaque_names_the_steer_table() {
+    let toml = NPM_RULE.replace(
+        "[steer.trigger]\n",
+        "[steer.trigger]\non_opaque = \"ask\"\n",
+    );
+    let root = tempfile::TempDir::new().unwrap();
+    let dir = root.path().join("no-npm-install");
+    std::fs::create_dir_all(dir.join("fixtures")).unwrap();
+    std::fs::write(dir.join("rule.toml"), toml).unwrap();
+    let error = format!("{:#}", load_rule(&dir).unwrap_err());
+    assert!(
+        error.contains("on_opaque belongs in the rule's [steer] table"),
+        "{error}"
+    );
 }
