@@ -31,7 +31,7 @@ jobs:
         run: |
           cargo clippy --all-targets --features intent -- -D warnings
           cargo test --features intent --lib intent
-          cargo test --features intent --test intent_fixture
+          cargo test --features intent --test it intent_fixture::
 
   test:
     name: test (${{ matrix.os }})
