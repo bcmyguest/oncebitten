@@ -211,4 +211,4 @@ The build compiles tree-sitter grammars and SQLite, so it needs a C compiler.
 
 The npm package is published last, after the GitHub Release exists, because its launcher downloads the binary from that release. Rerun **Release** on the tag to publish a version npm lacks.
 
-`tests/packaging.rs` and `tests/gate.rs` fail if the pinned versions differ. `scripts/fresh-project.sh` is the install smoke test: `scripts/fresh-project.sh artifacts <dir>` for the local wheel, npm tarball and release tarball, `scripts/fresh-project.sh published <version>` for the registries.
+`tests/it/packaging.rs` and `tests/it/gate.rs` fail if the pinned versions differ. `scripts/fresh-project.sh` is the install smoke test: `scripts/fresh-project.sh artifacts <dir>` for the local wheel, npm tarball and release tarball, `scripts/fresh-project.sh published <version>` for the registries.

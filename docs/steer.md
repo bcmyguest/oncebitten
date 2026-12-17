@@ -109,7 +109,7 @@ tool = "{bash,shell,run_shell_command}"
 command = '^npm\s+(i|install|ci)\b'
 ```
 
-`tests/steer_shell.rs` holds the forms above as fixtures.
+`tests/it/steer_shell.rs` holds the forms above as fixtures.
 
 ## At stop
 

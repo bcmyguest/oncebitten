@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::engine::native::spawn_path;
@@ -67,9 +67,10 @@ impl Runner for ProcessRunner {
             feed(pipe, input);
         }
         let stdout = Arc::new(Mutex::new(Vec::new()));
-        if let Some(pipe) = child.stdout.take() {
-            drain(pipe, Arc::clone(&stdout));
-        }
+        let reader = child
+            .stdout
+            .take()
+            .map(|pipe| drain(pipe, Arc::clone(&stdout)));
         let deadline = Instant::now() + timeout;
         loop {
             if child
@@ -77,6 +78,11 @@ impl Runner for ProcessRunner {
                 .map_err(|e| RunError::Io(e.to_string()))?
                 .is_some()
             {
+                // The host can exit before the reader thread has read its output.
+                while reader.as_ref().is_some_and(|r| !r.is_finished()) && Instant::now() < deadline
+                {
+                    thread::sleep(POLL);
+                }
                 break;
             }
             if Instant::now() >= deadline {
@@ -145,7 +151,7 @@ fn feed(mut pipe: impl Write + Send + 'static, input: String) {
 }
 
 /// Reads the pipe on its own thread so a full pipe cannot stall the host.
-fn drain(mut pipe: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) {
+fn drain(mut pipe: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         while let Ok(read) = pipe.read(&mut chunk) {
@@ -156,7 +162,7 @@ fn drain(mut pipe: impl Read + Send + 'static, into: Arc<Mutex<Vec<u8>>>) {
                 buf.extend_from_slice(&chunk[..read]);
             }
         }
-    });
+    })
 }
 
 fn snapshot(buf: &Arc<Mutex<Vec<u8>>>) -> String {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sets the release version everywhere it is pinned. tests/packaging.rs and
-# tests/gate.rs fail when these disagree.
+# Sets the release version everywhere it is pinned. tests/it/packaging.rs and
+# tests/it/gate.rs fail when these disagree.
 #   scripts/set-version.sh 0.2.0
 # Needs GNU sed (the release workflow runs it on ubuntu).
 set -euo pipefail

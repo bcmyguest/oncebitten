@@ -43,7 +43,7 @@ Checked by running `pre-commit try-repo <this repo> oncebitten-gate --hook-stage
 | [`templates/gitlab-ci.yml`](../templates/gitlab-ci.yml) | `CI_MERGE_REQUEST_TARGET_BRANCH_NAME` | merge request setting "Pipelines must succeed" |
 | [`templates/azure-pipelines.yml`](../templates/azure-pipelines.yml) | `System.PullRequest.TargetBranch`, `refs/heads/` stripped | Azure Repos: build validation policy; GitHub: require the check |
 
-Pin the install with `--rev <commit>` so the gate does not change under you. The templates have not run on GitLab or Azure; `tests/gate.rs` checks only that each one calls `oncebitten gate pr --base`.
+Pin the install with `--rev <commit>` so the gate does not change under you. The templates have not run on GitLab or Azure; `tests/it/gate.rs` checks only that each one calls `oncebitten gate pr --base`.
 
 `gate pr` needs `.oncebitten/rules.lock` committed, even with no sources: run `oncebitten rules sync` once and commit the file. A project with rule sources needs each clone at its locked commit before the gate runs: run `oncebitten rules sync --frozen` before `gate pr`. It checks out the locked commits, fetching one only when the clone lacks it. It never writes the lock and exits 2 when it cannot. Plain `rules sync` moves the lock to `rev` or `origin/HEAD`, so CI does not run it. The shipped templates and this repo's `ci.yml` run the frozen sync before the gate.
 
@@ -185,7 +185,7 @@ When the gate cannot start (rules do not load, a git command fails, the baseline
 
 ### `--format sarif`
 
-A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) log with one run, for code-scanning tools. It validates against the [OASIS 2.1.0 schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json): `tests/gate.rs` checks every SARIF log it produces against a copy in `tests/fixtures/sarif-schema-2.1.0.json`.
+A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) log with one run, for code-scanning tools. It validates against the [OASIS 2.1.0 schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json): `tests/it/gate.rs` checks every SARIF log it produces against a copy in `tests/fixtures/sarif-schema-2.1.0.json`.
 
 | SARIF field | Holds |
 |---|---|

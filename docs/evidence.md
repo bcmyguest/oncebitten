@@ -66,4 +66,4 @@ The dedupe key is stored in `events.payload_hash`, which has a UNIQUE constraint
 
 ## Source
 
-`src/evidence.rs` holds the key and grouping rules. `Store::signal_rows` in `src/store.rs` reads the signals joined to their event tool. The CLI is in `src/main.rs`. Tests: `tests/evidence.rs`, `tests/evidence_cli.rs`.
+`src/evidence.rs` holds the key and grouping rules. `Store::signal_rows` in `src/store.rs` reads the signals joined to their event tool. The CLI is in `src/main.rs`. Tests: `tests/it/evidence.rs`, `tests/evidence_cli.rs`.

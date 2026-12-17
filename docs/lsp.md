@@ -62,7 +62,7 @@ The server publishes the findings for each opened, changed or saved file as diag
 | `codeDescription.href` | a `file://` URI of the rule directory |
 | `data.rule_dir` | the rule directory's path |
 
-For the same changed file, the ast-grep findings equal what `oncebitten check` prints: `tests/lsp.rs` asserts it.
+For the same changed file, the ast-grep findings equal what `oncebitten check` prints: `tests/it/lsp.rs` asserts it.
 
 ## Enable the language server
 
