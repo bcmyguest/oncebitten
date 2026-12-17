@@ -62,7 +62,8 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | Form | Read as |
 |---|---|
 | `;`, `&&`, `\|\|`, `\|`, `\|&`, `&`, newlines | separate commands |
-| `( ... )`, `{ ...; }`, `$( ... )`, backticks, `<( ... )`, `>( ... )`, also inside double quotes | the commands inside, each on its own |
+| `( ... )`, `{ ...; }` | the commands inside, each on its own |
+| `$( ... )`, backticks, `<( ... )`, `>( ... )`, also inside double quotes and nested | the commands inside, each on its own; the outer command is matched both ways: with `'$()'` in its place (`kill '$()'`) and with the substitution as written (`kill $(pgrep -f x)`, `` kill `pgrep x` ``), minus its comments and here-document bodies; a word with other quoted text is double-quoted (`echo "a b $(date)"`) |
 | `if`, `then`, `else`, `elif`, `while`, `until`, `do`, `!` before a command | the command after them |
 | `# comment` | skipped |
 | here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped, except as a shell's script or an interpreter's input (below) |
@@ -84,11 +85,12 @@ Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper tex
 Known gaps:
 
 - A relative path after `cd` keeps its relative form: `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
+- A pattern never spans two commands of a pipeline: `pgrep -f x | xargs kill` is matched as `pgrep -f x`, `xargs kill` and `kill`, so `kill\b.*pgrep` misses it. To cover it, match the `pgrep` alone (`^pgrep\b.*temmo`).
 - A redirection written inside a word without a space before it (`echo x>out`) stays part of that word, quoted: `'x>out'`.
 
 ### Opaque commands
 
-Some commands hide the program they run: `ssh host 'npm ci'`, `docker exec web npm i`, `podman`, `nerdctl`, `kubectl`, `oc`, an interpreter (`python`, `python3`, `node`, `deno`, `bun`, `perl`, `ruby`, `php`, `lua`, `osascript`, `pwsh`, `powershell`, `cmd`), a program that is an expansion (`$PM install`, `eval "$PREFIX npm ci"`) and a script beyond the depth limit. The regex then runs against the text after the program, starting at each word (after whitespace or one of `` ' " ` ( ; & | = ``), so `^npm\s+i` finds `npm i` in `python3 -c "os.system('npm i')"`. `on_opaque` decides what such a hit does:
+Some commands hide the program they run: `ssh host 'npm ci'`, `docker exec web npm i`, `podman`, `nerdctl`, `kubectl`, `oc`, an interpreter (`python`, `python3`, `node`, `deno`, `bun`, `perl`, `ruby`, `php`, `lua`, `osascript`, `pwsh`, `powershell`, `cmd`), a program that is an expansion (`$PM install`, `eval "$PREFIX npm ci"`) and a script beyond the depth limit. The regex then runs against the text after the program, starting at each word (after whitespace or one of `` ' " ` ( ; & | = ``), so `^npm\s+i` finds `npm i` in `python3 -c "os.system('npm i')"`. `on_opaque`, set in the rule's `[steer]` table next to `action`, decides what such a hit does:
 
 | `on_opaque` | A hit behind an opaque program |
 |---|---|

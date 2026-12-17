@@ -757,7 +757,19 @@ fn read_layer(path: &Path) -> Result<Option<toml::Table>> {
 }
 
 fn check(table: &toml::Table) -> Result<()> {
-    let config: Config = toml::Value::Table(table.clone()).try_into()?;
+    let config: Config =
+        toml::Value::Table(table.clone())
+            .try_into()
+            .map_err(|error: toml::de::Error| {
+                let on_opaque = table
+                    .get("steer")
+                    .is_some_and(|steer| steer.get("on_opaque").is_some());
+                if on_opaque {
+                    anyhow::Error::new(error).context(crate::rule::ON_OPAQUE_PLACE)
+                } else {
+                    error.into()
+                }
+            })?;
     config.validate()
 }
 

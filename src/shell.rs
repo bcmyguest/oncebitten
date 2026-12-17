@@ -6,6 +6,9 @@ const MAX_DEPTH: usize = 8;
 const PLACEHOLDER: &str = "$()";
 /// Joins a here-document's delimiter to the index of its body in a word.
 const BODY_MARK: char = '\0';
+/// Wrap the index of a command substitution's source text in a word.
+const SUB_START: char = '\u{1}';
+const SUB_END: char = '\u{2}';
 const SHELLS: &[&str] = &[
     "ash", "bash", "dash", "hush", "ksh", "ksh93", "loksh", "mksh", "oksh", "pdksh", "posh",
     "rbash", "rksh", "sh", "yash", "zsh",
@@ -245,7 +248,10 @@ pub struct Line {
     /// Each simple command, once as written and once per wrapper peeled off
     /// (`sudo env X=1 npm i`, `env X=1 npm i`, `npm i`), words re-quoted.
     /// A command with redirections is listed once without them and once
-    /// with them at the end (`npm i`, `npm i > log`).
+    /// with them at the end (`npm i`, `npm i > log`). A command with a
+    /// substitution is listed with `$()` in its place and again with its
+    /// source text (`kill '$()'`, `kill $(pgrep x)`); the substitution's
+    /// commands are listed on their own.
     pub commands: Vec<String>,
     /// The text after a program that hides what it runs (`ssh`, `docker`,
     /// an interpreter, a program that is an expansion).
@@ -281,10 +287,13 @@ fn parse_into(script: &str, depth: usize, out: &mut Line) {
     let chars: Vec<char> = script.chars().collect();
     let mut segments = Vec::new();
     let mut bodies = Vec::new();
+    let mut subs = Vec::new();
     Scanner {
         chars: &chars,
         segments: &mut segments,
         bodies: &mut bodies,
+        subs: &mut subs,
+        skipped: Vec::new(),
     }
     .scan(0, false);
     for segment in segments {
@@ -293,10 +302,15 @@ fn parse_into(script: &str, depth: usize, out: &mut Line) {
         }
         match shlex::split(&segment) {
             Some(words) => {
-                let (words, io) = split_redirections(words, &bodies);
+                let (words, mut io) = split_redirections(words, &bodies);
+                io.subs = subs.clone();
                 unwrap(words, &io, depth, out);
             }
-            None => push(&mut out.commands, without_marks(segment.trim())),
+            None => {
+                let text = without_marks(segment.trim());
+                push(&mut out.commands, resolve(&text, None));
+                push(&mut out.commands, resolve(&text, Some(&subs)));
+            }
         }
     }
 }
@@ -306,17 +320,33 @@ struct Scanner<'a> {
     segments: &'a mut Vec<String>,
     /// Here-document bodies, indexed by the number after [`BODY_MARK`].
     bodies: &'a mut Vec<String>,
+    /// Substitutions' source text, indexed by the number after [`SUB_START`].
+    subs: &'a mut Vec<String>,
+    /// Ranges of `chars` left out of a substitution's source text: comments
+    /// and here-document bodies.
+    skipped: Vec<(usize, usize)>,
 }
 
 /// A simple command's redirections and the input it reads.
 #[derive(Default)]
 struct Io {
-    /// `> out`, `2>&1`, `<<EOF`, `<<< word`, re-quoted.
-    redirections: Vec<String>,
+    /// `> out`, `2>&1`, `<<EOF`, `<<< word`.
+    redirections: Vec<Redirection>,
     /// Here-document tails as written: newline, body, delimiter.
     heredocs: Vec<String>,
     /// Here-document bodies and here-string words: the command's input.
     stdin: Vec<String>,
+    /// The line's substitutions' source text.
+    subs: Vec<String>,
+}
+
+/// One redirection: the operator as written, with the space after it if any,
+/// and its target word.
+struct Redirection {
+    operator: String,
+    target: String,
+    /// False for a here-document delimiter, which is kept as written.
+    quote: bool,
 }
 
 impl Scanner<'_> {
@@ -341,23 +371,21 @@ impl Scanner<'_> {
                 }
                 '"' => at = self.double_quoted(at, &mut current),
                 '`' => at = self.backticks(at, &mut current),
-                '$' if next == Some('(') => {
-                    at = self.scan(at + 2, true);
-                    current.push_str(PLACEHOLDER);
-                }
+                '$' if next == Some('(') => at = self.substitution(at, &mut current),
                 '$' if next == Some('{') => {
                     let end = find(chars, at + 2, '}').unwrap_or(chars.len() - 1);
                     current.extend(&chars[at..=end]);
                     at = end + 1;
                 }
                 '<' | '>' if next == Some('(') && word_start(&current) => {
-                    at = self.scan(at + 2, true);
-                    current.push_str(PLACEHOLDER);
+                    at = self.substitution(at, &mut current);
                 }
                 '#' if word_start(&current) => {
+                    let start = at;
                     while at < chars.len() && chars[at] != '\n' {
                         at += 1;
                     }
+                    self.skipped.push((start, at));
                 }
                 '(' if current.trim().is_empty() => at = self.scan(at + 1, true),
                 ')' if in_paren => {
@@ -386,7 +414,11 @@ impl Scanner<'_> {
                         at += 1;
                     }
                     if ch == '\n' {
+                        let start = at;
                         at = read_heredocs(chars, at, &mut heredocs, self.bodies);
+                        if at > start {
+                            self.skipped.push((start, at));
+                        }
                     }
                 }
                 _ => {
@@ -413,10 +445,7 @@ impl Scanner<'_> {
                     current.push('"');
                     return at + 1;
                 }
-                '$' if chars.get(at + 1) == Some(&'(') => {
-                    at = self.scan(at + 2, true);
-                    current.push_str(PLACEHOLDER);
-                }
+                '$' if chars.get(at + 1) == Some(&'(') => at = self.substitution(at, current),
                 '`' => at = self.backticks(at, current),
                 ch => {
                     current.push(ch);
@@ -434,14 +463,42 @@ impl Scanner<'_> {
             end += if chars[end] == '\\' { 2 } else { 1 };
         }
         let body: Vec<char> = chars[start + 1..end.min(chars.len())].to_vec();
-        Scanner {
+        let mut inner = Scanner {
             chars: &body,
             segments: self.segments,
             bodies: self.bodies,
-        }
-        .scan(0, false);
-        current.push_str(PLACEHOLDER);
+            subs: self.subs,
+            skipped: Vec::new(),
+        };
+        inner.scan(0, false);
+        let source = format!("`{}`", inner.source(0, body.len()));
+        self.mark(source, current);
         end + 1
+    }
+
+    /// Scans the `$(`, `<(` or `>(` substitution at `start`, marks it in
+    /// `current` and returns the index past its `)`.
+    fn substitution(&mut self, start: usize, current: &mut String) -> usize {
+        let end = self.scan(start + 2, true);
+        let source = self.source(start, end);
+        self.mark(source, current);
+        end
+    }
+
+    /// `chars[from..to]` without the skipped ranges inside it.
+    fn source(&self, from: usize, to: usize) -> String {
+        let to = to.min(self.chars.len());
+        (from..to)
+            .filter(|at| !self.skipped.iter().any(|(a, b)| a <= at && at < b))
+            .map(|at| self.chars[at])
+            .collect()
+    }
+
+    fn mark(&mut self, source: String, current: &mut String) {
+        current.push(SUB_START);
+        current.push_str(&self.subs.len().to_string());
+        current.push(SUB_END);
+        self.subs.push(source);
     }
 }
 
@@ -532,6 +589,39 @@ fn without_marks(text: &str) -> String {
     out
 }
 
+/// `text` with each substitution mark replaced by the substitution's source
+/// text from `subs`, or by `$()` without `subs`.
+fn resolve(text: &str, subs: Option<&[String]>) -> String {
+    let mut out = String::new();
+    each_piece(text, |piece| match piece {
+        Piece::Text(text) => out.push_str(text),
+        Piece::Sub(index) => out.push_str(sub_text(index, subs)),
+    });
+    out
+}
+
+enum Piece<'a> {
+    Text(&'a str),
+    Sub(usize),
+}
+
+fn each_piece<'a>(text: &'a str, mut visit: impl FnMut(Piece<'a>)) {
+    let mut rest = text;
+    while let Some(start) = rest.find(SUB_START) {
+        visit(Piece::Text(&rest[..start]));
+        let after = &rest[start + SUB_START.len_utf8()..];
+        let end = after.find(SUB_END).unwrap_or(after.len());
+        visit(Piece::Sub(after[..end].parse().unwrap_or(usize::MAX)));
+        rest = after.get(end + SUB_END.len_utf8()..).unwrap_or("");
+    }
+    visit(Piece::Text(rest));
+}
+
+fn sub_text(index: usize, subs: Option<&[String]>) -> &str {
+    subs.and_then(|subs| subs.get(index))
+        .map_or(PLACEHOLDER, String::as_str)
+}
+
 /// Lists one simple command, words without redirections, and peels its
 /// wrappers; `io` holds the redirections, which every peeled form keeps.
 fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
@@ -559,8 +649,9 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
         emit(out, &words, io);
     }
     let args = &words[1..];
-    if program.contains(['$', '`']) || depth >= MAX_DEPTH {
-        push(&mut out.opaque, words.join(" "));
+    let source = |text: &str| resolve(text, Some(&io.subs));
+    if program.contains(['$', '`', SUB_START]) || depth >= MAX_DEPTH {
+        push(&mut out.opaque, resolve(&words.join(" "), None));
         return;
     }
     let program = program.to_ascii_lowercase();
@@ -573,28 +664,30 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
         };
         for script in scripts {
             if FOREIGN_SHELLS.contains(&program) {
-                push(&mut out.opaque, script.clone());
+                push(&mut out.opaque, resolve(&script, None));
             }
-            parse_into(&script, depth + 1, out);
+            parse_into(&source(&script), depth + 1, out);
         }
         return;
     }
     if OPAQUE_PROGRAMS.contains(&program) {
         if !io.heredocs.is_empty() {
-            let full = with_redirections(&words, io) + &io.heredocs.concat();
-            push(&mut out.commands, full);
+            for subs in forms(&words, io) {
+                let full = with_redirections(&words, io, subs) + &io.heredocs.concat();
+                push(&mut out.commands, full);
+            }
         }
-        push(&mut out.opaque, args.join(" "));
+        push(&mut out.opaque, resolve(&args.join(" "), None));
         for input in &io.stdin {
-            push(&mut out.opaque, input.clone());
+            push(&mut out.opaque, resolve(input, None));
         }
         return;
     }
     match program {
-        "eval" => parse_into(&args.join(" "), depth + 1, out),
+        "eval" => parse_into(&source(&args.join(" ")), depth + 1, out),
         "su" | "script" => {
             if let Some(script) = option_value(args, 'c', "--command") {
-                parse_into(&script, depth + 1, out);
+                parse_into(&source(&script), depth + 1, out);
             }
         }
         "flock" => {
@@ -602,7 +695,7 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
             match rest.get(1).map(String::as_str) {
                 Some("-c" | "--command") => {
                     if let Some(script) = rest.get(2) {
-                        parse_into(script, depth + 1, out);
+                        parse_into(&source(script), depth + 1, out);
                     }
                 }
                 Some(_) => unwrap(rest[1..].to_vec(), io, depth + 1, out),
@@ -611,7 +704,7 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
         }
         "watch" => {
             let rest = skip_options(args, "nd", &["--interval"]);
-            parse_into(&rest.join(" "), depth + 1, out);
+            parse_into(&source(&rest.join(" ")), depth + 1, out);
         }
         "find" => find_exec(args, io, depth, out),
         "git" => {
@@ -619,7 +712,9 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
             if rest.len() != args.len() {
                 let mut normal = vec!["git".to_owned()];
                 normal.extend_from_slice(rest);
-                push(&mut out.commands, render(&normal));
+                for subs in forms(&normal, io) {
+                    push(&mut out.commands, render(&normal, subs));
+                }
             }
         }
         "command"
@@ -637,19 +732,45 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
     }
 }
 
-/// Lists `words` without and, when there are any, with the redirections.
+/// Lists `words` without and, when there are any, with the redirections,
+/// each with `$()` for a substitution and, when there is one, with its source.
 fn emit(out: &mut Line, words: &[String], io: &Io) {
-    push(&mut out.commands, render(words));
-    if !io.redirections.is_empty() {
-        push(&mut out.commands, with_redirections(words, io));
+    for subs in forms(words, io) {
+        push(&mut out.commands, render(words, subs));
+        if !io.redirections.is_empty() {
+            push(&mut out.commands, with_redirections(words, io, subs));
+        }
     }
 }
 
-fn with_redirections(words: &[String], io: &Io) -> String {
-    let mut text = render(words);
+/// `None` for the form with `$()`, then `Some` for the form with each
+/// substitution's source when `words` or the redirections hold one.
+fn forms<'a>(words: &[String], io: &'a Io) -> Vec<Option<&'a [String]>> {
+    let marked = words
+        .iter()
+        .chain(
+            io.redirections
+                .iter()
+                .map(|redirection| &redirection.target),
+        )
+        .any(|word| word.contains(SUB_START));
+    let mut forms = vec![None];
+    if marked {
+        forms.push(Some(io.subs.as_slice()));
+    }
+    forms
+}
+
+fn with_redirections(words: &[String], io: &Io, subs: Option<&[String]>) -> String {
+    let mut text = render(words, subs);
     for redirection in &io.redirections {
         text.push(' ');
-        text.push_str(redirection);
+        text.push_str(&redirection.operator);
+        if redirection.quote {
+            text.push_str(&render_word(&redirection.target, subs));
+        } else {
+            text.push_str(&redirection.target);
+        }
     }
     text
 }
@@ -660,14 +781,47 @@ fn push(list: &mut Vec<String>, text: String) {
     }
 }
 
-fn render(words: &[String]) -> String {
+fn render(words: &[String], subs: Option<&[String]>) -> String {
     words
         .iter()
-        .map(|word| {
-            shlex::try_quote(word).map_or_else(|_| word.clone(), |quoted| quoted.into_owned())
-        })
+        .map(|word| render_word(word, subs))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `word` re-quoted. With `subs`, each substitution is its source text, and
+/// a word that needs quotes around its other text is double-quoted.
+fn render_word(word: &str, subs: Option<&[String]>) -> String {
+    let Some(subs) = subs.filter(|_| word.contains(SUB_START)) else {
+        return quote(&resolve(word, None));
+    };
+    let mut literal = String::new();
+    each_piece(word, |piece| {
+        if let Piece::Text(text) = piece {
+            literal.push_str(text);
+        }
+    });
+    if literal.is_empty() || quote(&literal) == literal {
+        return resolve(word, Some(subs));
+    }
+    let mut out = String::from('"');
+    each_piece(word, |piece| match piece {
+        Piece::Text(text) => {
+            for ch in text.chars() {
+                if "\\\"$`".contains(ch) {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+        }
+        Piece::Sub(index) => out.push_str(sub_text(index, Some(subs))),
+    });
+    out.push('"');
+    out
+}
+
+fn quote(word: &str) -> String {
+    shlex::try_quote(word).map_or_else(|_| word.to_owned(), |quoted| quoted.into_owned())
 }
 
 fn basename(program: &str) -> &str {
@@ -717,16 +871,20 @@ fn split_redirections(words: Vec<String>, bodies: &[String]) -> (Vec<String>, Io
                     .unwrap_or_default();
                 io.heredocs.push(format!("\n{body}{delimiter}"));
                 io.stdin.push(body);
-                delimiter.to_owned()
+                (delimiter.to_owned(), false)
             }
             None => {
                 if *op == "<<<" {
                     io.stdin.push(target.clone());
                 }
-                render(std::slice::from_ref(&target))
+                (target, true)
             }
         };
-        io.redirections.push(format!("{written}{joined}{target}"));
+        io.redirections.push(Redirection {
+            operator: format!("{written}{joined}"),
+            target: target.0,
+            quote: target.1,
+        });
     }
     (kept, io)
 }

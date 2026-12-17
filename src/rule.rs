@@ -13,6 +13,8 @@ const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
 const GLOBS_ONLY_FOR_DIFF: &str = "when_changed and require_changed are only for engine = \"diff\"";
 const STEER_FIXTURE_EXTENSION: &str = "json";
+pub const ON_OPAQUE_PLACE: &str =
+    "on_opaque belongs in the rule's [steer] table, next to action; see docs/steer.md";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -272,9 +274,27 @@ pub fn load_rule(dir: &Path) -> Result<Rule> {
     let file = dir.join(RULE_FILE);
     let text =
         std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let raw: RawRule =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
+    let raw: RawRule = toml::from_str(&text)
+        .map_err(|error| misplaced_on_opaque(&text, error))
+        .with_context(|| format!("parsing {}", file.display()))?;
     build_rule(dir, &file, raw)
+}
+
+/// `error`, named with where `on_opaque` goes when the rule sets it outside
+/// its `[steer]` table.
+fn misplaced_on_opaque(text: &str, error: toml::de::Error) -> anyhow::Error {
+    let misplaced = toml::from_str::<toml::Table>(text).is_ok_and(|table| {
+        table.contains_key("on_opaque")
+            || table
+                .get("steer")
+                .and_then(|steer| steer.get("trigger"))
+                .is_some_and(|trigger| trigger.get("on_opaque").is_some())
+    });
+    if misplaced {
+        anyhow::Error::new(error).context(ON_OPAQUE_PLACE)
+    } else {
+        error.into()
+    }
 }
 
 /// The parts of a diff rule that replay and the checker evaluate.
