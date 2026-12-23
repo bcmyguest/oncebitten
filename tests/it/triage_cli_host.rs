@@ -5,8 +5,12 @@ use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use oncebitten::capture::DAY_MS;
+use oncebitten::proposals;
+use oncebitten::store::{NewEvent, Store, TriageOutcome};
+use oncebitten::{evidence, signal};
 use serde_json::Value;
 use support::{both, code, stdout, Repo};
 use tempfile::TempDir;
@@ -14,6 +18,8 @@ use tempfile::TempDir;
 const CORRECTION: &str = "No, stop.\n\"Don't\" run 100% of ^ & | the \"suite\".\nTry again.";
 const HOOKS_OFF: &str = r#"{"disableAllHooks": true}"#;
 const REPLY: &str = r#"{"type":"result","is_error":false,"structured_output":{"repeatable":true,"user_correction":true,"root_cause":"The agent ignored an explicit stop request.","proposed_fix_kind":"none","generality":"general"}}"#;
+const LIMIT_REPLY: &str =
+    r#"{"type":"result","is_error":true,"result":"You've hit your weekly limit"}"#;
 const BACKGROUND_OFF: &str = "[triage]\nbackground = false\n";
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -406,4 +412,199 @@ fn a_prompt_draft_that_fails_validation_could_not_run_and_writes_nothing() {
         assert!(!rules_dir(&repo).exists(), "{why}");
         assert!(list_line(&repo, &env, &id).contains("finding"), "{why}");
     }
+}
+
+fn events_db(repo: &Repo) -> PathBuf {
+    let dir = repo.root.path().join("data").join("oncebitten");
+    fs::create_dir_all(&dir).unwrap();
+    dir.join("events.db")
+}
+
+/// A failure cluster per command in the repository at `root`, each left behind
+/// by a spent budget on an earlier day.
+fn queue_commands(store: &Store, root: &Path, commands: &[&str]) {
+    for command in commands {
+        for session in ["q1", "q2"] {
+            let event = NewEvent {
+                ts: queued_at(),
+                host: "claude".into(),
+                session_id: format!("{session} {command}"),
+                repo: Some(root.to_string_lossy().into_owned()),
+                kind: signal::KIND_TOOL_ERROR.into(),
+                tool: Some("Bash".into()),
+                summary: (*command).into(),
+            };
+            store
+                .record(&event, &signal::derive(&event, &[]))
+                .unwrap()
+                .unwrap();
+        }
+    }
+    for cluster in evidence::load(store).unwrap() {
+        let known = store.budget_skipped().unwrap();
+        if !known.iter().any(|run| run.cluster == cluster.id) {
+            store
+                .record_triage(
+                    &cluster.id,
+                    Some("claude"),
+                    queued_at(),
+                    TriageOutcome::SkippedBudget,
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// Two days ago: before today's budget, inside the evidence lifetime.
+fn queued_at() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_millis() as i64 - 2 * DAY_MS
+}
+
+/// Runs started in the repository at `root` in the last day.
+fn started(store: &Store, root: &Path) -> i64 {
+    let runs =
+        proposals::runs_by_repo(store, &evidence::load(store).unwrap(), queued_at() + DAY_MS)
+            .unwrap();
+    runs.get(&proposals::repo_key(root)).copied().unwrap_or(0)
+}
+
+fn plain_repo(repo: &Repo, name: &str) -> PathBuf {
+    let root = repo.root.path().join(name);
+    fs::create_dir_all(root.join(".git")).unwrap();
+    root
+}
+
+fn capture_prompt(repo: &Repo, env: &HostEnv, cwd: &Path) {
+    let session = cwd.to_string_lossy();
+    let payload = prompt_payload(&session, cwd, "Add a test for the parser.");
+    let out = repo.run_with_stdin(&["capture", "--host", "claude"], &env.pairs(), &payload);
+    assert_eq!(code(&out), 0, "{}", both(&out));
+}
+
+#[test]
+fn the_days_runs_are_shared_between_repositories() {
+    let repo = Repo::new();
+    write_user_config(&repo, "[triage]\nmax_per_day = 4\n");
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let small = plain_repo(&repo, "small");
+    let busy = ["cargo doc", "npm publish", "go vet", "make lint", "tox run"];
+    queue_commands(&store, &repo.project(), &busy);
+    queue_commands(&store, &small, &["bun install", "deno check"]);
+
+    capture_prompt(&repo, &host.env(), &repo.project());
+
+    assert_eq!(started(&store, &repo.project()), 2);
+    assert_eq!(started(&store, &small), 2);
+}
+
+#[test]
+fn a_repository_that_turned_background_triage_off_is_not_started_from_another() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let off = plain_repo(&repo, "off");
+    fs::create_dir_all(off.join(".oncebitten")).unwrap();
+    fs::write(off.join(".oncebitten/config.toml"), BACKGROUND_OFF).unwrap();
+    let on = plain_repo(&repo, "on");
+    queue_commands(&store, &off, &["cargo doc"]);
+    queue_commands(&store, &on, &["npm publish"]);
+
+    capture_prompt(&repo, &host.env(), &repo.project());
+
+    assert_eq!(started(&store, &off), 0);
+    assert_eq!(started(&store, &on), 1);
+}
+
+#[test]
+fn a_deleted_worktrees_queue_moves_to_its_main_repository() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let tree = repo.root.path().join("tree");
+    repo.git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    capture_prompt(&repo, &host.env(), &tree);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    queue_commands(&store, &tree, &["cargo doc"]);
+    fs::remove_dir_all(&tree).unwrap();
+
+    capture_prompt(&repo, &host.env(), &plain_repo(&repo, "other"));
+
+    assert_eq!(started(&store, &repo.project()), 1);
+}
+
+#[test]
+fn capture_succeeds_when_the_worktree_table_cannot_be_written() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let env = host.env();
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let tree = repo.root.path().join("tree");
+    repo.git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let db = events_db(&repo);
+    drop(Store::open(&db).unwrap());
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE worktrees; \
+             CREATE VIEW worktrees AS SELECT 'a' AS path, 'b' AS main;",
+        )
+        .unwrap();
+    queue_commands(&Store::open(&db).unwrap(), &tree, &["cargo doc"]);
+
+    capture_prompt(&repo, &env, &tree);
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(started(&store, &repo.project()), 1);
+}
+
+#[test]
+fn a_usage_limit_is_reported_and_stops_further_background_runs() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(LIMIT_REPLY);
+    let env = host.env();
+    assert_eq!(code(&capture_correction(&repo, &env)), 0);
+    let note = wait_for_failure_note(&repo, &env, "hit your weekly limit");
+    assert!(
+        note.contains("background triage waits for claude"),
+        "{note}"
+    );
+    assert!(!note.contains("triage failed"), "{note}");
+
+    let store = Store::open(&events_db(&repo)).unwrap();
+    queue_commands(&store, &repo.project(), &["cargo doc"]);
+    let before = started(&store, &repo.project());
+    capture_prompt(&repo, &env, &repo.project());
+    assert_eq!(started(&store, &repo.project()), before);
+}
+
+#[test]
+fn a_cluster_the_limit_refused_goes_behind_one_it_has_not() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(LIMIT_REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let small = plain_repo(&repo, "small");
+    queue_commands(&store, &small, &["cargo doc"]);
+    let refused = store.budget_skipped().unwrap().remove(0).cluster;
+    store
+        .record_triage_failure(
+            &refused,
+            Some("claude"),
+            queued_at(),
+            "claude reported an error: You've hit your weekly limit",
+        )
+        .unwrap();
+    queue_commands(&store, &repo.project(), &["npm publish", "go vet"]);
+
+    capture_prompt(&repo, &host.env(), &repo.project());
+
+    assert_eq!(started(&store, &small), 0);
+    assert_eq!(started(&store, &repo.project()), 1);
 }

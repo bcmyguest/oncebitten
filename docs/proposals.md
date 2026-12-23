@@ -122,7 +122,7 @@ On claude and codex the steer hook answers `SessionStart` with the count and ids
 
 ## Background triage
 
-When `capture` records an event that brings a cluster to its threshold (see [evidence.md](evidence.md)), it starts `oncebitten triage <id> --queue` detached in the event's repo and returns at once. The capturing host is asked when it has a configured target; otherwise the `triage.default` target. Background triage:
+When `capture` records an event that brings a cluster to its threshold (see [evidence.md](evidence.md)), it starts `oncebitten triage <id> --queue` detached in the event's repository, or in the main checkout when the event ran in a linked worktree, and returns at once. A session in a worktree sees the main checkout's proposals. The capturing host is asked when it has a configured target; otherwise the `triage.default` target. Background triage:
 
 - takes a per-cluster lock in the store, so one triage per cluster runs; a lock older than 30 minutes is taken over;
 - skips a cluster that is already queued or rejected without asking the host;

@@ -87,6 +87,7 @@ mod triage_draft;
 mod triage_flow;
 mod triage_gate;
 mod triage_host;
+mod triage_limit;
 mod triage_prompt_cut;
 mod triage_proof;
 mod triage_run;
