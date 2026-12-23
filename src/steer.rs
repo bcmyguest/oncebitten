@@ -14,10 +14,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::config::{Inputs, Platform};
+use crate::config::{self, Inputs, Platform};
 use crate::fires;
 use crate::host::{self, Boundary, Host};
-use crate::proposals;
+use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
 use crate::rule::{Action, At, Check, OnOpaque, Status, Steer, Trigger};
@@ -509,28 +509,57 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
 }
 
 fn session_start(inputs: &Inputs) -> Result<Option<String>> {
-    let waiting = proposals::waiting_here(inputs)?;
-    if waiting.is_empty() {
-        return Ok(None);
+    let mut output = Map::new();
+    if let Some(problem) = load_problem(inputs) {
+        output.insert("systemMessage".into(), json!(problem));
     }
+    match proposals::waiting_here(inputs) {
+        Ok(waiting) if waiting.is_empty() => {}
+        Ok(waiting) => {
+            output.insert(
+                "hookSpecificOutput".into(),
+                json!({
+                    "hookEventName": "SessionStart",
+                    "additionalContext": waiting_notice(&waiting),
+                }),
+            );
+        }
+        Err(error) => eprintln!("oncebitten steer: {error:#}"),
+    }
+    Ok((!output.is_empty()).then(|| Value::Object(output).to_string()))
+}
+
+/// One line for the user when this repository's rules do not all load.
+fn load_problem(inputs: &Inputs) -> Option<String> {
+    config::repo_root(&inputs.cwd)?;
+    let (state, errors) = match rules::load_skipping_broken(inputs) {
+        Ok((_, skipped)) if skipped.is_empty() => return None,
+        Ok((_, skipped)) => (format!("skipped {} rule(s)", skipped.len()), skipped),
+        Err(Failure::Invalid(errors)) => ("no rule runs".to_owned(), errors),
+        Err(Failure::CouldNotRun(error)) => ("no rule runs".to_owned(), vec![error]),
+    };
+    let first = format!("{:#}", errors.first()?);
+    Some(format!(
+        "oncebitten {}: {state} in this repository: {}. Run `oncebitten doctor`.",
+        env!("CARGO_PKG_VERSION"),
+        first
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+    ))
+}
+
+fn waiting_notice(waiting: &[ProposalRow]) -> String {
     let ids: Vec<&str> = waiting.iter().map(|row| row.cluster.as_str()).collect();
-    let context = format!(
+    format!(
         "oncebitten: {} rule suggestion(s) wait for review in this repository. Tell the user, \
          show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `oncebitten proposals accept <id>` or \
          `oncebitten proposals reject <id> --reason <text>`. Ids: {}",
         ids.len(),
         ids.join(", ")
-    );
-    Ok(Some(
-        json!({
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": context,
-            }
-        })
-        .to_string(),
-    ))
+    )
 }
 
 fn at_cwd(inputs: &Inputs, cwd: Option<&str>) -> Inputs {

@@ -149,7 +149,8 @@ pub fn plugin_installed(
         Host::Claude => claude_plugin(
             &dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude"),
             project,
-        ),
+        )
+        .is_some(),
         Host::Codex => codex_plugin(&dir_var(vars, CODEX_HOME_VAR, home, ".codex")),
         Host::Copilot => copilot_plugin(&home.join(".copilot")),
         Host::Cursor => cursor_plugin(&home.join(".cursor")),
@@ -175,29 +176,42 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
+/// The id and version of the Claude Code plugin; the other hosts' records name
+/// no version.
+pub fn claude_plugin_version(
+    home: &Path,
+    project: &Path,
+    vars: &BTreeMap<String, String>,
+) -> Option<(String, String)> {
+    let dir = dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude");
+    let (id, entry) = claude_plugin(&dir, project)?;
+    Some((id, entry["version"].as_str()?.to_owned()))
+}
+
 /// `plugins/installed_plugins.json` lists `oncebitten@<marketplace>` at user
 /// scope or for this project, and `settings.json` does not disable it.
-fn claude_plugin(dir: &Path, project: &Path) -> bool {
-    let Some(installed) = read_json(&dir.join("plugins").join("installed_plugins.json")) else {
-        return false;
-    };
+fn claude_plugin(dir: &Path, project: &Path) -> Option<(String, Value)> {
+    let installed = read_json(&dir.join("plugins").join("installed_plugins.json"))?;
     let disabled = read_json(&dir.join("settings.json"))
         .and_then(|settings| settings["enabledPlugins"].as_object().cloned())
         .unwrap_or_default();
-    installed["plugins"].as_object().is_some_and(|plugins| {
-        plugins.iter().any(|(id, entries)| {
-            id.starts_with(PLUGIN_ID_PREFIX)
-                && disabled.get(id) != Some(&Value::Bool(false))
-                && entries.as_array().is_some_and(|entries| {
-                    entries
-                        .iter()
-                        .any(|entry| match entry["projectPath"].as_str() {
-                            Some(path) => Path::new(path) == project,
-                            None => true,
-                        })
-                })
+    installed["plugins"]
+        .as_object()?
+        .iter()
+        .filter(|(id, _)| {
+            id.starts_with(PLUGIN_ID_PREFIX) && disabled.get(*id) != Some(&Value::Bool(false))
         })
-    })
+        .find_map(|(id, entries)| {
+            let entry =
+                entries
+                    .as_array()?
+                    .iter()
+                    .find(|entry| match entry["projectPath"].as_str() {
+                        Some(path) => Path::new(path) == project,
+                        None => true,
+                    })?;
+            Some((id.clone(), entry.clone()))
+        })
 }
 
 /// `config.toml` has `[plugins."oncebitten@<marketplace>"]` without `enabled = false`.

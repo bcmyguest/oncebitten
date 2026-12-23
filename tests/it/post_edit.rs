@@ -60,6 +60,24 @@ fn claude_write_of_a_bad_file_blocks_with_the_rule_id_and_line() {
 }
 
 #[test]
+fn an_unknown_example_in_the_config_leaves_the_other_rules_running() {
+    let repo = utcnow_repo();
+    repo.write(
+        ".oncebitten/config.toml",
+        "[rules]\nuse_examples = [\"no-such-example\"]\n",
+    );
+    repo.write("src/app.py", BAD);
+
+    let output = parsed(&post_edit(
+        &repo,
+        "claude",
+        &claude_write(&repo, "src/app.py"),
+    ));
+
+    assert_eq!(output["decision"], "block", "{output}");
+}
+
+#[test]
 fn claude_write_of_the_fixed_file_prints_nothing() {
     let repo = utcnow_repo();
     repo.write("src/app.py", FIXED);

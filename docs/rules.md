@@ -28,6 +28,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `description` | yes | text |
 | `mode` | yes | `block`, `steer`. `block` rules run in `check` and `gate`; `steer` rules run only in agent hooks (see [steer.md](steer.md)). |
 | `status` | yes | `proposed`, `active`, `retired`; only `active` runs (see [lifecycle.md](lifecycle.md)) |
+| `checkout` | no | `main`: the rule runs in the main checkout and not in a linked worktree; default everywhere. `gate pr` and `--ci` ignore the key |
 | `retired_reason` | no | non-empty text; `rules retire` writes it |
 | `engine` | yes | `ast-grep`, `native`, `diff`, `judge`, `steer` (`steer` only with `mode = "steer"`, `judge` only with `mode = "block"`) |
 | `language` | no | text |
@@ -234,6 +235,8 @@ Without flags, `init` asks whether to use personal mode, prints the files it wou
 ## Local rules
 
 `.oncebitten/rules.local/<id>/` is your own rule layer. The rule directory format is the same as a project rule's. `rules sync` and a triage draft write add `rules.local/` and `baseline.local.json` to `.oncebitten/.gitignore`, so neither is committed. A source named `local` is a config error: the name is reserved.
+
+A linked git worktree also uses the main checkout's local rules and `baseline.local.json`. When both hold a rule with one id, the worktree's own copy wins. `rules retire`, `rules rollback` and `replay` run in the worktree change the main checkout's copy of such a rule. Give a rule that protects the main checkout itself, such as "never rebase here", `checkout = "main"`; oncebitten versions without that key reject the rule file, so upgrade every machine and CI job before you commit a rule that uses it. A local rule of the main checkout that does not load also fails `check`, `rules list` and `gate pre-push` in its worktrees.
 
 Local rules add to the shared ones. A local rule with a bare id equal to a project or source rule's id is dropped without an error; the shared rule wins. A local rule may set `overrides = "<source>/<id>"` exactly as a project rule may, and then the local rule wins; the override rescues a bare-id clash only when it names a rule with the local rule's own id. A kept local rule shadows a same-id shipped example, as a project rule does.
 

@@ -80,17 +80,21 @@ pub fn scan_file(
     if check::without_rule_dirs(vec![rel.clone()]).is_empty() || ignored(&inputs, &repo, &rel)? {
         return Ok(None);
     }
-    let mut rules = rules::load(&inputs, false).map_err(|failure| match failure {
-        Failure::Invalid(errors) => anyhow!(
-            "{}",
-            errors
-                .iter()
-                .map(|error| format!("{error:#}"))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ),
-        Failure::CouldNotRun(error) => error,
-    })?;
+    let (mut rules, dropped) =
+        rules::load_skipping_broken(&inputs).map_err(|failure| match failure {
+            Failure::Invalid(errors) => anyhow!(
+                "{}",
+                errors
+                    .iter()
+                    .map(|error| format!("{error:#}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            Failure::CouldNotRun(error) => error,
+        })?;
+    for error in dropped {
+        eprintln!("oncebitten: skipped rule: {error:#}");
+    }
     rules.retain(|resolved| check::runs(resolved, false));
     rules.sort_by_key(|resolved| cost(&resolved.rule.check));
     let baseline = baseline::read_all(&repo, false)?;
