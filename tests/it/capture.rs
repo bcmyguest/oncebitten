@@ -309,6 +309,17 @@ fn hook_redelivery_of_one_tool_use_is_stored_once() {
 }
 
 #[test]
+fn a_first_prompt_redelivered_after_it_is_stored_is_kept_once() {
+    let data = TempDir::new().unwrap();
+    let db = data.path().join("events.db");
+    let payload = prompt_payload("s1", "No, stop");
+    run("claude", &payload, &db, 1).unwrap();
+    run("claude", &payload, &db, 2).unwrap();
+    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "signals"), 0);
+}
+
+#[test]
 fn two_hook_scopes_delivering_one_prompt_store_it_once() {
     let home = TempDir::new().unwrap();
     let payload = prompt_payload("s1", "No, stop");
