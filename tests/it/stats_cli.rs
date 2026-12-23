@@ -10,7 +10,7 @@ use oncebitten::proposals::{self, Recorded};
 use oncebitten::replay::Verdict;
 use oncebitten::rule::Rule;
 use oncebitten::signal;
-use oncebitten::store::{NewEvent, Store};
+use oncebitten::store::{NewEvent, Store, TriageOutcome};
 use oncebitten::triage::verdict;
 use serde_json::Value;
 use support::{both, code, stdout, Repo};
@@ -227,4 +227,94 @@ fn accepted_counts_only_queue_drafts_and_says_so() {
     let text = stdout(&repo.run(&["stats"], &[]));
     assert!(text.contains("accepted from queue"), "{text}");
     assert!(text.contains("rules list"), "{text}");
+}
+
+/// Captures `command` failing in two sessions, so its cluster reaches the
+/// threshold. Returns the cluster id.
+fn failing_cluster(repo: &Repo, store: &Store, command: &str) -> String {
+    let mut last = 0;
+    for session in ["s1", "s2"] {
+        let event = NewEvent {
+            ts: 1,
+            host: "claude".into(),
+            session_id: format!("{session} {command}"),
+            repo: Some(repo.project().to_string_lossy().into_owned()),
+            kind: signal::KIND_TOOL_ERROR.into(),
+            tool: Some("Bash".into()),
+            summary: command.into(),
+        };
+        let signals = signal::derive(&event, &[]);
+        last = store.record(&event, &signals).unwrap().unwrap();
+    }
+    let clusters = evidence::load(store).unwrap();
+    let found = clusters
+        .iter()
+        .find(|c| c.occurrences.iter().any(|o| o.event.id == last));
+    found.unwrap().id.clone()
+}
+
+#[test]
+fn stats_shows_triage_runs_and_where_undrafted_clusters_stopped() {
+    let repo = committed_repo();
+    std::fs::create_dir_all(db(&repo).parent().unwrap()).unwrap();
+    let store = Store::open(&db(&repo)).unwrap();
+    let cluster = |command: &str| failing_cluster(&repo, &store, command);
+    let host = Some("claude");
+
+    cluster("cargo doc");
+    let budget = cluster("npm publish");
+    store
+        .record_triage(&budget, host, 5, TriageOutcome::SkippedBudget)
+        .unwrap();
+    let limit = cluster("go vet");
+    let refused = "claude reported an error: You've hit your weekly limit";
+    store
+        .record_triage_failure(&limit, host, 5, refused)
+        .unwrap();
+    let error = cluster("make lint");
+    store
+        .record_triage(&error, host, 4, TriageOutcome::SkippedBudget)
+        .unwrap();
+    store
+        .record_triage_failure(&error, host, 5, "timed out")
+        .unwrap();
+    let running = cluster("tox run");
+    store
+        .record_triage(&running, host, 5, TriageOutcome::Started)
+        .unwrap();
+    let answered = cluster("bun install");
+    store
+        .record_triage(&answered, host, 5, TriageOutcome::Started)
+        .unwrap();
+    let mut finding = verdict::parse_answer(ANSWER).unwrap();
+    finding.draft = None;
+    let clusters = evidence::load(&store).unwrap();
+    let found = evidence::find(&clusters, &answered).unwrap();
+    proposals::record(&store, &inputs(&repo), found, &finding, &no_sandbox, 10).unwrap();
+
+    let report = stats_json(&repo, &[]);
+    let failure = row(&report, "failure");
+    assert_eq!(failure["clusters_at_threshold"], 6, "{report}");
+    assert_eq!(failure["triage_runs"], 4, "{report}");
+    let stopped = serde_json::json!({
+        "never_run": 1, "budget": 1, "usage_limit": 1,
+        "error": 1, "no_answer": 1, "no_draft": 1,
+    });
+    assert_eq!(failure["not_drafted"], stopped, "{report}");
+
+    let text = stdout(&repo.run(&["stats"], &[]));
+    let line = "not drafted           1 never run, 1 budget, 1 usage limit, 1 error, 1 no answer yet, 1 no rule";
+    assert!(text.contains(line), "{text}");
+}
+
+#[test]
+fn stats_reads_a_store_from_before_triage_runs_were_recorded() {
+    let repo = committed_repo();
+    propose(&repo);
+    rusqlite::Connection::open(db(&repo))
+        .unwrap()
+        .execute_batch("DROP TABLE triage_runs;")
+        .unwrap();
+    let report = stats_json(&repo, &[]);
+    assert_eq!(row(&report, "failure")["triage_runs"], Value::Null);
 }
