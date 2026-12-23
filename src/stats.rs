@@ -1,17 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use serde::Serialize;
 
 use crate::evidence::{self, Cluster, CLASS_FAILURE};
 use crate::signal::{REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION};
-use crate::store::{Decision, Kind, Rejection, SignalRow, State, Store};
+use crate::store::{
+    Decision, Kind, Rejection, SignalRow, State, Store, TriageOutcome, TRIAGE_LIMITED_PREFIX,
+};
 
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOT_RECORDED: &str = "n/a";
 const ACCEPTED_NOTE: &str =
     "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
+const SKIPPED_PREFIX: &str = "skipped:";
 const UNKNOWN_CLASS: &str = "unknown";
 pub const VERSION_DIFFERS: &str =
     "store version differs from this build; stats left the store unchanged";
@@ -25,14 +28,25 @@ const ROWS: [(&str, &[&str]); 5] = [
     (UNKNOWN_CLASS, &[]),
 ];
 
-/// One funnel row. `triage_runs` is `None`: the funnel does not read the
-/// `triage_runs` table yet.
+/// Undecided clusters at the threshold without a rule draft, by where each stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NotDrafted {
+    pub never_run: usize,
+    pub budget: usize,
+    pub usage_limit: usize,
+    pub error: usize,
+    pub no_answer: usize,
+    pub no_draft: usize,
+}
+
+/// One funnel row. `triage_runs` is `None` when the store holds no run of the class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub kind: &'static str,
     pub signals_captured: usize,
     pub clusters_at_threshold: usize,
     pub triage_runs: Option<usize>,
+    pub not_drafted: NotDrafted,
     pub drafts: usize,
     pub proven: usize,
     pub accepted: usize,
@@ -53,11 +67,53 @@ impl Row {
             signals_captured: 0,
             clusters_at_threshold: 0,
             triage_runs: None,
+            not_drafted: NotDrafted::default(),
             drafts: 0,
             proven: 0,
             accepted: 0,
             rejected: 0,
             waiting: 0,
+        }
+    }
+}
+
+impl NotDrafted {
+    /// Counts one cluster by its latest triage outcome.
+    fn count(&mut self, answered: bool, outcome: Option<&str>) {
+        let stop = match outcome {
+            _ if answered => &mut self.no_draft,
+            None => &mut self.never_run,
+            Some(o) if o == TriageOutcome::Started.as_str() => &mut self.no_answer,
+            Some(o) if o == TriageOutcome::SkippedBudget.as_str() => &mut self.budget,
+            Some(o)
+                if o == TriageOutcome::SkippedLimit.as_str()
+                    || o.starts_with(TRIAGE_LIMITED_PREFIX) =>
+            {
+                &mut self.usage_limit
+            }
+            Some(_) => &mut self.error,
+        };
+        *stop += 1;
+    }
+
+    fn text(&self) -> String {
+        let stops = [
+            (self.never_run, "never run"),
+            (self.budget, "budget"),
+            (self.usage_limit, "usage limit"),
+            (self.error, "error"),
+            (self.no_answer, "no answer yet"),
+            (self.no_draft, "no rule"),
+        ];
+        let counted: Vec<String> = stops
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, label)| format!("{count} {label}"))
+            .collect();
+        if counted.is_empty() {
+            "0".to_owned()
+        } else {
+            counted.join(", ")
         }
     }
 }
@@ -113,12 +169,34 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
             report.kinds[index].signals_captured += 1;
         }
     }
+    let mut latest: HashMap<String, String> = HashMap::new();
+    for (cluster, ts, outcome) in store.triage_outcomes()? {
+        let class = classes.get(&cluster).copied().unwrap_or(UNKNOWN_CLASS);
+        if let Some(index) = row_index(class) {
+            let runs = report.kinds[index].triage_runs.get_or_insert(0);
+            *runs += usize::from(within(ts) && !outcome.starts_with(SKIPPED_PREFIX));
+        }
+        latest.insert(cluster, outcome);
+    }
+    let proposals = store.proposals()?;
+    let queued: HashMap<&str, Kind> = proposals
+        .iter()
+        .map(|row| (row.cluster.as_str(), row.kind))
+        .collect();
     for cluster in clusters.iter().filter(|c| reached(c)) {
-        if let Some(index) = row_index(cluster.class) {
-            report.kinds[index].clusters_at_threshold += 1;
+        let Some(index) = row_index(cluster.class) else {
+            continue;
+        };
+        let row = &mut report.kinds[index];
+        row.clusters_at_threshold += 1;
+        let answer = queued.get(cluster.id.as_str()).copied();
+        let decided = cluster.decision.is_some() || cluster.rejection.is_some();
+        if !decided && answer != Some(Kind::Proposal) {
+            let outcome = latest.get(&cluster.id).map(String::as_str);
+            row.not_drafted.count(answer.is_some(), outcome);
         }
     }
-    for proposal in store.proposals()? {
+    for proposal in proposals {
         if proposal.kind != Kind::Proposal || !within(proposal.ts) {
             continue;
         }
@@ -143,8 +221,8 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
     Ok(report)
 }
 
-/// The report as plain text: one block per mistake class, `n/a` for a stage
-/// the store does not record.
+/// The report as plain text: one block per mistake class, `n/a` for triage runs
+/// when the store holds none of the class.
 pub fn text(report: &Report) -> String {
     let window = match report.since_days {
         Some(days) => format!("window: last {days} days"),
@@ -168,6 +246,7 @@ pub fn text(report: &Report) -> String {
             let value = count.map_or(NOT_RECORDED.to_owned(), |count| count.to_string());
             lines.push(format!("  {label:<22}{value}"));
         }
+        lines.push(format!("  {:<22}{}", "not drafted", row.not_drafted.text()));
     }
     lines.push(String::new());
     lines.push(ACCEPTED_NOTE.to_owned());

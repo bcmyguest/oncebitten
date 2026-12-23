@@ -1,17 +1,38 @@
+use std::collections::HashSet;
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use oncebitten::capture::{run, run_with};
+use oncebitten::capture::{run, run_with, DAY_MS};
+use oncebitten::config::Triggers;
+use oncebitten::signal::{Signal, KIND_PROMPT, USER_CORRECTION};
+use oncebitten::store::{NewEvent, Store, TriageOutcome};
+use oncebitten::{evidence, proposals};
 use tempfile::TempDir;
 
+/// Counts from a store after months of daily use.
+const BACKLOG_CLUSTERS: usize = 585;
+const BACKLOG_REPOS: usize = 10;
+const CAPTURE_ROUNDS: usize = 5;
+const CAPTURE_ALLOWANCE: Duration = Duration::from_millis(20);
+/// Fits a debug build on a slow runner, yet fails a capture that rescans the backlog per cluster.
+const BACKLOG_ALLOWANCE: Duration = Duration::from_millis(100);
+/// Held while timing, so the two timing tests do not slow each other.
+static TIMING: Mutex<()> = Mutex::new(());
 const BIN: &str = env!("CARGO_BIN_EXE_oncebitten");
 
 fn prompt_payload(session: &str, prompt: &str) -> String {
     format!(
         r#"{{"session_id":"{session}","cwd":"/nowhere","hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#
     )
+}
+
+fn open_session(session: &str, db: &Path) {
+    let opening = prompt_payload(session, "Add a test for the parser.");
+    run("claude", &opening, db, 1).unwrap();
 }
 
 fn count(db: &Path, table: &str) -> i64 {
@@ -55,8 +76,9 @@ fn events_db(home: &Path) -> std::path::PathBuf {
 fn run_records_the_event_and_its_signals() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run("claude", &prompt_payload("s1", "No, stop"), &db, 5).unwrap();
-    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "events"), 2);
     assert_eq!(count(&db, "signals"), 1);
 }
 
@@ -157,33 +179,110 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[samples.len() / 2]
 }
 
+/// Each round compares its captures with the spawns timed beside them, and most
+/// rounds must pass: other tests running at the same time slow single rounds.
+fn assert_captures_stay_near_spawn_cost(home: &Path, allowance: Duration) {
+    let stored = events_db(home)
+        .exists()
+        .then(|| count(&events_db(home), "events"));
+    let mut rounds = Vec::new();
+    for round in 0..CAPTURE_ROUNDS {
+        let mut captures = Vec::new();
+        let mut baselines = Vec::new();
+        for i in 0..100 / CAPTURE_ROUNDS {
+            baselines.push(timed_noop());
+            let payload = prompt_payload("s1", &format!("prompt {round} {i}"));
+            let start = Instant::now();
+            let out = capture(home, "claude", &payload, None);
+            captures.push(start.elapsed());
+            assert!(out.status.success());
+        }
+        let limit = median(baselines) * 3 + allowance;
+        rounds.push((median(captures), limit));
+    }
+    let added = count(&events_db(home), "events") - stored.unwrap_or(0);
+    assert_eq!(added, 100);
+    let passed = rounds.iter().filter(|(capture, limit)| capture < limit);
+    assert!(
+        passed.count() > CAPTURE_ROUNDS / 2,
+        "the median capture exceeds its limit in most rounds: {rounds:?}"
+    );
+}
+
+/// Waiting clusters spread over repositories while claude is out of usage: the
+/// capture reads them all and starts nothing.
+fn fill_backlog(home: &Path) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let store = Store::open(&events_db(home)).unwrap();
+    for repo in 0..BACKLOG_REPOS {
+        fs::create_dir_all(home.join(format!("repo{repo}/.git"))).unwrap();
+    }
+    for n in 0..BACKLOG_CLUSTERS {
+        let event = NewEvent {
+            ts: now - DAY_MS + n as i64,
+            host: "claude".into(),
+            session_id: format!("old{n}"),
+            repo: Some(
+                home.join(format!("repo{}", n % BACKLOG_REPOS))
+                    .display()
+                    .to_string(),
+            ),
+            kind: KIND_PROMPT.into(),
+            tool: None,
+            summary: format!("No, not that, use option {n}"),
+        };
+        let correction = Signal {
+            kind: USER_CORRECTION,
+            detail: "no".into(),
+        };
+        store.record(&event, &[correction]).unwrap();
+    }
+    let clusters = evidence::load(&store).unwrap();
+    for cluster in &clusters {
+        store
+            .record_triage(
+                &cluster.id,
+                Some("claude"),
+                now - DAY_MS,
+                TriageOutcome::SkippedBudget,
+            )
+            .unwrap();
+    }
+    let refused = "could not run: claude reported an error: You've hit your weekly limit";
+    store
+        .record_triage_failure(&clusters[0].id, Some("claude"), now, refused)
+        .unwrap();
+    assert!(store.usage_paused("claude", now).unwrap());
+    let due = proposals::pickup(&store, &clusters, &|_| Some(Triggers::default())).unwrap();
+    let repos: HashSet<_> = due.iter().map(|item| &item.repo).collect();
+    assert_eq!((due.len(), repos.len()), (BACKLOG_CLUSTERS, BACKLOG_REPOS));
+}
+
 #[test]
 fn one_hundred_captures_stay_near_process_spawn_cost() {
+    let _turn = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     let home = TempDir::new().unwrap();
-    let mut captures = Vec::new();
-    let mut baselines = Vec::new();
-    for i in 0..100 {
-        baselines.push(timed_noop());
-        let payload = prompt_payload("s1", &format!("prompt {i}"));
-        let start = Instant::now();
-        let out = capture(home.path(), "claude", &payload, None);
-        captures.push(start.elapsed());
-        assert!(out.status.success());
-    }
-    assert_eq!(count(&events_db(home.path()), "events"), 100);
-    let (capture_median, baseline_median) = (median(captures), median(baselines));
-    eprintln!("median capture {capture_median:?}, median spawn baseline {baseline_median:?}");
-    let limit = baseline_median * 3 + Duration::from_millis(20);
-    assert!(
-        capture_median < limit,
-        "median capture {capture_median:?} exceeds {limit:?} (spawn baseline {baseline_median:?})"
-    );
+    assert_captures_stay_near_spawn_cost(home.path(), CAPTURE_ALLOWANCE);
+}
+
+#[test]
+fn captures_with_a_triage_backlog_stay_near_process_spawn_cost() {
+    let _turn = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+    let home = TempDir::new().unwrap();
+    fill_backlog(home.path());
+    assert_captures_stay_near_spawn_cost(home.path(), BACKLOG_ALLOWANCE);
+    let store = Store::open(&events_db(home.path())).unwrap();
+    assert_eq!(store.triage_runs_since(0).unwrap(), 0);
 }
 
 #[test]
 fn run_with_uses_the_given_lexicon() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run_with(
         "claude",
         &prompt_payload("s1", "use tabs"),
@@ -194,6 +293,7 @@ fn run_with_uses_the_given_lexicon() {
     .unwrap();
     assert_eq!(count(&db, "signals"), 1);
     let none: [&str; 0] = [];
+    open_session("s2", &db);
     run_with("claude", &prompt_payload("s2", "use tabs"), &db, 6, &none).unwrap();
     assert_eq!(count(&db, "signals"), 1);
 }
@@ -202,6 +302,7 @@ fn run_with_uses_the_given_lexicon() {
 fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run(
         "claude",
         &prompt_payload("s1", "No, my private note"),
@@ -211,7 +312,9 @@ fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     .unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     let summary: String = conn
-        .query_row("SELECT summary FROM events", [], |r| r.get(0))
+        .query_row("SELECT summary FROM events ORDER BY id DESC", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let detail: String = conn
         .query_row("SELECT detail FROM signals", [], |r| r.get(0))
@@ -289,6 +392,17 @@ fn hook_redelivery_of_one_tool_use_is_stored_once() {
     run("claude", payload, &db, 1).unwrap();
     run("claude", payload, &db, 2).unwrap();
     assert_eq!(count(&db, "events"), 1);
+}
+
+#[test]
+fn a_first_prompt_redelivered_after_it_is_stored_is_kept_once() {
+    let data = TempDir::new().unwrap();
+    let db = data.path().join("events.db");
+    let payload = prompt_payload("s1", "No, stop");
+    run("claude", &payload, &db, 1).unwrap();
+    run("claude", &payload, &db, 2).unwrap();
+    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "signals"), 0);
 }
 
 #[test]

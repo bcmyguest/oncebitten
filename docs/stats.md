@@ -31,19 +31,33 @@ gets one block:
 | --- | --- | --- |
 | signals captured | signal rows of the class's kinds | signals table |
 | clusters at threshold | clusters whose sessions meet the minimum | evidence clustering |
-| triage runs | n/a | not recorded (see below) |
+| triage runs | background and manual runs, failed ones included; skips do not count | `triage_runs` table |
 | rule-shaped drafts | triage answers that drafted a rule | proposals queue |
 | proven | drafts whose replay proof stands | proposals queue |
 | accepted from queue | drafts accepted through `proposals accept`; hand-written rules are not counted (`oncebitten rules list` shows them) | proposals queue |
 | rejected | drafts rejected | proposals queue |
 | waiting | drafts not yet decided | proposals queue |
+| not drafted | undecided clusters at the threshold without a rule draft, by where each stopped | latest triage run and proposals queue |
 
 Rejecting a cluster or accepting one deletes its signal rows, so the signals count
 drops after a decision. `--since` filters on record time.
 
-`triage runs` prints `n/a`. The store writes a queue row only when triage answers.
-A triage run that fails or returns a finding without a draft leaves no row, so the
-count cannot come from the store.
+`triage runs` prints `n/a` when the store holds no run or skip for the class.
+
+`not drafted` names the places a cluster can stop, and leaves out zeros:
+
+```
+  not drafted           12 budget, 3 usage limit, 5 no rule
+```
+
+| Text | JSON key | Meaning |
+| --- | --- | --- |
+| never run | `never_run` | triage never tried it, for example outside a repository |
+| budget | `budget` | waits for a free run under `triage.max_per_day` |
+| usage limit | `usage_limit` | waits until the host has usage again |
+| error | `error` | its last run failed; `oncebitten proposals list --all` shows why |
+| no answer yet | `no_answer` | a run started and stored no answer |
+| no rule | `no_draft` | triage answered without a rule |
 
 ## JSON
 
@@ -55,7 +69,15 @@ count cannot come from the store.
       "kind": "failure",
       "signals_captured": 2,
       "clusters_at_threshold": 1,
-      "triage_runs": null,
+      "triage_runs": 1,
+      "not_drafted": {
+        "never_run": 0,
+        "budget": 0,
+        "usage_limit": 0,
+        "error": 0,
+        "no_answer": 0,
+        "no_draft": 0
+      },
       "drafts": 1,
       "proven": 0,
       "accepted": 0,
@@ -66,5 +88,5 @@ count cannot come from the store.
 }
 ```
 
-`triage_runs` is `null` where the stage is not recorded. Each kind row has the
+`triage_runs` is `null` where the text prints `n/a`. Each kind row has the
 same keys.

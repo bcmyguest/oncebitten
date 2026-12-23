@@ -436,12 +436,42 @@ pub fn has_hook(kind: HookKind, host: Host, path: &Path) -> Result<bool> {
             fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
         return Ok(text.contains(SCRIPT_MARKER));
     }
+    Ok(hook_command(kind, host, path)?.is_some())
+}
+
+/// The program oncebitten's `kind` hook in `path` runs, without its quotes and
+/// arguments. `None` when absent, or on a host whose hook is a script.
+pub fn hook_program(kind: HookKind, host: Host, path: &Path) -> Result<Option<String>> {
+    if !path.exists() || matches!(host, Host::OpenCode | Host::Pi) {
+        return Ok(None);
+    }
+    let Some(command) = hook_command(kind, host, path)? else {
+        return Ok(None);
+    };
+    let head = command
+        .rsplit_once(" --host ")
+        .and_then(|(head, _)| head.trim_end().rsplit_once(' '))
+        .map_or(command.as_str(), |(head, _)| head);
+    let quoted = head.trim().trim_start_matches("& ");
+    let program = match quoted.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(inner) => inner.replace(r"'\''", "'").replace("''", "'"),
+        None => quoted.trim_matches('"').to_owned(),
+    };
+    Ok(Some(program))
+}
+
+fn hook_command(kind: HookKind, host: Host, path: &Path) -> Result<Option<String>> {
     let command: fn(&str) -> bool = match kind {
         HookKind::Capture => is_capture_command,
         HookKind::Steer => is_steer_command,
         HookKind::PostEdit => is_post_edit_command,
     };
-    let field = |entry: &Value, key: &str| entry[key].as_str().is_some_and(command);
+    let field = |entry: &Value, key: &str| {
+        entry[key]
+            .as_str()
+            .filter(|text| command(text))
+            .map(str::to_owned)
+    };
     let value = load(path)?;
     let mut entries = value["hooks"]
         .as_object()
@@ -450,14 +480,15 @@ pub fn has_hook(kind: HookKind, host: Host, path: &Path) -> Result<bool> {
         .filter_map(Value::as_array)
         .flatten();
     Ok(match host {
-        Host::Claude | Host::Codex => entries.any(|group| {
+        Host::Claude | Host::Codex => entries.find_map(|group| {
             group["hooks"]
-                .as_array()
-                .is_some_and(|hooks| hooks.iter().any(|hook| field(hook, "command")))
+                .as_array()?
+                .iter()
+                .find_map(|hook| field(hook, "command"))
         }),
-        Host::Cursor => entries.any(|entry| field(entry, "command")),
-        Host::Copilot => entries.any(|entry| field(entry, "bash")),
-        Host::OpenCode | Host::Pi => unreachable!("handled above"),
+        Host::Cursor => entries.find_map(|entry| field(entry, "command")),
+        Host::Copilot => entries.find_map(|entry| field(entry, "bash")),
+        Host::OpenCode | Host::Pi => None,
     })
 }
 

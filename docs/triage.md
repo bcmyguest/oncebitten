@@ -75,7 +75,7 @@ Before the call, triage reads the code the sessions changed. For each occurrence
 
 An ast-grep or native draft's `bad` fixture must contain a run of consecutive lines from one hunk's post-image (context and added lines, in order) that includes at least one substantive added line: a blank line, or one holding only braces, brackets, parentheses, `;` or `,`, does not count. A diff draft's `bad` lists paths and needs no quote. Line endings are normalised to LF and trailing spaces ignored. A draft that quotes no changed code is "could not run".
 
-Code hunks go to the configured triage host. The user is responsible for that host's data handling. To keep code out of the prompt, set `send_code = false` under `[triage]`; triage then runs as before with no code and no quote check. No hunks found (no `git_head`, no edits, or a git failure) also runs as before.
+Code hunks go to the configured triage host. The user is responsible for that host's data handling. To keep code hunks out of the prompt, set `send_code = false` under `[triage]`; triage then runs as before with no hunks and no quote check. The prompt still holds short tool-call summaries, which can include commands. No hunks found (no `git_head`, no edits, or a git failure) also runs as before.
 
 ## Exit codes
 
@@ -99,10 +99,26 @@ Each triage run is two host calls for claude and codex, so `triage.max_per_day` 
 | `started` | `capture` when it spawns `triage --queue`; manual `triage <id>` | yes |
 | `skipped: budget` | `capture` when the day's runs reach the cap; spawns nothing | no |
 | `spawn-failed` | `capture` when the `triage --queue` child cannot start | no |
+| `skipped: usage limit` | `capture` while the host is out of usage; spawns nothing | no |
+| `limited: <error>` | the `triage --queue` child when claude says the account is out of usage, in place of its `started` row | no |
 | `failed: <error>` | the `triage --queue` child when it exits 2, in place of its `started` row; the error is one line, cut to 300 characters | the day's first 3 do not; each later one does |
 
-The day is the local calendar day. `capture` counts `started` rows since local midnight, then spawns or skips each due cluster. The `--queue` child writes no `started` row, so one background run counts once. A failed background run gives its slot back, so a transient host error does not cost a run. The first 3 failures of a local day are free; from the fourth on each failure counts again, so a host that fails every time starts at most `max_per_day + 3` background runs a day. `capture` never starts a cluster again after its run failed: a cluster starts once, when it reaches its threshold, and the budget pickup only takes clusters whose latest row is `skipped: budget`. Retry a failed cluster with `oncebitten triage <id>`.
+The day is the local calendar day. `capture` counts `started` rows since local midnight, then spawns or skips each due cluster. The `--queue` child writes no `started` row, so one background run counts once. A failed background run gives its slot back, so a transient host error does not cost a run. The first 3 failures of a local day are free; from the fourth on each failure counts again, so a host that fails every time starts at most `max_per_day + 3` background runs a day. `capture` does not start a cluster again after its run failed; retry it with `oncebitten triage <id>`. One exception: older versions stored `claude reported an error` without claude's own text, so the cause is unknown. `capture` tries each of those clusters once more, inside the daily cap.
 
 Manual `triage <id>` runs past the cap and prints `warning: triage budget spent: N of M runs today` to stderr; it still counts as a run, and a manual run that fails keeps its `started` row.
 
-A cluster skipped for budget gets one `skipped: budget` row. The next `capture` in the same repo, once the day's runs fall under the cap, starts it: oldest skip first, and only while its latest row is still the skip. A cluster with a proposal or rejection is never picked up again. `triggers.session` filters background starts in both paths (see [configuration.md](configuration.md)).
+A skipped cluster gets one row and waits. The next `capture` in any repository, once the day's runs fall under the cap, starts it, but only while its latest row is still the skip or the limit. A cluster with a proposal or rejection is never picked up again.
+
+### Sharing the day between repositories
+
+The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster that has waited longest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs (see [configuration.md](configuration.md)).
+
+A linked git worktree counts as part of its main repository. Its clusters are triaged in the main checkout, with that checkout's rules and configuration, and the draft is written there. An accepted local rule applies in the main checkout and its worktrees (see [rules.md](rules.md#local-rules)). `capture` stores the worktree's main checkout, so the queue survives when the worktree is deleted; worktrees deleted before this was stored stay without a repository. A submodule is its own repository, and so is a worktree of a bare repository.
+
+### Usage limits
+
+When claude's own error text says the account is out of usage (`hit your weekly limit`, `hit your 5-hour limit`, `hit your monthly spend limit` or `usage limit reached`), the run costs no budget and the cluster waits for another try. `capture` then starts one run an hour for that host until one returns an answer, taking the cluster the limit refused least often first. `oncebitten proposals list` prints `background triage waits for <host>: <error>` until then.
+
+Runs that started before the first refusal came back are refused too, so a new limit can start up to the day's remaining runs. All of them are refunded. A cluster still refused more than 8 days after its first refusal counts as `failed`, because a weekly limit ends sooner.
+
+Only claude's limit is recognised. A limit on another host is an ordinary failure.

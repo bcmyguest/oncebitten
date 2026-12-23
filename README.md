@@ -1,17 +1,17 @@
-# <img src="docs/media/icon.svg" alt="" width="36" align="absmiddle"> oncebitten
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/icon-dark.svg"><img src="docs/media/icon.svg" alt="" width="36" align="absmiddle"></picture> oncebitten
 
 [![PyPI](https://img.shields.io/pypi/v/oncebitten)](https://pypi.org/project/oncebitten/) [![npm](https://img.shields.io/npm/v/oncebitten)](https://www.npmjs.com/package/oncebitten)
 
-**oncebitten turns repeated agent mistakes into rules that git enforces.** When the same mistake shows up in two sessions, or you state a rule once, it proposes a check. You approve it, and the check then runs at pre-push and in CI.
+**oncebitten turns repeated agent mistakes into rules enforced in the agent and in git.** When the same mistake shows up in two sessions, or you state a rule once, it proposes a check. You approve it, and the rule then acts through the agent's hooks, at pre-push and in CI.
 
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/media/oncebitten-dark.svg" />
-<img src="docs/media/oncebitten.svg" alt="Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits (a check, then an instruction, then nothing) and you approve it. Enforced: git push, CI and pull requests stop on py-utcnow: use datetime.now(UTC)." width="720" />
+<img src="docs/media/oncebitten.svg" alt="Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits (a check, then an instruction, then nothing) and you approve it. Enforced: agent edits, git push and pull requests are checked for py-utcnow: use datetime.now(UTC)." width="720" />
 </picture>
 </p>
 
-Docs: https://bcmyguest.github.io/oncebitten/
+Website: https://oncebitten.dev/ · Docs: https://oncebitten.dev/docs/
 
 Status: pre-alpha. Capture, evidence clustering, `check`, `replay`, the gate, steer rules, exceptions, retire, rollback and `doctor` work; triage is implemented for claude, codex and opencode ([docs/triage.md](docs/triage.md)): the claude path runs end to end against real Claude Code sessions (`scripts/e2e-live.sh`), codex 0.167.2 fails the hooks-off proof and is refused, and opencode has fake-host tests only; triage drafts proposed rules that wait for review in `oncebitten proposals` ([docs/proposals.md](docs/proposals.md)) and `proposals deliver` sends an accepted rule to a pull request.
 
@@ -91,18 +91,18 @@ Pin one version for everyone so the gate behaves the same on every machine and i
 ```toml
 # pyproject.toml
 [dependency-groups]
-dev = ["oncebitten==0.8.2"]
+dev = ["oncebitten==0.8.3"]
 ```
 
 ```json
-{ "devDependencies": { "oncebitten": "0.8.2" } }
+{ "devDependencies": { "oncebitten": "0.8.3" } }
 ```
 
 ```yaml
 # .pre-commit-config.yaml: prebuilt binary from PyPI, no Rust toolchain
 repos:
   - repo: https://github.com/bcmyguest/oncebitten
-    rev: v0.8.2
+    rev: v0.8.3
     hooks:
       - id: oncebitten-gate-python
 ```

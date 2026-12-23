@@ -33,6 +33,10 @@ const PAIRS = [
   ['source', 'panel'],
   ['source', 'brand-soft'],
   ['warning', 'panel'],
+  ['danger', 'panel'],
+  ['ink', 'brand-soft'],
+  ['on-field', 'field'],
+  ['on-ink-band', 'ink-band'],
 ];
 const failures = [];
 for (const [name, tokens] of [['light', light], ['dark', dark]]) {

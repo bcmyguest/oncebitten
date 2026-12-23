@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::config;
 use crate::engine::Finding;
 use crate::proof::text_sha256;
 use crate::rule::Check;
@@ -58,11 +59,16 @@ pub fn read_local(repo: &Path) -> Result<Baseline> {
     read_file(&local_path(repo))
 }
 
-/// The shared baseline, plus the local one unless `ci`.
+/// The shared baseline, plus the local one unless `ci`. In a linked worktree the
+/// main checkout's local entries count too, as its local rules do.
 pub fn read_all(repo: &Path, ci: bool) -> Result<Baseline> {
     let mut all = read(repo)?;
     if !ci {
         all.entries.extend(read_local(repo)?.entries);
+        let main = config::main_repo(repo);
+        if main != repo {
+            all.entries.extend(read_local(&main)?.entries);
+        }
     }
     Ok(all)
 }

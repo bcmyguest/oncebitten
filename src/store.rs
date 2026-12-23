@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{home_dir, windows_app_dir, Platform};
 use crate::signal::{self, Signal, DEFAULT_CORRECTION_LEXICON, KIND_PROMPT, USER_CORRECTION};
+use crate::triage::host::CLAUDE_ERROR;
 
 const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
@@ -120,6 +121,14 @@ CREATE TABLE IF NOT EXISTS review_cursors (
     pr INTEGER NOT NULL
 );
 ";
+/// Main checkout of each linked worktree a capture ran in, so its evidence
+/// still has a repository once the worktree is deleted.
+const WORKTREES: &str = "
+CREATE TABLE IF NOT EXISTS worktrees (
+    path TEXT PRIMARY KEY,
+    main TEXT NOT NULL
+);
+";
 const DELIVERY_COLUMNS: [&str; 3] = ["target", "commit_sha", "pr_url"];
 /// Columns `proposals list` and `show` read the baseline hits from. Databases
 /// created before they existed get each one on open, as `add_hits_columns`.
@@ -200,6 +209,7 @@ pub struct Rejection {
 pub enum TriageOutcome {
     Started,
     SkippedBudget,
+    SkippedLimit,
     SpawnFailed,
 }
 
@@ -208,6 +218,7 @@ impl TriageOutcome {
         match self {
             TriageOutcome::Started => "started",
             TriageOutcome::SkippedBudget => "skipped: budget",
+            TriageOutcome::SkippedLimit => "skipped: usage limit",
             TriageOutcome::SpawnFailed => "spawn-failed",
         }
     }
@@ -216,6 +227,25 @@ impl TriageOutcome {
 /// Prefix of the `triage_runs.outcome` a failed background run writes; the
 /// error text follows it.
 pub const TRIAGE_FAILED_PREFIX: &str = "failed: ";
+/// Prefix of the outcome of a run the host refused for a usage limit. Such a run
+/// costs no budget and is tried again.
+pub const TRIAGE_LIMITED_PREFIX: &str = "limited: ";
+/// What claude's error text says when the account is out of usage.
+pub const USAGE_LIMIT_PHRASES: &[&str] = &[
+    "hit your weekly limit",
+    "hit your 5-hour limit",
+    "hit your monthly spend limit",
+    "usage limit reached",
+];
+/// Outcome of a run from before claude's error text was kept. Its cause is
+/// unknown, so it is tried once more.
+const UNEXPLAINED_FAILURE: &str =
+    "failed: could not run: host output is not a verdict: claude reported an error";
+/// While a host is out of usage, one run this often checks whether it is back.
+pub const LIMIT_PROBE_MS: i64 = 60 * 60 * 1000;
+/// A cluster refused over a longer span than this is not waiting for a weekly
+/// limit, so its next refusal counts as a failure.
+const LIMIT_SPAN_MS: i64 = 8 * 24 * 60 * 60 * 1000;
 /// Failed runs a day that give their budget slot back; each later failure
 /// counts, so a host that always fails starts at most `max_per_day` plus this
 /// many background runs a day.
@@ -238,6 +268,8 @@ pub struct TriageRun {
     pub cluster: String,
     pub ts: i64,
     pub host: Option<String>,
+    /// Times a usage limit refused the cluster.
+    pub limited: i64,
 }
 
 /// What a queue row holds: a drafted rule, or a triage finding without one.
@@ -426,6 +458,7 @@ impl Store {
         conn.execute_batch(QUEUE)?;
         conn.execute_batch(STEER_PENDING)?;
         conn.execute_batch(REVIEW_CURSORS)?;
+        conn.execute_batch(WORKTREES)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -444,17 +477,17 @@ impl Store {
         signals: &[Signal],
         capture: &Capture,
     ) -> Result<Option<i64>> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if event.kind == KIND_PROMPT
+            && capture.tool_use_id.is_none()
+            && is_prompt_redelivery(&tx, event)?
+        {
+            return Ok(None);
+        }
         let event = NewEvent {
             summary: stored_summary(event, signals),
             ..event.clone()
         };
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if event.kind == KIND_PROMPT
-            && capture.tool_use_id.is_none()
-            && is_prompt_redelivery(&tx, &event)?
-        {
-            return Ok(None);
-        }
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO events \
              (ts, host, session_id, repo, kind, tool, summary, payload_hash, git_head) \
@@ -508,6 +541,15 @@ impl Store {
             stored_event(row, 0)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether the session has a stored prompt, however far back.
+    pub fn has_prompt(&self, host: &str, session_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE host = ?1 AND session_id = ?2 AND kind = ?3)",
+            params![host, session_id, signal::KIND_PROMPT],
+            |row| row.get(0),
+        )?)
     }
 
     /// The tool calls of the turn that ended at prompt `before`: the session's
@@ -1035,7 +1077,8 @@ impl Store {
         Ok(())
     }
 
-    /// Records that a triage run of `cluster` failed with `error`, on one line
+    /// Records that a triage run of `cluster` failed with `error`, or that a
+    /// usage limit refused it, on one line
     /// cut to [`TRIAGE_ERROR_MAX_CHARS`]. When the cluster's latest row is the
     /// run's `started` row, the failure rewrites it in place and keeps its `ts`,
     /// so the run gives its budget slot back; otherwise it adds a row.
@@ -1048,8 +1091,23 @@ impl Store {
     ) -> Result<()> {
         let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
         let text: String = line.chars().take(TRIAGE_ERROR_MAX_CHARS).collect();
-        let outcome = format!("{TRIAGE_FAILED_PREFIX}{text}");
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let first_limited: Option<i64> = tx.query_row(
+            "SELECT MIN(ts) FROM triage_runs WHERE cluster = ?1 AND substr(outcome, 1, ?2) = ?3",
+            params![
+                cluster,
+                TRIAGE_LIMITED_PREFIX.len() as i64,
+                TRIAGE_LIMITED_PREFIX
+            ],
+            |row| row.get(0),
+        )?;
+        let waiting = first_limited.is_none_or(|first| ts - first <= LIMIT_SPAN_MS);
+        let prefix = if waiting && names_usage_limit(&line) {
+            TRIAGE_LIMITED_PREFIX
+        } else {
+            TRIAGE_FAILED_PREFIX
+        };
+        let outcome = format!("{prefix}{text}");
         let latest: Option<(i64, String)> = tx
             .query_row(
                 "SELECT id, outcome FROM triage_runs WHERE cluster = ?1 ORDER BY id DESC LIMIT 1",
@@ -1097,7 +1155,7 @@ impl Store {
     /// Records a `Started` run for `cluster` when fewer than `max` runs started at
     /// or after `since` (ms), counting and inserting in one IMMEDIATE transaction
     /// so concurrent captures cannot overspend. Returns the row id, or `None`
-    /// when the budget is spent.
+    /// when the budget is spent or the cluster's latest run is already `started`.
     pub fn claim_triage_run(
         &self,
         cluster: &str,
@@ -1108,7 +1166,7 @@ impl Store {
     ) -> Result<Option<i64>> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let spent = triage_spent(&tx, since)?;
-        if !within_budget(spent, max) {
+        if !within_budget(spent, max) || latest_run_started(&tx, cluster)? {
             return Ok(None);
         }
         tx.execute(
@@ -1149,23 +1207,135 @@ impl Store {
         Ok(repo.flatten())
     }
 
-    /// Clusters whose latest `triage_runs` row is `skipped: budget`, oldest
-    /// first. Rows are filtered on their latest outcome, so a later run of the
-    /// same cluster drops it from this list.
+    /// Every `triage_runs` row as (cluster, ts, outcome), oldest first. Empty for
+    /// a store from before runs were recorded, which a read-only open can meet.
+    pub fn triage_outcomes(&self) -> Result<Vec<(String, i64, String)>> {
+        let recorded: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'triage_runs')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !recorded {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT cluster, ts, outcome FROM triage_runs ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether `cluster`'s latest `triage_runs` row is `started`.
+    pub fn triage_started(&self, cluster: &str) -> Result<bool> {
+        latest_run_started(&self.conn, cluster)
+    }
+
+    /// Runs charged or refunded at or after `since` (ms), per cluster. Skips
+    /// started nothing, so they do not count.
+    pub fn triage_attempts(&self, since: i64) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT cluster, COUNT(*) FROM triage_runs \
+             WHERE ts >= ?1 AND substr(outcome, 1, 8) != 'skipped:' GROUP BY cluster",
+        )?;
+        let rows = stmt.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Hosts out of usage: the latest `limited: ` run of each host that has
+    /// queued no answer from a later run.
+    pub fn usage_limits(&self) -> Result<Vec<TriageFailure>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.cluster, t.ts, t.host, t.outcome FROM triage_runs t \
+             WHERE t.id IN (SELECT MAX(id) FROM triage_runs \
+               WHERE substr(outcome, 1, ?1) = ?2 GROUP BY host) \
+             AND NOT EXISTS (SELECT 1 FROM triage_runs r \
+               JOIN proposals p ON p.cluster = r.cluster AND p.ts >= r.ts \
+               WHERE r.host IS t.host AND r.id > t.id AND r.outcome = ?3)",
+        )?;
+        let prefix = TRIAGE_LIMITED_PREFIX.len();
+        let rows = stmt.query_map(
+            params![
+                prefix as i64,
+                TRIAGE_LIMITED_PREFIX,
+                TriageOutcome::Started.as_str()
+            ],
+            |row| {
+                let outcome: String = row.get(3)?;
+                Ok(TriageFailure {
+                    cluster: row.get(0)?,
+                    ts: row.get(1)?,
+                    host: row.get(2)?,
+                    error: outcome[prefix..].to_string(),
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether `host` is out of usage and a run in the last `LIMIT_PROBE_MS`
+    /// already checked.
+    pub fn usage_paused(&self, host: &str, now: i64) -> Result<bool> {
+        if !self
+            .usage_limits()?
+            .iter()
+            .any(|limit| limit.host.as_deref() == Some(host))
+        {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM triage_runs \
+             WHERE host = ?1 AND ts > ?2 AND substr(outcome, 1, 8) != 'skipped:')",
+            params![host, now - LIMIT_PROBE_MS],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Records that `path` is a linked worktree of the checkout at `main`.
+    pub fn remember_worktree(&self, path: &str, main: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO worktrees (path, main) VALUES (?1, ?2) \
+             ON CONFLICT (path) DO UPDATE SET main = excluded.main WHERE main != excluded.main",
+            params![path, main],
+        )?;
+        Ok(())
+    }
+
+    /// Main checkout of each remembered worktree, by the worktree's path.
+    pub fn worktrees(&self) -> Result<HashMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT path, main FROM worktrees")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Clusters waiting for another try, oldest first: the latest `triage_runs`
+    /// row is a skip, a usage limit, or a failure from before claude's error
+    /// text was kept. Any later run of the cluster drops it from this list.
     pub fn budget_skipped(&self) -> Result<Vec<TriageRun>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.cluster, t.ts, t.host FROM triage_runs t \
-             WHERE t.outcome = ?1 AND t.id = (\
-               SELECT MAX(id) FROM triage_runs WHERE cluster = t.cluster) \
+            "SELECT t.cluster, t.ts, t.host, l.limited FROM triage_runs t \
+             JOIN (SELECT cluster, MAX(id) AS latest, \
+                 SUM(substr(outcome, 1, ?4) = ?5) AS limited \
+               FROM triage_runs GROUP BY cluster) l ON l.latest = t.id \
+             WHERE t.outcome IN (?1, ?2, ?3) OR substr(t.outcome, 1, ?4) = ?5 \
              ORDER BY t.ts, t.id",
         )?;
-        let rows = stmt.query_map(params![TriageOutcome::SkippedBudget.as_str()], |row| {
-            Ok(TriageRun {
-                cluster: row.get(0)?,
-                ts: row.get(1)?,
-                host: row.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![
+                TriageOutcome::SkippedBudget.as_str(),
+                TriageOutcome::SkippedLimit.as_str(),
+                UNEXPLAINED_FAILURE,
+                TRIAGE_LIMITED_PREFIX.len() as i64,
+                TRIAGE_LIMITED_PREFIX,
+            ],
+            |row| {
+                Ok(TriageRun {
+                    cluster: row.get(0)?,
+                    ts: row.get(1)?,
+                    host: row.get(2)?,
+                    limited: row.get(3)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -1352,6 +1522,27 @@ fn triage_spent(conn: &Connection, since: i64) -> Result<i64> {
         ],
         |row| row.get(0),
     )?)
+}
+
+fn latest_run_started(conn: &Connection, cluster: &str) -> Result<bool> {
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT outcome FROM triage_runs WHERE cluster = ?1 ORDER BY id DESC LIMIT 1",
+            [cluster],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(latest.as_deref() == Some(TriageOutcome::Started.as_str()))
+}
+
+/// Whether a failed run's error is claude saying the account is out of usage.
+fn names_usage_limit(error: &str) -> bool {
+    error
+        .split_once(&format!("{CLAUDE_ERROR}: "))
+        .is_some_and(|(_, text)| {
+            let text = text.to_lowercase();
+            USAGE_LIMIT_PHRASES.iter().any(|p| text.contains(p))
+        })
 }
 
 /// Whether `spent` triage runs leave room under the daily `max`.
@@ -1650,16 +1841,19 @@ fn dedupe_key(event: &NewEvent, tool_use_id: Option<&str>) -> String {
     }
 }
 
+/// Matches both forms `stored_summary` writes: the first delivery of a session's
+/// first prompt is no correction, but its redelivery follows a stored prompt.
 fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events \
-         WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary = ?4 \
-         AND ts BETWEEN ?5 AND ?6)",
+         WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary IN (?4, ?5) \
+         AND ts BETWEEN ?6 AND ?7)",
         params![
             event.host,
             event.session_id,
             event.kind,
-            event.summary,
+            prompt_digest(&event.summary),
+            truncate_chars(&event.summary, SUMMARY_LIMIT),
             event.ts - PROMPT_REDELIVERY_WINDOW_MS,
             event.ts + PROMPT_REDELIVERY_WINDOW_MS
         ],

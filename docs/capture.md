@@ -23,8 +23,16 @@
 
 - text inside harness blocks such as `<system-reminder>`, `<agent-message>`, `<cross-session-message>` and `<pasted_content>`, inside fenced code blocks, and on `>` quoted lines;
 - a prompt that opens with a relay tag (`<cross-session-message>`, `<agent-message>`, `<task-notification>`), even when its close tag was cut off;
-- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in);
-- every prompt when the host process runs with `ONCEBITTEN_PROMPT_SOURCE=agent`, and the session's first prompt with `ONCEBITTEN_PROMPT_SOURCE=agent-brief`. A launcher that starts an agent with a task brief sets it.
+- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in). Add the opening text of any other tool that sends prompts into your sessions; the list replaces the default, for example `relayed_prompt_markers = ["[ai-collab]", "[my-bot]"]`. A marker matches only at the start of the prompt. oncebitten drops such a frame whole, unless `capture.person_markers` names how the relay marks a person's own message (default: none). With `person_markers = ["[from-human]"]`, this frame counts as the prompt `no, use uv`:
+
+  ```text
+  [my-bot] 1 new message
+  - [from-human] id=7 body="no, use uv"
+  ```
+
+  The marker counts only on the lines directly after the frame's opening lines, which all start with the relay marker, and the message must be a JSON string after ` body=`. A marked line further down is ignored, because an agent may have written it. oncebitten cannot check who wrote the frame, so list only a marker that the relay itself writes;
+- the prompt that opens a session, unless it contains `from now on`, `going forward` or `the rule is` (`STATED_RULE_PHRASES` in `src/signal.rs`). An opening prompt sets a task, and a task that says `do not push` corrects nothing;
+- every prompt when the host process runs with `ONCEBITTEN_PROMPT_SOURCE=agent`, and the session's first prompt, stated rule or not, with `ONCEBITTEN_PROMPT_SOURCE=agent-brief`. A launcher that starts an agent with a task brief sets it.
 
 Such a prompt is still recorded, as a digest.
 

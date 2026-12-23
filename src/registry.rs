@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
-use crate::rule::{load_rule, Rule};
+use crate::rule::{load_rule, Checkout, Rule};
 
 const EXAMPLES_SOURCE: &str = "examples";
 const LOCAL_SOURCE: &str = "local";
@@ -43,7 +43,7 @@ pub struct Resolved {
 }
 
 pub fn resolve(layers: &Layers) -> Result<Vec<Resolved>, Vec<anyhow::Error>> {
-    resolve_with(layers, false).map(|(rules, _)| rules)
+    resolve_with(layers, None, false).map(|(rules, _)| rules)
 }
 
 /// Resolves like `resolve`, but a rule directory that fails to load drops only
@@ -52,26 +52,36 @@ pub fn resolve(layers: &Layers) -> Result<Vec<Resolved>, Vec<anyhow::Error>> {
 pub fn resolve_skipping_broken(
     layers: &Layers,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Vec<anyhow::Error>> {
-    resolve_with(layers, true)
+    resolve_with(layers, None, true)
 }
 
-fn resolve_with(
+/// `main_local` is the local layer of the main checkout, given in a linked
+/// worktree: its rules join the worktree's own, which win a shared id, and rules
+/// for the main checkout only are left out.
+pub fn resolve_with(
     layers: &Layers,
+    main_local: Option<&Path>,
     skip_broken: bool,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Vec<anyhow::Error>> {
     let mut errors = Vec::new();
     let mut broken = Vec::new();
-    let local = match &layers.local {
-        Some(dir) => take(load_dir(dir), &mut broken),
-        None => Vec::new(),
+    let mut load = |dir: &Path| {
+        let mut rules = take(load_dir(dir), &mut broken);
+        rules.retain(|rule| main_local.is_none() || rule.checkout != Some(Checkout::Main));
+        rules
     };
-    let project = match &layers.project {
-        Some(dir) => take(load_dir(dir), &mut broken),
-        None => Vec::new(),
-    };
+    let mut local = layers.local.as_deref().map(&mut load).unwrap_or_default();
+    if let Some(dir) = main_local.filter(|dir| dir.is_dir()) {
+        for rule in load(dir) {
+            if !local.iter().any(|own| own.id == rule.id) {
+                local.push(rule);
+            }
+        }
+    }
+    let project = layers.project.as_deref().map(&mut load).unwrap_or_default();
     let mut candidates = Vec::new();
     for (name, dir) in &layers.sources {
-        for rule in take(load_dir(dir), &mut broken) {
+        for rule in load(dir) {
             candidates.push(Resolved {
                 id: format!("{name}/{}", rule.id),
                 layer: Layer::Source(name.clone()),
@@ -79,11 +89,12 @@ fn resolve_with(
             });
         }
     }
-    let examples = match &layers.examples {
-        Some(dir) => take(load_dir(dir), &mut broken),
-        None => Vec::new(),
-    };
-    for rule in examples {
+    for rule in layers
+        .examples
+        .as_deref()
+        .map(&mut load)
+        .unwrap_or_default()
+    {
         candidates.push(Resolved {
             id: format!("{EXAMPLES_SOURCE}/{}", rule.id),
             layer: Layer::Example,

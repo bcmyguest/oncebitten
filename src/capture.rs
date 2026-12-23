@@ -1,12 +1,18 @@
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
 use crate::config;
+use crate::evidence;
 use crate::host::{self, Host};
+use crate::proposals::{self, Due};
 use crate::signal;
 use crate::store::{self, Store};
 
@@ -52,6 +58,8 @@ pub fn run_with<P: AsRef<str>>(
 pub struct Provenance {
     /// Prompt prefixes that mark a relayed frame.
     pub relay_markers: Vec<String>,
+    /// Line prefixes that mark a person's message inside a relayed frame.
+    pub person_markers: Vec<String>,
     /// Every prompt in this process comes from an agent.
     pub agent_prompts: bool,
     /// The session's first prompt comes from an agent: a task brief.
@@ -59,20 +67,26 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// From `capture.relayed_prompt_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
-    pub fn new(relay_markers: Vec<String>, source: Option<&str>) -> Self {
+    /// From `capture.relayed_prompt_markers`, `capture.person_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
+    pub fn new(
+        relay_markers: Vec<String>,
+        person_markers: Vec<String>,
+        source: Option<&str>,
+    ) -> Self {
         Provenance {
             relay_markers,
+            person_markers,
             agent_prompts: source == Some("agent"),
             agent_brief: source == Some("agent-brief"),
         }
     }
 
-    fn typed_by_user(&self, event: &store::NewEvent, history: &[store::StoredEvent]) -> bool {
-        let first = !history.iter().any(|past| past.kind == signal::KIND_PROMPT);
-        !(self.agent_prompts
-            || (self.agent_brief && first)
-            || signal::is_relayed(&event.summary, &self.relay_markers))
+    /// Whether a prompt can correct the agent. The prompt that opens a session
+    /// sets a task, so it counts only when it states a rule.
+    fn can_correct(&self, event: &store::NewEvent, opens_session: bool) -> bool {
+        let states_rule =
+            !signal::matched_phrases(&event.summary, signal::STATED_RULE_PHRASES).is_empty();
+        !(self.agent_prompts || (opens_session && (self.agent_brief || !states_rule)))
     }
 }
 
@@ -98,7 +112,7 @@ pub fn run_expiring<P: AsRef<str>>(
     )
 }
 
-/// `run_expiring`, dropping user corrections from prompts `provenance` says the user did not type.
+/// `run_expiring`, dropping user corrections from prompts `provenance` says cannot be one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_provenanced<P: AsRef<str>>(
     host: &str,
@@ -134,16 +148,34 @@ fn record<P: AsRef<str>>(
     provenance: &Provenance,
 ) -> Result<Option<i64>> {
     let host = Host::parse(host)?;
-    let Some(event) = host::normalize(host, payload, ts)? else {
+    let Some(mut event) = host::normalize(host, payload, ts)? else {
         return Ok(None);
     };
+    let mut relayed_only = false;
+    if event.kind == signal::KIND_PROMPT
+        && signal::is_relayed(&event.summary, &provenance.relay_markers)
+    {
+        let words = signal::person_words(
+            &event.summary,
+            &provenance.relay_markers,
+            &provenance.person_markers,
+        );
+        relayed_only = words.is_empty();
+        if !relayed_only {
+            event.summary = words;
+        }
+    }
     let store = Store::open(db)?;
     if let Some(days) = ttl_days {
         store.expire(ts - i64::from(days) * DAY_MS)?;
     }
     let history = store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?;
     let mut signals = signal::derive_configured(&event, &history, lexicon, test_commands);
-    if event.kind == signal::KIND_PROMPT && !provenance.typed_by_user(&event, &history) {
+    if event.kind == signal::KIND_PROMPT
+        && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
+        && (relayed_only
+            || !provenance.can_correct(&event, !store.has_prompt(&event.host, &event.session_id)?))
+    {
         signals.retain(|s| s.kind != signal::USER_CORRECTION);
     }
     let capture = store::Capture {
@@ -190,7 +222,8 @@ pub fn run_from_process(host: &str) -> Result<()> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the unix epoch")?
         .as_millis() as i64;
-    let loaded = config::load(&config::Inputs::from_process()?)?;
+    let inputs = config::Inputs::from_process()?;
+    let loaded = config::load_for_hook(&inputs)?;
     let lexicon: Vec<String> = loaded
         .config
         .capture
@@ -203,6 +236,7 @@ pub fn run_from_process(host: &str) -> Result<()> {
     let source = std::env::var(PROMPT_SOURCE_ENV).ok();
     let provenance = Provenance::new(
         loaded.config.capture.relayed_prompt_markers,
+        loaded.config.capture.person_markers,
         source.as_deref(),
     );
     let recorded = run_provenanced(
@@ -216,13 +250,9 @@ pub fn run_from_process(host: &str) -> Result<()> {
         &provenance,
     )?;
     if let (Some(event_id), true) = (recorded, loaded.config.triage.background) {
-        if let Err(error) = start_background_triage(
-            &db,
-            event_id,
-            &loaded.config.triage,
-            &loaded.config.triggers,
-            ts,
-        ) {
+        if let Err(error) =
+            start_background_triage(&db, event_id, &loaded.config.triggers, &inputs.vars, ts)
+        {
             eprintln!("oncebitten capture: background triage not started: {error:#}");
         }
     }
@@ -237,49 +267,94 @@ pub fn run_from_process(host: &str) -> Result<()> {
 fn start_background_triage(
     db: &Path,
     event_id: i64,
-    triage: &config::Triage,
     triggers: &config::Triggers,
+    vars: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<()> {
     let store = Store::open(db)?;
-    let mut due = crate::proposals::due_gated(&store, event_id, triggers)?;
-    if let Some(repo) = store.event_repo(event_id)?.as_deref().map(Path::new) {
-        if let Some(root) = config::repo_root(repo) {
-            let mut picked = crate::proposals::pickup(&store, &root, triggers)?;
-            picked.retain(|p| !due.iter().any(|d| d.cluster == p.cluster));
-            picked.append(&mut due);
-            due = picked;
-        }
+    if let Some(root) = store
+        .event_repo(event_id)?
+        .and_then(|repo| config::repo_root(Path::new(&repo)))
+    {
+        remember_worktree(&store, &root);
     }
+    let settings = RefCell::new(HashMap::<PathBuf, Option<Rc<config::Config>>>::new());
+    let config_of = |repo: &Path| {
+        settings
+            .borrow_mut()
+            .entry(repo.to_path_buf())
+            .or_insert_with(|| {
+                let inputs = config::Inputs {
+                    cwd: repo.to_path_buf(),
+                    vars: vars.clone(),
+                };
+                let config = config::load(&inputs).ok()?.config;
+                config.triage.background.then(|| Rc::new(config))
+            })
+            .clone()
+    };
+    let clusters = evidence::load(&store)?;
+    let new = proposals::due_in(&store, &clusters, event_id, triggers)?;
+    let mut due = proposals::pickup(&store, &clusters, &|repo| {
+        Some(config_of(repo)?.triggers.clone())
+    })?;
+    due.retain(|p| !new.iter().any(|d| d.cluster == p.cluster));
+    due.extend(new);
     if due.is_empty() {
         return Ok(());
     }
     let day = store::local_day_start_ms(now)?;
     let exe = crate::hooks::current_exe()?;
-    let already_skipped: Vec<String> = store
+    let already_skipped: HashSet<String> = store
         .budget_skipped()?
         .into_iter()
         .map(|run| run.cluster)
         .collect();
-    for item in due {
-        let host_name = Some(item.host.as_str());
-        let Some(run) =
-            store.claim_triage_run(&item.cluster, host_name, now, day, triage.max_per_day)?
-        else {
-            if !already_skipped.contains(&item.cluster) {
-                store.record_triage(
-                    &item.cluster,
-                    host_name,
-                    now,
-                    store::TriageOutcome::SkippedBudget,
-                )?;
+    let mut runs = proposals::runs_by_repo(&store, &clusters, day)?;
+    let mut due: Vec<(usize, String, Due)> = due
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| (index, proposals::repo_key(&item.repo), item))
+        .collect();
+    let mut spent = store.triage_runs_since(day)?;
+    let mut paused = !store.usage_limits()?.is_empty();
+    let mut paused_hosts = HashMap::<&str, bool>::new();
+    sort_due(&mut due, &runs, paused);
+    while let Some((_, repo, item)) = due.pop() {
+        let Some(config) = config_of(&item.repo) else {
+            continue;
+        };
+        let triage = &config.triage;
+        let waiting = already_skipped.contains(&item.cluster);
+        if waiting && !store::within_budget(spent, triage.max_per_day) {
+            continue;
+        }
+        let host = config::Host::parse(&item.host)
+            .filter(|host| crate::triage::flow::target(triage, Some(*host)).is_ok());
+        let asked = host.unwrap_or(triage.default.host).as_str();
+        if paused && !paused_hosts.contains_key(asked) {
+            paused_hosts.insert(asked, store.usage_paused(asked, now)?);
+        }
+        let (claimed, refusal) = if paused_hosts.get(asked) == Some(&true) {
+            (None, store::TriageOutcome::SkippedLimit)
+        } else {
+            let max = triage.max_per_day;
+            let run = store.claim_triage_run(&item.cluster, Some(asked), now, day, max)?;
+            (run, store::TriageOutcome::SkippedBudget)
+        };
+        let Some(run) = claimed else {
+            if !waiting && !store.triage_started(&item.cluster)? {
+                store.record_triage(&item.cluster, Some(&item.host), now, refusal)?;
             }
             continue;
         };
+        *runs.entry(repo).or_default() += 1;
+        spent = store.triage_runs_since(day)?;
+        paused = !store.usage_limits()?.is_empty();
+        paused_hosts.clear();
+        sort_due(&mut due, &runs, paused);
         let mut command = Command::new(&exe);
         command.args(["triage", &item.cluster, "--queue"]);
-        let host = config::Host::parse(&item.host)
-            .filter(|host| crate::triage::flow::target(triage, Some(*host)).is_ok());
         if let Some(host) = host {
             command.args(["--host", host.as_str()]);
         }
@@ -294,6 +369,25 @@ fn start_background_triage(
         }
     }
     Ok(())
+}
+
+/// Puts the item to start next last: the earliest one of the repository with the
+/// fewest runs today. While a host is out of usage the item it refused least
+/// goes first, so one refused cluster cannot hold up the others.
+fn sort_due(due: &mut [(usize, String, Due)], runs: &HashMap<String, i64>, paused: bool) {
+    due.sort_by_cached_key(|(index, repo, item)| {
+        let tries = if paused { item.limited } else { 0 };
+        Reverse((tries, runs.get(repo).copied().unwrap_or(0), *index))
+    });
+}
+
+/// Stores which main checkout the linked worktree at `root` belongs to. A
+/// store that cannot take it costs only the queue of a deleted worktree.
+fn remember_worktree(store: &Store, root: &Path) {
+    let main = config::main_repo(root);
+    if main != root {
+        let _ = store.remember_worktree(&root.to_string_lossy(), &proposals::repo_key(&main));
+    }
 }
 
 #[cfg(unix)]

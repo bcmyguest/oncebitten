@@ -9,9 +9,10 @@ import { PAGES, localizeMedia, pictureToDuo, rewriteLinks, stripH1, withFrontmat
  */
 export function runSync({ repoRoot, siteRoot, repoUrl, branch, basePath, log = () => {} }) {
   const generatedDir = join(siteRoot, 'src', 'generated');
-  const docsOut = join(siteRoot, 'src', 'content', 'docs');
+  const contentDir = join(siteRoot, 'src', 'content', 'docs');
+  const docsOut = join(contentDir, 'docs');
   const publicDir = join(siteRoot, 'public');
-  rmSync(docsOut, { recursive: true, force: true });
+  rmSync(contentDir, { recursive: true, force: true });
   mkdirSync(generatedDir, { recursive: true });
   mkdirSync(docsOut, { recursive: true });
 
@@ -29,7 +30,7 @@ export function runSync({ repoRoot, siteRoot, repoUrl, branch, basePath, log = (
     const toRoot = page.slug ? '../' : './';
     const body = rewriteLinks(stripH1(raw), { sourcePath: page.source, published, kindOf, repoUrl, branch, toRoot });
     writeFileSync(join(docsOut, `${page.slug || 'index'}.md`), withFrontmatter(page, body));
-    log(`page /${page.slug} <- ${page.source}`);
+    log(`page /docs/${page.slug} <- ${page.source}`);
   }
 
   rmSync(join(publicDir, 'media'), { recursive: true, force: true });

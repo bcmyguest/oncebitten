@@ -84,6 +84,8 @@ pub const DEFAULT_CORRECTION_LEXICON: &[&str] = &[
     "make sure",
     "the rule is",
 ];
+/// Phrases that make a session's opening prompt a stated rule, not only a task.
+pub const STATED_RULE_PHRASES: &[&str] = &["from now on", "going forward", "the rule is"];
 const TEST_RUNNERS: &[&str] = &[
     "cargo test",
     "pytest",
@@ -129,6 +131,9 @@ const RELAY_TAGS: &[&str] = &[
 
 /// Prompt prefixes that mark a relayed frame when config names none.
 pub const DEFAULT_RELAY_MARKERS: &[&str] = &["[ai-collab]"];
+
+/// Longest JSON escape a cut can split: a surrogate pair less its last digit.
+const MAX_CUT_ESCAPE: usize = 11;
 
 /// `text` with every closed harness block removed. An unclosed tag stays as text.
 fn strip_harness_blocks(text: &str) -> String {
@@ -186,6 +191,50 @@ pub fn is_relayed<M: AsRef<str>>(text: &str, markers: &[M]) -> bool {
             let marker = marker.as_ref().trim();
             !marker.is_empty() && start.starts_with(marker)
         })
+}
+
+/// The words a person wrote inside a relayed frame, one message per line; empty when there are none.
+/// Only the lines directly after the relay's own opening lines count: an agent can write any later one.
+pub fn person_words<M: AsRef<str>, P: AsRef<str>>(
+    frame: &str,
+    relay_markers: &[M],
+    person_markers: &[P],
+) -> String {
+    // Any agent can write the line inside a host's own relay tag.
+    if is_relayed(frame, &[] as &[&str]) {
+        return String::new();
+    }
+    let bodies: Vec<String> = frame
+        .trim_start()
+        .lines()
+        .skip_while(|line| {
+            relay_markers
+                .iter()
+                .any(|m| line.starts_with(m.as_ref().trim()))
+        })
+        .map_while(|line| {
+            let line = line.strip_prefix("- ").unwrap_or(line);
+            let rest = person_markers
+                .iter()
+                .find_map(|marker| line.strip_prefix(marker.as_ref().trim()))?;
+            json_string(rest.split_once(" body=")?.1)
+        })
+        .collect();
+    bodies.join("\n")
+}
+
+/// The JSON string `text` starts with, up to the cut when its closing quote is missing.
+fn json_string(text: &str) -> Option<String> {
+    if let Some(Ok(whole)) = serde_json::Deserializer::from_str(text)
+        .into_iter::<String>()
+        .next()
+    {
+        return Some(whole);
+    }
+    (0..=MAX_CUT_ESCAPE).find_map(|cut| {
+        let head = text.get(..text.len().checked_sub(cut)?)?;
+        serde_json::from_str(&format!("{head}\"")).ok()
+    })
 }
 
 /// Phrases in `lexicon` that `text` contains, lowercased, in lexicon order, once each.

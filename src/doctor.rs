@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use crate::config::{self, Inputs, Platform};
 use crate::engine::native::{find_on_path, spawn_path};
 use crate::exceptions;
 use crate::gate;
-use crate::hooks::{self, HookKind, Scope};
+use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
 use crate::host::{Host, ALL_HOSTS};
 use crate::lockfile;
 use crate::needs;
@@ -167,7 +167,8 @@ pub fn exit_code(lines: &[Line]) -> i32 {
 }
 
 /// Runs every check. Reads files and runs `git rev-parse`, `pre-commit --version`,
-/// `prek --version` and `openshell status`; writes and installs nothing.
+/// `prek --version`, `openshell status` and `--version` of each user hook's binary;
+/// writes and installs nothing.
 pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     let mut lines = Vec::new();
     let loaded = match config::load(inputs) {
@@ -644,7 +645,148 @@ fn capture_hooks(inputs: &Inputs, project: &Path) -> Vec<Line> {
             project,
             plugin,
         ));
+        lines.extend(duplicate_hooks(inputs, host, &home, project, plugin));
+        lines.extend(hook_versions(inputs, host, &home, project, plugin));
         lines.push(host_signals(host));
+    }
+    lines
+}
+
+/// Fails when `host` runs a hook from more than one place, once per event each.
+fn duplicate_hooks(
+    inputs: &Inputs,
+    host: Host,
+    home: &Path,
+    project: &Path,
+    plugin: bool,
+) -> Option<Line> {
+    let mut twice: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut installed = Vec::new();
+    for kind in ALL_HOOK_KINDS {
+        let mut places = Vec::new();
+        if plugin && setup::plugin_kinds(host).contains(&kind) {
+            places.push("the plugin".to_owned());
+        }
+        for (scope, path) in installed_hooks(inputs, kind, host, home, project) {
+            let place = path.display().to_string();
+            if !places.contains(&place) {
+                places.push(place.clone());
+                installed.push((scope, kind.name(), place, places.len() > 1));
+            }
+        }
+        if places.len() > 1 {
+            let places = places.join(" and ");
+            match twice.iter_mut().find(|(seen, _)| *seen == places) {
+                Some((_, kinds)) => kinds.push(kind.name()),
+                None => twice.push((places, vec![kind.name()])),
+            }
+        }
+    }
+    let (scope, _, file, _) = installed.iter().find(|(.., extra)| *extra)?;
+    let here = || installed.iter().filter(|(at, ..)| at == scope);
+    // `hooks uninstall` removes every kind, also one that runs only from this file.
+    let fix = if here().all(|(.., extra)| *extra) {
+        let scope = match scope {
+            Scope::User => "user",
+            Scope::Project => "project",
+        };
+        format!(
+            "oncebitten hooks uninstall --host {} --scope {scope}",
+            host.name()
+        )
+    } else {
+        let extra: Vec<&str> = here()
+            .filter(|(.., extra)| *extra)
+            .map(|(_, kind, ..)| *kind)
+            .collect();
+        format!(
+            "remove the oncebitten {} hook from {file}",
+            extra.join(", ")
+        )
+    };
+    let runs: Vec<String> = twice
+        .iter()
+        .map(|(places, kinds)| format!("{} runs from {places}", kinds.join(", ")))
+        .collect();
+    Some(fail(
+        format!("hooks {}", host.name()),
+        format!("{}, so every event runs it more than once", runs.join("; ")),
+        fix,
+    ))
+}
+
+/// The files that hold oncebitten's `kind` hook; `host_hook` reports the unreadable ones.
+fn installed_hooks(
+    inputs: &Inputs,
+    kind: HookKind,
+    host: Host,
+    home: &Path,
+    project: &Path,
+) -> Vec<(Scope, PathBuf)> {
+    [Scope::User, Scope::Project]
+        .into_iter()
+        .filter_map(|scope| {
+            let path =
+                hooks::hook_target(kind, host, scope, home, project, &inputs.vars).ok()??;
+            hooks::has_hook(kind, host, &path)
+                .unwrap_or(false)
+                .then_some((scope, path))
+        })
+        .collect()
+}
+
+/// Warns for each hook that runs an oncebitten older than this one, or none at all.
+fn hook_versions(
+    inputs: &Inputs,
+    host: Host,
+    home: &Path,
+    project: &Path,
+    plugin: bool,
+) -> Vec<Line> {
+    let check = format!("hook version {}", host.name());
+    let own = env!("CARGO_PKG_VERSION");
+    let behind = |version: &str| {
+        parse_version(version)
+            .zip(parse_version(own))
+            .is_some_and(|(theirs, ours)| theirs < ours)
+    };
+    let mut lines = Vec::new();
+    if plugin && host == Host::Claude {
+        if let Some((id, version)) = setup::claude_plugin_version(home, project, &inputs.vars) {
+            if behind(&version) {
+                lines.push(warn(
+                    &check,
+                    format!("the plugin is {version}; this command is {own}"),
+                    format!("claude plugin update {id}"),
+                ));
+            }
+        }
+    }
+    for (scope, path) in installed_hooks(inputs, HookKind::Capture, host, home, project) {
+        // A project hook runs what is on PATH; `duplicate_hooks` reports a file beside the plugin.
+        if scope == Scope::Project
+            || plugin && setup::plugin_kinds(host).contains(&HookKind::Capture)
+        {
+            continue;
+        }
+        let Ok(Some(program)) = hooks::hook_program(HookKind::Capture, host, &path) else {
+            continue;
+        };
+        let problem = match probe(&program, &["--version"]) {
+            Ok(output) if behind(&output) => {
+                format!("runs {}; this command is {own}", output.trim())
+            }
+            Ok(_) => continue,
+            Err(error) => format!("does not run: {error:#}"),
+        };
+        lines.push(warn(
+            &check,
+            format!("the hook in {} {problem}", path.display()),
+            format!(
+                "oncebitten hooks install --host {} --scope user",
+                host.name()
+            ),
+        ));
     }
     lines
 }

@@ -695,3 +695,66 @@ fn session_start_without_a_store_is_silent_and_creates_none() {
 
     assert!(!db(&repo).exists());
 }
+
+fn start_message(repo: &Repo) -> String {
+    let payload = hook_payload(repo, "s", "SessionStart", json!({"source": "startup"}));
+    let output = steer(repo, "claude", &payload, &[]);
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", both(&output)));
+    let message = value["systemMessage"].as_str().unwrap().to_owned();
+    assert_eq!(message.lines().count(), 1, "{message}");
+    message
+}
+
+#[test]
+fn an_unknown_example_is_skipped_and_the_other_rules_still_run() {
+    let repo = repo_with_no_sudo();
+    repo.write(
+        ".oncebitten/config.toml",
+        "[rules]\nuse_examples = [\"no-sudo\", \"no-such-example\"]\n",
+    );
+
+    let output = steer(&repo, "claude", &sudo_payload(&repo, "sudo id"), &[]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", both(&output)));
+    assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+    let message = start_message(&repo);
+    assert!(message.contains("no-such-example"), "{message}");
+    assert!(message.contains("oncebitten doctor"), "{message}");
+}
+
+#[test]
+fn session_start_shows_the_user_a_config_that_does_not_load() {
+    let repo = repo_with_no_sudo();
+    repo.write(".oncebitten/config.toml", "[rules\n");
+
+    let message = start_message(&repo);
+
+    assert!(message.contains("no rule runs"), "{message}");
+    assert!(message.contains("config.toml"), "{message}");
+}
+
+#[test]
+fn session_start_shows_the_user_a_skipped_rule_beside_waiting_proposals() {
+    let repo = repo_with_no_sudo();
+    repo.write(
+        ".oncebitten/rules/half-written/rule.toml",
+        "id = \"half-written\"\n",
+    );
+    std::fs::create_dir_all(db(&repo).parent().unwrap()).unwrap();
+    queue(&repo, "tool-failure-aaaa", Kind::Proposal, State::Waiting);
+    let payload = hook_payload(&repo, "s", "SessionStart", json!({"source": "startup"}));
+
+    let output = steer(&repo, "codex", &payload, &[]);
+
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = value["systemMessage"].as_str().unwrap();
+    assert!(message.contains("half-written"), "{message}");
+    let context = value["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("tool-failure-aaaa"), "{context}");
+}
