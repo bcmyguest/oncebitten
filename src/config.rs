@@ -261,6 +261,8 @@ pub struct Capture {
     pub test_commands: Vec<String>,
     /// Prompt prefixes that mark text another agent or tool relayed, never a user correction.
     pub relayed_prompt_markers: Vec<String>,
+    /// Line prefixes a relay puts before a person's own message inside its frame.
+    pub person_markers: Vec<String>,
 }
 
 impl Default for Capture {
@@ -276,6 +278,7 @@ impl Default for Capture {
                 .iter()
                 .map(|marker| (*marker).to_owned())
                 .collect(),
+            person_markers: Vec::new(),
         }
     }
 }
@@ -448,6 +451,14 @@ impl Config {
             .any(|m| m.trim().is_empty())
         {
             bail!("capture.relayed_prompt_markers must not hold a blank marker");
+        }
+        if self
+            .capture
+            .person_markers
+            .iter()
+            .any(|m| m.trim().is_empty())
+        {
+            bail!("capture.person_markers must not hold a blank marker");
         }
         let per_host = [
             (Host::Claude, &self.triage.claude),

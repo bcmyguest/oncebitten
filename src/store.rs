@@ -444,17 +444,17 @@ impl Store {
         signals: &[Signal],
         capture: &Capture,
     ) -> Result<Option<i64>> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if event.kind == KIND_PROMPT
+            && capture.tool_use_id.is_none()
+            && is_prompt_redelivery(&tx, event)?
+        {
+            return Ok(None);
+        }
         let event = NewEvent {
             summary: stored_summary(event, signals),
             ..event.clone()
         };
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if event.kind == KIND_PROMPT
-            && capture.tool_use_id.is_none()
-            && is_prompt_redelivery(&tx, &event)?
-        {
-            return Ok(None);
-        }
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO events \
              (ts, host, session_id, repo, kind, tool, summary, payload_hash, git_head) \
@@ -508,6 +508,15 @@ impl Store {
             stored_event(row, 0)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether the session has a stored prompt, however far back.
+    pub fn has_prompt(&self, host: &str, session_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE host = ?1 AND session_id = ?2 AND kind = ?3)",
+            params![host, session_id, signal::KIND_PROMPT],
+            |row| row.get(0),
+        )?)
     }
 
     /// The tool calls of the turn that ended at prompt `before`: the session's
@@ -1650,16 +1659,19 @@ fn dedupe_key(event: &NewEvent, tool_use_id: Option<&str>) -> String {
     }
 }
 
+/// Matches both forms `stored_summary` writes: the first delivery of a session's
+/// first prompt is no correction, but its redelivery follows a stored prompt.
 fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events \
-         WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary = ?4 \
-         AND ts BETWEEN ?5 AND ?6)",
+         WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary IN (?4, ?5) \
+         AND ts BETWEEN ?6 AND ?7)",
         params![
             event.host,
             event.session_id,
             event.kind,
-            event.summary,
+            prompt_digest(&event.summary),
+            truncate_chars(&event.summary, SUMMARY_LIMIT),
             event.ts - PROMPT_REDELIVERY_WINDOW_MS,
             event.ts + PROMPT_REDELIVERY_WINDOW_MS
         ],

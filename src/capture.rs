@@ -52,6 +52,8 @@ pub fn run_with<P: AsRef<str>>(
 pub struct Provenance {
     /// Prompt prefixes that mark a relayed frame.
     pub relay_markers: Vec<String>,
+    /// Line prefixes that mark a person's message inside a relayed frame.
+    pub person_markers: Vec<String>,
     /// Every prompt in this process comes from an agent.
     pub agent_prompts: bool,
     /// The session's first prompt comes from an agent: a task brief.
@@ -59,20 +61,26 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// From `capture.relayed_prompt_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
-    pub fn new(relay_markers: Vec<String>, source: Option<&str>) -> Self {
+    /// From `capture.relayed_prompt_markers`, `capture.person_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
+    pub fn new(
+        relay_markers: Vec<String>,
+        person_markers: Vec<String>,
+        source: Option<&str>,
+    ) -> Self {
         Provenance {
             relay_markers,
+            person_markers,
             agent_prompts: source == Some("agent"),
             agent_brief: source == Some("agent-brief"),
         }
     }
 
-    fn typed_by_user(&self, event: &store::NewEvent, history: &[store::StoredEvent]) -> bool {
-        let first = !history.iter().any(|past| past.kind == signal::KIND_PROMPT);
-        !(self.agent_prompts
-            || (self.agent_brief && first)
-            || signal::is_relayed(&event.summary, &self.relay_markers))
+    /// Whether a prompt can correct the agent. The prompt that opens a session
+    /// sets a task, so it counts only when it states a rule.
+    fn can_correct(&self, event: &store::NewEvent, opens_session: bool) -> bool {
+        let states_rule =
+            !signal::matched_phrases(&event.summary, signal::STATED_RULE_PHRASES).is_empty();
+        !(self.agent_prompts || (opens_session && (self.agent_brief || !states_rule)))
     }
 }
 
@@ -98,7 +106,7 @@ pub fn run_expiring<P: AsRef<str>>(
     )
 }
 
-/// `run_expiring`, dropping user corrections from prompts `provenance` says the user did not type.
+/// `run_expiring`, dropping user corrections from prompts `provenance` says cannot be one.
 #[allow(clippy::too_many_arguments)]
 pub fn run_provenanced<P: AsRef<str>>(
     host: &str,
@@ -134,16 +142,34 @@ fn record<P: AsRef<str>>(
     provenance: &Provenance,
 ) -> Result<Option<i64>> {
     let host = Host::parse(host)?;
-    let Some(event) = host::normalize(host, payload, ts)? else {
+    let Some(mut event) = host::normalize(host, payload, ts)? else {
         return Ok(None);
     };
+    let mut relayed_only = false;
+    if event.kind == signal::KIND_PROMPT
+        && signal::is_relayed(&event.summary, &provenance.relay_markers)
+    {
+        let words = signal::person_words(
+            &event.summary,
+            &provenance.relay_markers,
+            &provenance.person_markers,
+        );
+        relayed_only = words.is_empty();
+        if !relayed_only {
+            event.summary = words;
+        }
+    }
     let store = Store::open(db)?;
     if let Some(days) = ttl_days {
         store.expire(ts - i64::from(days) * DAY_MS)?;
     }
     let history = store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?;
     let mut signals = signal::derive_configured(&event, &history, lexicon, test_commands);
-    if event.kind == signal::KIND_PROMPT && !provenance.typed_by_user(&event, &history) {
+    if event.kind == signal::KIND_PROMPT
+        && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
+        && (relayed_only
+            || !provenance.can_correct(&event, !store.has_prompt(&event.host, &event.session_id)?))
+    {
         signals.retain(|s| s.kind != signal::USER_CORRECTION);
     }
     let capture = store::Capture {
@@ -203,6 +229,7 @@ pub fn run_from_process(host: &str) -> Result<()> {
     let source = std::env::var(PROMPT_SOURCE_ENV).ok();
     let provenance = Provenance::new(
         loaded.config.capture.relayed_prompt_markers,
+        loaded.config.capture.person_markers,
         source.as_deref(),
     );
     let recorded = run_provenanced(

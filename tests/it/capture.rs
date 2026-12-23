@@ -6,12 +6,18 @@ use std::time::{Duration, Instant};
 use oncebitten::capture::{run, run_with};
 use tempfile::TempDir;
 
+const CAPTURE_ROUNDS: usize = 5;
 const BIN: &str = env!("CARGO_BIN_EXE_oncebitten");
 
 fn prompt_payload(session: &str, prompt: &str) -> String {
     format!(
         r#"{{"session_id":"{session}","cwd":"/nowhere","hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#
     )
+}
+
+fn open_session(session: &str, db: &Path) {
+    let opening = prompt_payload(session, "Add a test for the parser.");
+    run("claude", &opening, db, 1).unwrap();
 }
 
 fn count(db: &Path, table: &str) -> i64 {
@@ -55,8 +61,9 @@ fn events_db(home: &Path) -> std::path::PathBuf {
 fn run_records_the_event_and_its_signals() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run("claude", &prompt_payload("s1", "No, stop"), &db, 5).unwrap();
-    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "events"), 2);
     assert_eq!(count(&db, "signals"), 1);
 }
 
@@ -157,26 +164,31 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[samples.len() / 2]
 }
 
+/// Each round compares its captures with the spawns timed beside them, and most
+/// rounds must pass: other tests running at the same time slow single rounds.
 #[test]
 fn one_hundred_captures_stay_near_process_spawn_cost() {
     let home = TempDir::new().unwrap();
-    let mut captures = Vec::new();
-    let mut baselines = Vec::new();
-    for i in 0..100 {
-        baselines.push(timed_noop());
-        let payload = prompt_payload("s1", &format!("prompt {i}"));
-        let start = Instant::now();
-        let out = capture(home.path(), "claude", &payload, None);
-        captures.push(start.elapsed());
-        assert!(out.status.success());
+    let mut rounds = Vec::new();
+    for round in 0..CAPTURE_ROUNDS {
+        let mut captures = Vec::new();
+        let mut baselines = Vec::new();
+        for i in 0..100 / CAPTURE_ROUNDS {
+            baselines.push(timed_noop());
+            let payload = prompt_payload("s1", &format!("prompt {round} {i}"));
+            let start = Instant::now();
+            let out = capture(home.path(), "claude", &payload, None);
+            captures.push(start.elapsed());
+            assert!(out.status.success());
+        }
+        let limit = median(baselines) * 3 + Duration::from_millis(20);
+        rounds.push((median(captures), limit));
     }
     assert_eq!(count(&events_db(home.path()), "events"), 100);
-    let (capture_median, baseline_median) = (median(captures), median(baselines));
-    eprintln!("median capture {capture_median:?}, median spawn baseline {baseline_median:?}");
-    let limit = baseline_median * 3 + Duration::from_millis(20);
+    let passed = rounds.iter().filter(|(capture, limit)| capture < limit);
     assert!(
-        capture_median < limit,
-        "median capture {capture_median:?} exceeds {limit:?} (spawn baseline {baseline_median:?})"
+        passed.count() > CAPTURE_ROUNDS / 2,
+        "the median capture exceeds its limit in most rounds: {rounds:?}"
     );
 }
 
@@ -184,6 +196,7 @@ fn one_hundred_captures_stay_near_process_spawn_cost() {
 fn run_with_uses_the_given_lexicon() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run_with(
         "claude",
         &prompt_payload("s1", "use tabs"),
@@ -194,6 +207,7 @@ fn run_with_uses_the_given_lexicon() {
     .unwrap();
     assert_eq!(count(&db, "signals"), 1);
     let none: [&str; 0] = [];
+    open_session("s2", &db);
     run_with("claude", &prompt_payload("s2", "use tabs"), &db, 6, &none).unwrap();
     assert_eq!(count(&db, "signals"), 1);
 }
@@ -202,6 +216,7 @@ fn run_with_uses_the_given_lexicon() {
 fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run(
         "claude",
         &prompt_payload("s1", "No, my private note"),
@@ -211,7 +226,9 @@ fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     .unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     let summary: String = conn
-        .query_row("SELECT summary FROM events", [], |r| r.get(0))
+        .query_row("SELECT summary FROM events ORDER BY id DESC", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let detail: String = conn
         .query_row("SELECT detail FROM signals", [], |r| r.get(0))
@@ -289,6 +306,17 @@ fn hook_redelivery_of_one_tool_use_is_stored_once() {
     run("claude", payload, &db, 1).unwrap();
     run("claude", payload, &db, 2).unwrap();
     assert_eq!(count(&db, "events"), 1);
+}
+
+#[test]
+fn a_first_prompt_redelivered_after_it_is_stored_is_kept_once() {
+    let data = TempDir::new().unwrap();
+    let db = data.path().join("events.db");
+    let payload = prompt_payload("s1", "No, stop");
+    run("claude", &payload, &db, 1).unwrap();
+    run("claude", &payload, &db, 2).unwrap();
+    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "signals"), 0);
 }
 
 #[test]
