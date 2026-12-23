@@ -181,17 +181,18 @@ error: failed to push some refs</code></pre>
         <h3>It is pre-alpha</h3>
         <p>
           Oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
-          Code only. Proving a pattern rule needs <a href="https://docs.nvidia.com/openshell/latest/about/installation">OpenShell</a>, a local sandbox.
+          Code only. Proving a pattern or diff rule needs <a href="https://docs.nvidia.com/openshell/latest/about/installation">OpenShell</a>, a local sandbox.
         </p>
         <h3>Old pattern matches do not block you</h3>
         <p>
-          Accepting a pattern rule puts its existing matches in a baseline. Linter rules, including the presets that setup enables, also
-          report old problems in files you change.
+          Accepting a pattern rule puts its existing matches in a baseline. Linter rules have no baseline: the presets that setup enables can
+          fail a push on old problems, and some check the whole repository.
         </p>
-        <h3>Captured events stay in a file on your machine</h3>
+        <h3>Drafting sends evidence to a model</h3>
         <p>
-          Drafting starts on its own once a mistake has enough evidence. It sends the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
-          Set <code>triage.send_code = false</code> to leave the code out.
+          Captured events are stored in a file on your machine. Once a mistake has enough evidence, drafting starts on its own. It sends your
+          correction, the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
+          Set <code>triage.send_code = false</code> to leave the code out, or <code>triage.background = false</code> to stop automatic drafting.
         </p>
         <h3>Pattern, diff and linter checks call no model</h3>
         <p>They run as ordinary programs on your machine and in CI.</p>

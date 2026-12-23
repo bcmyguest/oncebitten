@@ -123,6 +123,7 @@ h3 {
 .theme {
   gap: 0.5rem;
   min-width: 5.75rem;
+  margin-right: -0.75rem;
   border: 0;
   background: none;
   color: inherit;
@@ -520,6 +521,10 @@ figure pre {
   }
 }
 @media (max-width: 21rem) {
+  .top .brand {
+    gap: 0.5rem;
+    font-size: 1rem;
+  }
   .wrap {
     padding-inline: 0.875rem;
   }
