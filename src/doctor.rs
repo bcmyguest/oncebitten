@@ -642,43 +642,58 @@ fn duplicate_hooks(
     project: &Path,
     plugin: bool,
 ) -> Option<Line> {
-    let mut twice = Vec::new();
-    let mut places = Vec::new();
-    let mut fix = None;
+    let mut twice: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut installed = Vec::new();
     for kind in ALL_HOOK_KINDS {
-        let mut found = Vec::new();
+        let mut places = Vec::new();
         if plugin && setup::plugin_kinds(host).contains(&kind) {
-            found.push("the plugin".to_owned());
+            places.push("the plugin".to_owned());
         }
         for (scope, path) in installed_hooks(inputs, kind, host, home, project) {
             let place = path.display().to_string();
-            if !found.contains(&place) {
-                found.push(place);
-                if found.len() > 1 {
-                    fix.get_or_insert(scope);
-                }
+            if !places.contains(&place) {
+                places.push(place.clone());
+                installed.push((scope, kind.name(), place, places.len() > 1));
             }
         }
-        if found.len() > 1 {
-            twice.push(kind.name());
-            places = found;
+        if places.len() > 1 {
+            let places = places.join(" and ");
+            match twice.iter_mut().find(|(seen, _)| *seen == places) {
+                Some((_, kinds)) => kinds.push(kind.name()),
+                None => twice.push((places, vec![kind.name()])),
+            }
         }
     }
-    let scope = match fix? {
-        Scope::User => "user",
-        Scope::Project => "project",
-    };
-    Some(fail(
-        format!("hooks {}", host.name()),
-        format!(
-            "{} each run {}, so every event runs them more than once",
-            places.join(" and "),
-            twice.join(", ")
-        ),
+    let (scope, _, file, _) = installed.iter().find(|(.., extra)| *extra)?;
+    let here = || installed.iter().filter(|(at, ..)| at == scope);
+    // `hooks uninstall` removes every kind, also one that runs only from this file.
+    let fix = if here().all(|(.., extra)| *extra) {
+        let scope = match scope {
+            Scope::User => "user",
+            Scope::Project => "project",
+        };
         format!(
             "oncebitten hooks uninstall --host {} --scope {scope}",
             host.name()
-        ),
+        )
+    } else {
+        let extra: Vec<&str> = here()
+            .filter(|(.., extra)| *extra)
+            .map(|(_, kind, ..)| *kind)
+            .collect();
+        format!(
+            "remove the oncebitten {} hook from {file}",
+            extra.join(", ")
+        )
+    };
+    let runs: Vec<String> = twice
+        .iter()
+        .map(|(places, kinds)| format!("{} runs from {places}", kinds.join(", ")))
+        .collect();
+    Some(fail(
+        format!("hooks {}", host.name()),
+        format!("{}, so every event runs it more than once", runs.join("; ")),
+        fix,
     ))
 }
 

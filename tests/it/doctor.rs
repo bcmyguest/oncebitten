@@ -440,6 +440,32 @@ mod cli {
     }
 
     #[test]
+    fn a_duplicate_beside_hooks_only_that_file_runs_names_the_one_to_remove() {
+        let repo = healthy();
+        let config = home(&repo).join(".copilot/config.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, r#"{"installedPlugins":[{"name":"oncebitten","marketplace":"oncebitten","enabled":true}]}"#).unwrap();
+        let install = repo.run(
+            &["hooks", "install", "--host", "copilot", "--scope", "user"],
+            &[],
+        );
+        assert_eq!(code(&install), 0, "{}", both(&install));
+
+        let out = stdout(&doctor(&repo));
+
+        let hooks = line(&out, "hooks copilot");
+        assert!(
+            hooks.contains("capture runs from the plugin and "),
+            "{hooks}"
+        );
+        assert!(
+            hooks.contains("remove the oncebitten capture hook from "),
+            "{hooks}"
+        );
+        assert!(!hooks.contains("uninstall"), "{hooks}");
+    }
+
+    #[test]
     fn a_plugin_older_than_the_command_line_warns() {
         let repo = healthy();
         write_claude_plugin(&repo, "0.0.1");
