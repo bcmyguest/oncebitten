@@ -44,6 +44,7 @@ fn gate_hook_id_finds_the_python_hook() {
 #[cfg(unix)]
 mod cli {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::Output;
 
@@ -88,6 +89,12 @@ mod cli {
         let repo = Repo::new();
         fake(&repo, "pre-commit", "echo 'pre-commit 4.6.0'");
         fake(&repo, "openshell", "echo connected");
+        with_git(&repo);
+        fs::create_dir_all(push_hook(&repo).parent().unwrap()).unwrap();
+        super::support::write_script(
+            &push_hook(&repo),
+            include_str!("../fixtures/git-hooks/pre-commit"),
+        );
         repo.write(".pre-commit-config.yaml", GATE_HOOK);
         repo.add_example("py-utcnow", "active");
         let rule = load_rule(&repo.rule_dir("py-utcnow")).unwrap();
@@ -102,6 +109,127 @@ mod cli {
         assert_eq!(code(&sync), 0, "{}", both(&sync));
         repo.commit_all("base");
         repo
+    }
+
+    /// Puts the real git on the doctor's PATH.
+    fn with_git(repo: &Repo) {
+        fake(
+            repo,
+            "git",
+            &format!("PATH='{}' exec git \"$@\"", std::env::var("PATH").unwrap()),
+        );
+    }
+
+    fn push_hook(repo: &Repo) -> PathBuf {
+        repo.project().join(".git/hooks/pre-push")
+    }
+
+    #[test]
+    fn a_gate_config_without_the_git_hook_warns() {
+        let repo = healthy();
+        fs::remove_file(push_hook(&repo)).unwrap();
+
+        let output = doctor(&repo);
+
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        let out = stdout(&output);
+        let hook = line(&out, "git pre-push");
+        assert!(hook.starts_with("warn"), "{out}");
+        assert!(
+            hook.contains("pushes from this machine are not checked"),
+            "{out}"
+        );
+        assert!(
+            hook.contains("pre-commit install --hook-type pre-push"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_hook_that_runs_the_gate_counts() {
+        let repo = healthy();
+        super::support::write_script(&push_hook(&repo), "exec oncebitten gate pre-push");
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "git pre-push").starts_with("ok"), "{out}");
+    }
+
+    #[test]
+    fn the_hook_prek_installs_counts() {
+        let repo = healthy();
+        super::support::write_script(
+            &push_hook(&repo),
+            include_str!("../fixtures/git-hooks/prek"),
+        );
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "git pre-push").starts_with("ok"), "{out}");
+    }
+
+    #[test]
+    fn a_hook_that_names_a_runner_only_in_comments_warns() {
+        let repo = healthy();
+        super::support::write_script(
+            &push_hook(&repo),
+            "# oncebitten gate pre-push (disabled)\n  # was: pre-commit\nexit 0",
+        );
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "git pre-push").starts_with("warn"), "{out}");
+    }
+
+    #[test]
+    fn a_hook_git_ignores_because_it_is_not_executable_warns() {
+        let repo = healthy();
+        fs::set_permissions(push_hook(&repo), fs::Permissions::from_mode(0o644)).unwrap();
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "git pre-push").starts_with("warn"), "{out}");
+    }
+
+    #[test]
+    fn the_git_hook_is_looked_up_in_core_hooks_path() {
+        let repo = healthy();
+        repo.git(&["config", "core.hooksPath", "team-hooks"]);
+
+        let out = stdout(&doctor(&repo));
+        assert!(line(&out, "git pre-push").starts_with("warn"), "{out}");
+
+        let hooks = repo.project().join("team-hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        super::support::write_script(&hooks.join("pre-push"), "exec oncebitten gate pre-push");
+        let out = stdout(&doctor(&repo));
+        assert!(line(&out, "git pre-push").starts_with("ok"), "{out}");
+    }
+
+    #[test]
+    fn a_linked_worktree_uses_the_shared_git_hook() {
+        let repo = healthy();
+        repo.git(&["worktree", "add", "-q", "../linked"]);
+        let linked = repo.root.path().join("linked");
+        let path = bin(&repo).display().to_string();
+        let doctor = || stdout(&repo.spawn(&linked, &["doctor"], &[("PATH", &path)], None));
+
+        let out = doctor();
+        assert!(line(&out, "git pre-push").starts_with("ok"), "{out}");
+
+        fs::remove_file(push_hook(&repo)).unwrap();
+        let out = doctor();
+        assert!(line(&out, "git pre-push").starts_with("warn"), "{out}");
+    }
+
+    #[test]
+    fn a_pre_push_script_from_another_tool_warns() {
+        let repo = healthy();
+        fs::write(push_hook(&repo), "#!/bin/sh\nexit 0\n").unwrap();
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "git pre-push").starts_with("warn"), "{out}");
     }
 
     fn home(repo: &Repo) -> PathBuf {

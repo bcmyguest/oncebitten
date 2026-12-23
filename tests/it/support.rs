@@ -150,7 +150,7 @@ impl Repo {
         approval_secret(&answer)
     }
 
-    fn spawn(
+    pub fn spawn(
         &self,
         cwd: &Path,
         args: &[&str],
