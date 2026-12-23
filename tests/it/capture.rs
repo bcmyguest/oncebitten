@@ -164,9 +164,8 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[samples.len() / 2]
 }
 
-/// Each round compares its captures with the spawns timed beside them, and the
-/// best round counts: other tests running at the same time slow single rounds,
-/// while a slower capture slows all of them.
+/// Each round compares its captures with the spawns timed beside them, and most
+/// rounds must pass: other tests running at the same time slow single rounds.
 #[test]
 fn one_hundred_captures_stay_near_process_spawn_cost() {
     let home = TempDir::new().unwrap();
@@ -186,9 +185,10 @@ fn one_hundred_captures_stay_near_process_spawn_cost() {
         rounds.push((median(captures), limit));
     }
     assert_eq!(count(&events_db(home.path()), "events"), 100);
+    let passed = rounds.iter().filter(|(capture, limit)| capture < limit);
     assert!(
-        rounds.iter().any(|(capture, limit)| capture < limit),
-        "every round's median capture exceeds its limit: {rounds:?}"
+        passed.count() > CAPTURE_ROUNDS / 2,
+        "the median capture exceeds its limit in most rounds: {rounds:?}"
     );
 }
 
