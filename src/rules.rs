@@ -5,7 +5,7 @@ use include_dir::{include_dir, Dir};
 
 use crate::config::{self, Inputs, Platform, Source};
 use crate::lockfile::{self, LockedSource, Lockfile};
-use crate::registry::{resolve, resolve_skipping_broken, Layer, Layers, Resolved};
+use crate::registry::{resolve_with, Layer, Layers, Resolved};
 use crate::rule::Status;
 use crate::sources::{checkout_locked, git, is_cloned, sources_root, sync_source};
 
@@ -184,12 +184,11 @@ fn load_with(
         sources,
         examples,
     };
-    let (mut rules, skipped) = if skip_broken {
-        resolve_skipping_broken(&layers)
-    } else {
-        resolve(&layers).map(|rules| (rules, Vec::new()))
-    }
-    .map_err(Failure::Invalid)?;
+    let main = config::main_repo(&repo);
+    let main_local = main.join(PROJECT_DIR).join(LOCAL_RULES);
+    let main_local = (!ci && main != repo).then_some(main_local.as_path());
+    let (mut rules, skipped) =
+        resolve_with(&layers, main_local, skip_broken).map_err(Failure::Invalid)?;
     for resolved in &mut rules {
         if resolved.layer == Layer::Example {
             resolved.rule.status = Status::Active;
