@@ -121,20 +121,31 @@ impl Repo {
     }
 
     pub fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        self.spawn(args, env, None)
+        self.spawn(&self.project(), args, env, None)
+    }
+
+    /// Like `run`, from another directory, such as a linked worktree.
+    pub fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.spawn(cwd, args, &[], None)
     }
 
     /// Runs oncebitten with `input` on stdin, as an agent hook does.
     pub fn run_with_stdin(&self, args: &[&str], env: &[(&str, &str)], input: &str) -> Output {
-        self.spawn(args, env, Some(input))
+        self.spawn(&self.project(), args, env, Some(input))
     }
 
-    fn spawn(&self, args: &[&str], env: &[(&str, &str)], input: Option<&str>) -> Output {
+    fn spawn(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&str>,
+    ) -> Output {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut command = Command::new(env!("CARGO_BIN_EXE_oncebitten"));
         command
             .args(args)
-            .current_dir(self.project())
+            .current_dir(cwd)
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.root.path().join("home"))

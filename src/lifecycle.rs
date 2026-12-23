@@ -50,6 +50,13 @@ pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
         document[STATUS] = toml_edit::value(Status::Proposed.as_str());
     })
     .map_err(Failure::CouldNotRun)?;
+    // A gitignored local rule has no history to restore from.
+    if resolved.layer == Layer::Local {
+        return Ok(RolledBack {
+            file: resolved.rule.file,
+            restore: Vec::new(),
+        });
+    }
     let repo = config::repo_root(&inputs.cwd)
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
     let dir = resolved
@@ -59,17 +66,12 @@ pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
         .and_then(|dir| dir.strip_prefix(&repo).ok())
         .map(slashed)
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("`{id}` lies outside the repository")))?;
-    // A gitignored local rule has no history to restore from.
-    let restore = match resolved.layer {
-        Layer::Local => Vec::new(),
-        _ => vec![
+    Ok(RolledBack {
+        file: resolved.rule.file,
+        restore: vec![
             format!("git log --oneline -- {dir}"),
             format!("git restore --source <commit> -- {dir}"),
         ],
-    };
-    Ok(RolledBack {
-        file: resolved.rule.file,
-        restore,
     })
 }
 
