@@ -108,3 +108,17 @@ fn rollback_in_a_worktree_changes_the_main_checkouts_rule() {
     let rule = fs::read_to_string(repo.local_rule_dir("guard").join("rule.toml")).unwrap();
     assert!(rule.contains("status = \"proposed\""), "{rule}");
 }
+
+#[test]
+fn a_worktree_of_a_bare_repository_named_dot_git_is_its_own_main_checkout() {
+    let repo = Repo::new();
+    repo.add_rule("guard", &format!("{GUARD}checkout = \"main\"\n"));
+    repo.commit_all("init");
+    let bare = repo.root.path().join("clone/.git");
+    let tree = repo.root.path().join("clone/main");
+    let (bare, tree_arg) = (bare.to_str().unwrap(), tree.to_str().unwrap());
+    repo.git(&["clone", "-q", "--bare", ".", bare]);
+    repo.git(&["-C", bare, "worktree", "add", "-q", tree_arg]);
+
+    assert!(list(&repo, &tree, &[]).contains("guard"));
+}
