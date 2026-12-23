@@ -358,6 +358,16 @@ fn line(id: &str, steer: &Steer) -> String {
 /// The hook output `host` reads, or `None` when there is nothing to say or
 /// the host has no way to say it (see docs/steer.md for each host).
 pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<String> {
+    render_approved(host, event, decision, None)
+}
+
+/// `render`, with the tool input Claude Code runs instead when the person says yes.
+fn render_approved(
+    host: Host,
+    event: &SteerEvent,
+    decision: &Decision,
+    approved: Option<Value>,
+) -> Option<String> {
     if decision.is_empty() {
         return None;
     }
@@ -388,6 +398,9 @@ pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<Str
                 (true, None, Some(reason)) => {
                     output.insert("permissionDecision".into(), json!("ask"));
                     output.insert("permissionDecisionReason".into(), json!(reason));
+                    if let Some(input) = approved {
+                        output.insert("updatedInput".into(), input);
+                    }
                 }
                 _ => {}
             }
@@ -449,9 +462,6 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         return Ok(None);
     };
     let inputs = at_cwd(inputs, input.cwd.as_deref());
-    if let Err(error) = approval::drop_unused(&inputs, input.session.as_deref()) {
-        eprintln!("oncebitten steer: {error:#}");
-    }
     let rules = load(&inputs)?;
     let active = active(&rules);
     let held = held_input(&input.event, &input.input, active.iter().copied());
@@ -464,10 +474,12 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     }
     let mut decision = decide_input(&input.event, &input.input, active);
     // `accept` itself refuses what this review missed, so the other rules still speak.
-    if let Err(error) = approval::review(host, &input, &inputs, now_millis()?, &mut decision) {
-        eprintln!("oncebitten steer: {error:#}");
-    }
-    Ok(render(host, &input.event, &decision))
+    let approved = approval::review(host, &input, &inputs, now_millis()?, &mut decision)
+        .unwrap_or_else(|error| {
+            eprintln!("oncebitten steer: {error:#}");
+            None
+        });
+    Ok(render_approved(host, &input.event, &decision, approved))
 }
 
 /// Whether the steer hook is installed on the host's session-start and stop

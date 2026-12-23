@@ -102,11 +102,11 @@ Exit 0 on success, 2 on any error.
 An agent cannot turn on a rule by itself. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
-- Claude Code asked you. When its agent runs `proposals accept`, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. Your yes lets that one command through. The approval covers the rule's files as shown, with or without `--deny`, is used once, and ends at the session's next tool call or prompt, or after an hour. If you said no, nothing stays approved.
+- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.
 
-The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal.
+The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
 
-This stops an agent that accepts its own rule through its tools. It is no sandbox: a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
+This stops an agent that accepts its own rule through its tools. It is no sandbox: an agent that runs a script in a terminal of its own with those variables unset passes for a person, and a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
 
 ## Possible duplicates
 

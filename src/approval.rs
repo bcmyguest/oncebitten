@@ -1,14 +1,15 @@
 //! Who may accept a proposed rule: a person, never the agent on its own. A
 //! person accepts in their own terminal, or answers the host's permission
 //! prompt that the steer hook raises when an agent runs `proposals accept`.
-//! The hook records what it showed, and `accept` takes that record once.
+//! The hook puts a one-use secret into the very command it asks about, so a
+//! "no" releases nothing and no other process can use the question.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::config::{Inputs, Platform};
 use crate::hits;
@@ -24,6 +25,10 @@ use crate::store::{self, Store};
 const AGENT_VARS: [&str; 3] = ["CLAUDECODE", "AI_AGENT", "CURSOR_AGENT"];
 /// Claude Code permission modes in which a hook's `ask` reaches a person.
 const ASKING_MODES: [&str; 4] = ["default", "plan", "acceptEdits", "auto"];
+/// Carries the secret to the approved command.
+const APPROVAL_VAR: &str = "ONCEBITTEN_APPROVAL";
+/// The one tool whose command the hook can rewrite in a shell syntax it knows.
+const ASKING_TOOL: &str = "Bash";
 const GRANTS_DIR: &str = "approvals";
 /// How long a person may take to answer the prompt.
 const GRANT_TTL_MS: i64 = 60 * 60 * 1000;
@@ -31,65 +36,52 @@ const PREVIEW_LINES: usize = 6;
 const FIXTURES_DIR: &str = "fixtures";
 const ACCEPT_PATTERN: &str = r"(?:^|[\s/\\])oncebitten(?:\.exe)?\s+proposals\s+accept(\s.*)?$";
 
-/// What the hook showed the person: this rule, in these bytes, with or without `--deny`.
+/// What the hook showed the person: this rule, in these bytes, with or without
+/// `--deny`. Only the hash of the secret is stored.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Grant {
     dir_sha256: String,
     deny: bool,
     ts: i64,
-    session: Option<String>,
-}
-
-/// Drops the approvals `session` asked for and did not use: the person said no,
-/// and the hook cannot see a script that runs `accept` later.
-pub fn drop_unused(inputs: &Inputs, session: Option<&str>) -> Result<()> {
-    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    let Ok(entries) = std::fs::read_dir(path.with_file_name(GRANTS_DIR)) else {
-        return Ok(());
-    };
-    for entry in entries {
-        let file = entry?.path();
-        let grant = std::fs::read_to_string(&file)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Grant>(&text).ok());
-        if grant.is_some_and(|grant| grant.session.as_deref() == session) {
-            std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
-        }
-    }
-    Ok(())
+    secret_sha256: String,
 }
 
 /// Adds to `decision` what an agent's `proposals accept` needs: a question to
 /// the person where the host can ask one, else a refusal that names the command
-/// for the person's own terminal. Any other command adds nothing.
+/// for the person's own terminal. Any other command adds nothing. With a
+/// question it returns the tool input to run on a yes, which carries the secret.
 pub fn review(
     host: Host,
     input: &SteerInput,
     inputs: &Inputs,
     now: i64,
     decision: &mut Decision,
-) -> Result<()> {
+) -> Result<Option<Value>> {
     let SteerEvent::Tool {
+        tool,
         command: Some(command),
         ..
     } = &input.event
     else {
-        return Ok(());
+        return Ok(None);
     };
     let wanted = accepts(command);
     if wanted.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     let store = Store::open(&path)?;
     let asks = host == Host::Claude
+        && tool == ASKING_TOOL
         && input
             .mode
             .as_deref()
             .is_some_and(|mode| ASKING_MODES.contains(&mode));
+    let secret = store.random_hex()?;
+    let mut asked = false;
     for (id, deny) in wanted {
         let Some(row) = store.proposal(&id)? else {
             continue;
@@ -108,14 +100,20 @@ pub fn review(
             dir_sha256: proof::dir_hash(dir)?,
             deny,
             ts: now,
-            session: input.session.clone(),
+            secret_sha256: proof::text_sha256(&secret),
         };
         write_grant(&path, &id, &grant)?;
+        asked = true;
         decision
             .ask
             .push(format!("Turn this rule on?\n{}", preview(&row, deny)?));
     }
-    Ok(())
+    if !asked {
+        return Ok(None);
+    }
+    let mut approved = input.input.clone();
+    approved["command"] = json!(format!("export {APPROVAL_VAR}={secret}; {command}"));
+    Ok(Some(approved))
 }
 
 /// Fails unless a person stands behind this `accept`: they typed it in a
@@ -133,11 +131,17 @@ pub fn require(
     if terminal && agent.is_none() {
         return Ok(());
     }
-    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    if let (Some(grant), Some(dir)) = (take_grant(&path, &row.cluster)?, row.dir.as_deref()) {
-        let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
-        if fresh && grant.deny == deny && grant.dir_sha256 == proof::dir_hash(dir)? {
-            return Ok(());
+    if let Some(secret) = inputs.vars.get(APPROVAL_VAR) {
+        let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+        let grant = read_grant(&path, &row.cluster)?
+            .filter(|grant| grant.secret_sha256 == proof::text_sha256(secret));
+        if let (Some(grant), Some(dir)) = (grant, row.dir.as_deref()) {
+            let file = grant_path(&path, &row.cluster);
+            std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+            let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
+            if fresh && grant.deny == deny && grant.dir_sha256 == proof::dir_hash(dir)? {
+                return Ok(());
+            }
         }
     }
     let why = match agent {
@@ -256,14 +260,11 @@ fn write_grant(db: &Path, id: &str, grant: &Grant) -> Result<()> {
         .with_context(|| format!("writing {}", path.display()))
 }
 
-/// Reads and deletes the grant for `id`, so one answer accepts once.
-fn take_grant(db: &Path, id: &str) -> Result<Option<Grant>> {
+fn read_grant(db: &Path, id: &str) -> Result<Option<Grant>> {
     let path = grant_path(db, id);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-    };
-    std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
-    Ok(serde_json::from_str(&text).ok())
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(serde_json::from_str(&text).ok()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
 }

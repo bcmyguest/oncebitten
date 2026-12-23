@@ -63,8 +63,9 @@ esac
 if [ -n "$id" ]; then
   oncebitten proposals show "$id"
   # Stands for the user's yes to the host's permission prompt.
-  echo '{"session_id":"accept","cwd":"'$PWD'","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"oncebitten proposals accept '"$id"'"}}' | oncebitten steer --host claude >/dev/null
-  oncebitten proposals accept "$id" && ok "accept" || ko "accept"
+  accept=$(echo '{"session_id":"accept","cwd":"'$PWD'","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"oncebitten proposals accept '"$id"'"}}' |
+    oncebitten steer --host claude | jq -r .hookSpecificOutput.updatedInput.command)
+  bash -c "$accept" && ok "accept" || ko "accept"
   # The model writes the rule, so the number of existing hits varies by run.
   # The proof guarantees one thing: the rule matches its own bad fixture.
   rule=$(basename "$(dirname "$(ls .oncebitten/rules/*/rule.toml | head -1)")")

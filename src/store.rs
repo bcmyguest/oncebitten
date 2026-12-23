@@ -873,6 +873,13 @@ impl Store {
         Ok(true)
     }
 
+    /// 128 random bits as hex, from SQLite's generator.
+    pub fn random_hex(&self) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?)
+    }
+
     pub fn proposal(&self, cluster: &str) -> Result<Option<ProposalRow>> {
         Ok(self
             .query_proposals("WHERE cluster = ?1", &[&cluster])?

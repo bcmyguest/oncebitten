@@ -8,7 +8,7 @@ use oncebitten::proposals::State;
 use oncebitten::rule::load_rule;
 use oncebitten::store::{Kind, ProposalRow, Store};
 use serde_json::{json, Value};
-use support::{both, code, stderr, Repo};
+use support::{approval_secret, both, code, stderr, Repo};
 
 const ID: &str = "c1";
 const ACCEPT: &str = "oncebitten proposals accept c1 --deny";
@@ -93,7 +93,9 @@ fn claude_asks_the_person_with_the_rule_and_the_yes_accepts_once() {
     for part in ["no-sudo", "bad:", "fixed:", "blocks the agent's command"] {
         assert!(shown.contains(part), "{shown}");
     }
-    let accepted = accept(&repo, &[("CLAUDECODE", "1")]);
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &secret)];
+    let accepted = accept(&repo, &yes);
     assert_eq!(code(&accepted), 0, "{}", both(&accepted));
     assert!(is_active(&repo));
 
@@ -126,29 +128,53 @@ fn a_host_or_mode_that_cannot_ask_refuses_and_leaves_no_approval() {
 #[test]
 fn a_rule_changed_after_the_question_needs_a_new_answer() {
     let repo = waiting();
-    hook(&repo, "claude", Some("default"), ACCEPT);
+    let secret = approval_secret(&hook(&repo, "claude", Some("default"), ACCEPT));
     let fixed = repo.local_rule_dir("no-sudo").join("fixtures/fixed.json");
     let text = fs::read_to_string(&fixed).unwrap();
     fs::write(&fixed, format!("{text} \n")).unwrap();
-    assert_eq!(code(&accept(&repo, &[])), 2);
+    let yes = [("ONCEBITTEN_APPROVAL", secret.as_str())];
+    assert_eq!(code(&accept(&repo, &yes)), 2);
     assert!(!is_active(&repo));
 }
 
 #[test]
-fn an_unused_approval_ends_with_the_sessions_next_command() {
+fn an_open_or_refused_question_accepts_nothing_by_itself() {
     let repo = waiting();
-    hook(&repo, "claude", Some("default"), ACCEPT);
-    hook(&repo, "claude", Some("default"), "bash accept-it.sh");
-    assert_eq!(code(&accept(&repo, &[])), 2);
+    let answer = hook(&repo, "claude", Some("default"), ACCEPT);
+    for env in [&[][..], &[("ONCEBITTEN_APPROVAL", "guess")][..]] {
+        assert_eq!(code(&accept(&repo, env)), 2);
+    }
     assert!(!is_active(&repo));
+
+    hook(&repo, "claude", Some("default"), "ls");
+    let secret = approval_secret(&answer);
+    let yes = [("ONCEBITTEN_APPROVAL", secret.as_str())];
+    let accepted = accept(&repo, &yes);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
 }
 
 #[test]
 fn a_yes_to_a_reminder_does_not_turn_on_a_block() {
     let repo = waiting();
-    repo.ask_to_accept(ID);
-    assert_eq!(code(&accept(&repo, &[])), 2);
+    let secret = repo.ask_to_accept(ID);
+    let yes = [("ONCEBITTEN_APPROVAL", secret.as_str())];
+    assert_eq!(code(&accept(&repo, &yes)), 2);
     assert!(!is_active(&repo));
+}
+
+#[test]
+fn a_question_keeps_the_rest_of_the_tool_input() {
+    let repo = waiting();
+    let payload = json!({
+        "session_id": "s", "cwd": repo.project(), "permission_mode": "default",
+        "hook_event_name": "PreToolUse", "tool_name": "Bash",
+        "tool_input": {"command": ACCEPT, "timeout": 5000},
+    });
+    let output = repo.run_with_stdin(&["steer", "--host", "claude"], &[], &payload.to_string());
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let input = &answer["hookSpecificOutput"]["updatedInput"];
+    assert_eq!(input["timeout"], 5000, "{answer}");
+    assert!(input["command"].as_str().unwrap().ends_with(ACCEPT));
 }
 
 #[test]
