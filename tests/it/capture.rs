@@ -14,6 +14,11 @@ fn prompt_payload(session: &str, prompt: &str) -> String {
     )
 }
 
+fn open_session(session: &str, db: &Path) {
+    let opening = prompt_payload(session, "Add a test for the parser.");
+    run("claude", &opening, db, 1).unwrap();
+}
+
 fn count(db: &Path, table: &str) -> i64 {
     rusqlite::Connection::open(db)
         .unwrap()
@@ -55,8 +60,9 @@ fn events_db(home: &Path) -> std::path::PathBuf {
 fn run_records_the_event_and_its_signals() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run("claude", &prompt_payload("s1", "No, stop"), &db, 5).unwrap();
-    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "events"), 2);
     assert_eq!(count(&db, "signals"), 1);
 }
 
@@ -184,6 +190,7 @@ fn one_hundred_captures_stay_near_process_spawn_cost() {
 fn run_with_uses_the_given_lexicon() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run_with(
         "claude",
         &prompt_payload("s1", "use tabs"),
@@ -194,6 +201,7 @@ fn run_with_uses_the_given_lexicon() {
     .unwrap();
     assert_eq!(count(&db, "signals"), 1);
     let none: [&str; 0] = [];
+    open_session("s2", &db);
     run_with("claude", &prompt_payload("s2", "use tabs"), &db, 6, &none).unwrap();
     assert_eq!(count(&db, "signals"), 1);
 }
@@ -202,6 +210,7 @@ fn run_with_uses_the_given_lexicon() {
 fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     let dir = TempDir::new().unwrap();
     let db = dir.path().join("events.db");
+    open_session("s1", &db);
     run(
         "claude",
         &prompt_payload("s1", "No, my private note"),
@@ -211,7 +220,9 @@ fn stored_correction_keeps_its_text_and_the_signal_names_only_the_phrase() {
     .unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     let summary: String = conn
-        .query_row("SELECT summary FROM events", [], |r| r.get(0))
+        .query_row("SELECT summary FROM events ORDER BY id DESC", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let detail: String = conn
         .query_row("SELECT detail FROM signals", [], |r| r.get(0))

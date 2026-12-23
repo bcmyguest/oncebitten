@@ -124,6 +124,8 @@ fn prompt_payload(session: &str, cwd: &Path, prompt: &str) -> String {
 }
 
 fn capture_correction(repo: &Repo, host: &HostEnv) -> std::process::Output {
+    let opening = prompt_payload("s1", &repo.project(), "Add a test for the parser.");
+    repo.run_with_stdin(&["capture", "--host", "claude"], &host.pairs(), &opening);
     let payload = prompt_payload("s1", &repo.project(), CORRECTION);
     repo.run_with_stdin(&["capture", "--host", "claude"], &host.pairs(), &payload)
 }
