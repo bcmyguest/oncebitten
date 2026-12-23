@@ -33,8 +33,12 @@ const PREK: &str = "prek";
 const PRE_COMMIT: &str = "pre-commit";
 const UVX: &str = "uvx";
 const HOOK_TYPE_ARGS: [&str; 3] = ["install", "--hook-type", "pre-push"];
-/// Text the pre-push scripts that prek and pre-commit install both carry.
-const RUNNER_MARKERS: [&str; 2] = ["prek", "pre-commit"];
+/// What a repository without the git hook means, as doctor and setup say it.
+pub const PUSH_UNCHECKED: &str =
+    "no git pre-push hook runs the gate: pushes from this machine are not checked";
+/// Text in a pre-push script that runs the gate: what prek and pre-commit
+/// install, or a hand-written call.
+const RUNNER_MARKERS: [&str; 3] = ["prek", "pre-commit", "oncebitten gate"];
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -426,8 +430,8 @@ pub fn with_gate_hook(existing: Option<&str>, id: &str, rev: &str) -> String {
     out
 }
 
-/// The pre-push hook step: present when git's pre-push hook was written by
-/// prek or pre-commit, else the install command of whichever is on `PATH`.
+/// The pre-push hook step: present when git's pre-push hook runs prek,
+/// pre-commit or the gate, else the install command of whichever is on `PATH`.
 pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
     let hook = check::git_paths(inputs, root, &["rev-parse", "--git-path", "hooks/pre-push"])?
         .into_iter()

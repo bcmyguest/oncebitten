@@ -2289,24 +2289,29 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         Scope::Project => "project",
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
-    let finish = |failed: bool| {
+    let finish = |failed: bool, repo: Option<&RepoPlan>| {
         println!("next:");
         for (command, why) in SETUP_NEXT {
             println!("  {command:<34} {why}");
+        }
+        if let Some(PushStep::Manual(command) | PushStep::Failed(command)) =
+            repo.map(|repo| &repo.push)
+        {
+            println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED);
         }
         i32::from(failed)
     };
     if !changes {
         print_setup(scope_name, &hosts, repo.as_ref(), false);
         println!("nothing to change: already set up");
-        return Ok(finish(failed));
+        return Ok(finish(failed, repo.as_ref()));
     }
     if dry_run || !yes {
         print_setup(scope_name, &hosts, repo.as_ref(), false);
     }
     if dry_run {
         println!("dry run: nothing written");
-        return Ok(finish(failed));
+        return Ok(finish(failed, repo.as_ref()));
     }
     if !yes {
         if !std::io::stdin().is_terminal() {
@@ -2344,7 +2349,7 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         }
     }
     print_setup(scope_name, &hosts, repo.as_ref(), true);
-    Ok(finish(failed))
+    Ok(finish(failed, repo.as_ref()))
 }
 
 fn print_setup(

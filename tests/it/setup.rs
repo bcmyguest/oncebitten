@@ -463,6 +463,37 @@ mod cli {
     }
 
     #[test]
+    fn setup_ends_by_saying_pushes_are_unchecked_until_the_hook_is_installed() {
+        let repo = sandbox();
+        for args in [&["--yes"][..], &["--yes"], &["--dry-run"]] {
+            let out = stdout(&setup(&repo, args));
+            let last = out.lines().last().unwrap();
+            assert!(
+                last.contains(
+                    "pushes from this machine are not checked; run: uv tool install prek"
+                ),
+                "{out}"
+            );
+        }
+
+        fake(repo.root.path(), "prek", "exit 1");
+        let failed = setup(&repo, &["--yes"]);
+        assert_eq!(code(&failed), 1, "{}", both(&failed));
+        let out = stdout(&failed);
+        assert!(
+            out.lines()
+                .last()
+                .unwrap()
+                .contains("not checked; run: prek install"),
+            "{out}"
+        );
+
+        fake(repo.root.path(), "prek", PREK);
+        let out = stdout(&setup(&repo, &["--yes"]));
+        assert!(!out.contains("not checked"), "{out}");
+    }
+
+    #[test]
     fn outside_a_repository_setup_skips_the_repository_steps() {
         let repo = sandbox();
         fs::create_dir_all(home(&repo).join(".pi")).unwrap();
