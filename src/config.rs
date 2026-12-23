@@ -576,6 +576,8 @@ pub struct Loaded {
     pub config: Config,
     pub origins: BTreeMap<String, Origin>,
     pub warnings: Vec<String>,
+    /// Entries `load_for_hook` dropped; always empty from `load`.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -700,7 +702,19 @@ pub fn config_paths(inputs: &Inputs) -> Result<ConfigPaths> {
 }
 
 pub fn load(inputs: &Inputs) -> Result<Loaded> {
+    load_with(inputs, false)
+}
+
+/// Loads like `load`, but drops and reports a shipped example this version does
+/// not have, so a hook older than the config keeps every other rule running.
+pub fn load_for_hook(inputs: &Inputs) -> Result<Loaded> {
+    load_with(inputs, true)
+}
+
+fn load_with(inputs: &Inputs, skip_unknown_examples: bool) -> Result<Loaded> {
     let paths = config_paths(inputs)?;
+    let mut skipped = Vec::new();
+    let mut unknown = skip_unknown_examples.then_some(&mut skipped);
     let mut merged: BTreeMap<String, (toml::Value, Origin)> = BTreeMap::new();
 
     let defaults = toml::Value::try_from(Config::default())?;
@@ -709,11 +723,11 @@ pub fn load(inputs: &Inputs) -> Result<Loaded> {
         .context("built-in defaults are not a table")?;
     merge(&mut merged, defaults, Origin::Default);
 
-    if let Some(table) = read_layer(&paths.user)? {
+    if let Some(table) = read_layer(&paths.user, unknown.as_deref_mut())? {
         merge(&mut merged, &table, Origin::User);
     }
     if let Some(path) = &paths.project {
-        if let Some(table) = read_layer(path)? {
+        if let Some(table) = read_layer(path, unknown)? {
             merge(&mut merged, &table, Origin::Project);
         }
     }
@@ -738,6 +752,7 @@ pub fn load(inputs: &Inputs) -> Result<Loaded> {
         config,
         origins,
         warnings,
+        skipped,
     })
 }
 
@@ -773,16 +788,39 @@ pub fn render(loaded: &Loaded, with_origin: bool) -> Result<String> {
     Ok(out)
 }
 
-fn read_layer(path: &Path) -> Result<Option<toml::Table>> {
+fn read_layer(path: &Path, unknown: Option<&mut Vec<String>>) -> Result<Option<toml::Table>> {
     if !path.is_file() {
         return Ok(None);
     }
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let table: toml::Table =
+    let mut table: toml::Table =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    if let Some(unknown) = unknown {
+        drop_unknown_examples(&mut table, path, unknown);
+    }
     check(&table).with_context(|| format!("invalid {}", path.display()))?;
     Ok(Some(table))
+}
+
+fn drop_unknown_examples(table: &mut toml::Table, path: &Path, dropped: &mut Vec<String>) {
+    let Some(listed) = table
+        .get_mut("rules")
+        .and_then(|rules| rules.get_mut("use_examples"))
+        .and_then(toml::Value::as_array_mut)
+    else {
+        return;
+    };
+    listed.retain(|value| match value.as_str() {
+        Some(id) if !crate::rules::is_shipped_example(id) => {
+            dropped.push(format!(
+                "{}: rules.use_examples: `{id}` names no shipped example",
+                path.display()
+            ));
+            false
+        }
+        _ => true,
+    });
 }
 
 fn check(table: &toml::Table) -> Result<()> {

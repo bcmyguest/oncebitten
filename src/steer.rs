@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::approval;
-use crate::config::{Inputs, Platform};
+use crate::config::{self, Inputs, Platform};
+use crate::fires;
 use crate::host::{self, Boundary, Host};
-use crate::proposals;
+use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
 use crate::rule::{Action, At, Check, OnOpaque, Status, Steer, Trigger};
@@ -268,6 +269,14 @@ pub struct Decision {
     pub inform: Vec<String>,
 }
 
+/// Which list of a [`Decision`] a matching rule adds its message to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Deny,
+    Ask,
+    Inform,
+}
+
 impl Decision {
     pub fn is_empty(&self) -> bool {
         self.deny.is_empty() && self.ask.is_empty() && self.inform.is_empty()
@@ -292,27 +301,30 @@ pub fn decide_input<'a>(
 ) -> Decision {
     let mut decision = Decision::default();
     for (id, steer) in rules {
-        let Ok(matcher) = Matcher::new(steer) else {
-            continue;
-        };
-        if steer.at == At::Stop {
-            continue;
-        }
-        let list = match (
-            matcher.hit(event, tool_input),
-            steer.on_opaque,
-            steer.action,
-        ) {
-            (None, ..) | (Some(Hit::Opaque), OnOpaque::Allow, _) => continue,
-            (Some(Hit::Opaque), OnOpaque::Ask, _) => &mut decision.ask,
-            (Some(Hit::Opaque), OnOpaque::Deny, _) | (Some(Hit::Plain), _, Action::Deny) => {
-                &mut decision.deny
-            }
-            (Some(Hit::Plain), _, Action::Inform) => &mut decision.inform,
+        let list = match effect(event, tool_input, steer) {
+            None => continue,
+            Some(Effect::Deny) => &mut decision.deny,
+            Some(Effect::Ask) => &mut decision.ask,
+            Some(Effect::Inform) => &mut decision.inform,
         };
         list.push(line(id, steer));
     }
     decision
+}
+
+/// What a rule does about `event` now; `None` for no match and for a rule
+/// that waits for the stop.
+fn effect(event: &SteerEvent, tool_input: &Value, steer: &Steer) -> Option<Effect> {
+    if steer.at == At::Stop {
+        return None;
+    }
+    let hit = Matcher::new(steer).ok()?.hit(event, tool_input)?;
+    match (hit, steer.on_opaque, steer.action) {
+        (Hit::Opaque, OnOpaque::Allow, _) => None,
+        (Hit::Opaque, OnOpaque::Ask, _) => Some(Effect::Ask),
+        (Hit::Opaque, OnOpaque::Deny, _) | (Hit::Plain, _, Action::Deny) => Some(Effect::Deny),
+        (Hit::Plain, _, Action::Inform) => Some(Effect::Inform),
+    }
 }
 
 /// The ids of the `at = "stop"` rules that `event` matches: their messages
@@ -472,14 +484,23 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
             .context("hook payload has no session id to hold a stop reminder for")?;
         Store::open(&db_path(&inputs)?)?.hold_steer(session, &held, now_millis()?)?;
     }
-    let mut decision = decide_input(&input.event, &input.input, active);
+    let mut decision = decide_input(&input.event, &input.input, active.iter().copied());
     // `accept` itself refuses what this review missed, so the other rules still speak.
     let approved = approval::review(host, &input, &inputs, now_millis()?, &mut decision)
         .unwrap_or_else(|error| {
             eprintln!("oncebitten steer: {error:#}");
             None
         });
-    Ok(render_approved(host, &input.event, &decision, approved))
+    let output = render_approved(host, &input.event, &decision, approved);
+    if output.is_some() {
+        let fired: Vec<&str> = active
+            .iter()
+            .filter(|(_, steer)| effect(&input.event, &input.input, steer).is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        fires::record(&inputs.vars, &inputs.cwd, &fired);
+    }
+    Ok(output)
 }
 
 /// Whether the steer hook is installed on the host's session-start and stop
@@ -499,20 +520,60 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
         return Ok(None);
     }
     let rules = load(inputs)?;
-    Ok(render_stop(
-        active(&rules)
-            .into_iter()
-            .filter(|(id, _)| held.iter().any(|rule| rule == id)),
-    ))
+    let due: Vec<(&str, &Steer)> = active(&rules)
+        .into_iter()
+        .filter(|(id, _)| held.iter().any(|rule| rule == id))
+        .collect();
+    let fired: Vec<&str> = due.iter().map(|(id, _)| *id).collect();
+    fires::record(&inputs.vars, &inputs.cwd, &fired);
+    Ok(render_stop(due))
 }
 
 fn session_start(inputs: &Inputs) -> Result<Option<String>> {
-    let waiting = proposals::waiting_here(inputs)?;
-    if waiting.is_empty() {
-        return Ok(None);
+    let mut output = Map::new();
+    if let Some(problem) = load_problem(inputs) {
+        output.insert("systemMessage".into(), json!(problem));
     }
+    match proposals::waiting_here(inputs) {
+        Ok(waiting) if waiting.is_empty() => {}
+        Ok(waiting) => {
+            output.insert(
+                "hookSpecificOutput".into(),
+                json!({
+                    "hookEventName": "SessionStart",
+                    "additionalContext": waiting_notice(&waiting),
+                }),
+            );
+        }
+        Err(error) => eprintln!("oncebitten steer: {error:#}"),
+    }
+    Ok((!output.is_empty()).then(|| Value::Object(output).to_string()))
+}
+
+/// One line for the user when this repository's rules do not all load.
+fn load_problem(inputs: &Inputs) -> Option<String> {
+    config::repo_root(&inputs.cwd)?;
+    let (state, errors) = match rules::load_skipping_broken(inputs) {
+        Ok((_, skipped)) if skipped.is_empty() => return None,
+        Ok((_, skipped)) => (format!("skipped {} rule(s)", skipped.len()), skipped),
+        Err(Failure::Invalid(errors)) => ("no rule runs".to_owned(), errors),
+        Err(Failure::CouldNotRun(error)) => ("no rule runs".to_owned(), vec![error]),
+    };
+    let first = format!("{:#}", errors.first()?);
+    Some(format!(
+        "oncebitten {}: {state} in this repository: {}. Run `oncebitten doctor`.",
+        env!("CARGO_PKG_VERSION"),
+        first
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+    ))
+}
+
+fn waiting_notice(waiting: &[ProposalRow]) -> String {
     let ids: Vec<&str> = waiting.iter().map(|row| row.cluster.as_str()).collect();
-    let context = format!(
+    format!(
         "oncebitten: {} rule suggestion(s) wait for review in this repository. Tell the user, \
          show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `oncebitten proposals accept <id>` or \
@@ -520,16 +581,7 @@ fn session_start(inputs: &Inputs) -> Result<Option<String>> {
          accept makes the host ask them, or names the command for their own terminal. Ids: {}",
         ids.len(),
         ids.join(", ")
-    );
-    Ok(Some(
-        json!({
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": context,
-            }
-        })
-        .to_string(),
-    ))
+    )
 }
 
 fn at_cwd(inputs: &Inputs, cwd: Option<&str>) -> Inputs {

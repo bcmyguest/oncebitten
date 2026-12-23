@@ -65,11 +65,7 @@ pub fn resolve_with(
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Vec<anyhow::Error>> {
     let mut errors = Vec::new();
     let mut broken = Vec::new();
-    let mut load = |dir: &Path| {
-        let mut rules = take(load_dir(dir), &mut broken);
-        rules.retain(|rule| main_local.is_none() || rule.checkout != Some(Checkout::Main));
-        rules
-    };
+    let mut load = |dir: &Path| take(load_dir(dir), &mut broken);
     let mut local = layers.local.as_deref().map(&mut load).unwrap_or_default();
     if let Some(dir) = main_local.filter(|dir| dir.is_dir()) {
         for rule in load(dir) {
@@ -208,6 +204,8 @@ pub fn resolve_with(
             out.push(candidate);
         }
     }
+    // Last, so that a rule left out here still replaces the one it overrides.
+    out.retain(|r| main_local.is_none() || r.rule.checkout != Some(Checkout::Main));
     Ok((out, skipped))
 }
 

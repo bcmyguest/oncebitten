@@ -14,6 +14,7 @@ use oncebitten::doctor;
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
+use oncebitten::fires;
 use oncebitten::forge;
 use oncebitten::gate::{self, Stage};
 use oncebitten::gate_json;
@@ -1768,7 +1769,12 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
         store::Probe::Missing => stats::empty(since),
         store::Probe::Current => {
             let store = Store::open_read_only(&path)?;
-            stats::report(&store, since, now_millis()?)?
+            let mut report = stats::report(&store, since, now_millis()?)?;
+            match fires::here(&store, &inputs) {
+                Ok(rules) => report.rules = rules,
+                Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
+            }
+            report
         }
         store::Probe::Older(_) | store::Probe::Newer(_) if json => {
             eprintln!("{}", stats::VERSION_DIFFERS);
@@ -1839,6 +1845,15 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exit_could_not_run(failure)
         }
     };
+    if stage == Stage::PrePush {
+        let fired: Vec<&str> = report
+            .checked
+            .iter()
+            .filter(|item| matches!(item.outcome, Outcome::Fired(_)))
+            .map(|item| item.id.as_str())
+            .collect();
+        fires::record(&inputs.vars, &inputs.cwd, &fired);
+    }
     for (id, validity) in &report.proofs {
         let level = match stage {
             Stage::Pr => "error",

@@ -11,6 +11,7 @@ pub mod duplicates;
 pub mod engine;
 pub mod evidence;
 pub mod exceptions;
+pub mod fires;
 pub mod forge;
 pub mod gate;
 pub mod gate_json;

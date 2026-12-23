@@ -11,7 +11,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Run all four before a commit. CI runs the same commands.
+Run all four before a commit. CI runs the same commands, with the two capture timing tests in a step of their own so that the rest of the suite cannot slow them.
 
 Integration tests build into one binary, `it`. Run one former file's tests by module path:
 

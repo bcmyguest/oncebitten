@@ -223,7 +223,7 @@ pub fn run_from_process(host: &str) -> Result<()> {
         .context("system clock is before the unix epoch")?
         .as_millis() as i64;
     let inputs = config::Inputs::from_process()?;
-    let loaded = config::load(&inputs)?;
+    let loaded = config::load_for_hook(&inputs)?;
     let lexicon: Vec<String> = loaded
         .config
         .capture

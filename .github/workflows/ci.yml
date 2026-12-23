@@ -55,9 +55,21 @@ jobs:
           uv tool install import-linter==2.17 --with grimp==3.20
           uv tool dir --bin >> "$GITHUB_PATH"
       - name: cargo test
-        run: cargo test --no-fail-fast
+        shell: bash
+        run: |
+          cargo test --no-fail-fast -- --exact \
+            --skip capture::one_hundred_captures_stay_near_process_spawn_cost \
+            --skip capture::captures_with_a_triage_backlog_stay_near_process_spawn_cost
         env:
           ONCEBITTEN_REQUIRE_PRESET_TOOLS: "1"
+      # Alone, because the rest of the suite slows them past their limits on a busy runner.
+      - name: capture timing tests
+        shell: bash
+        run: |
+          cargo test --test it -- --exact --test-threads=1 \
+            capture::one_hundred_captures_stay_near_process_spawn_cost \
+            capture::captures_with_a_triage_backlog_stay_near_process_spawn_cost | tee timing.log
+          grep -q " 2 passed;" timing.log  # a renamed test would match nothing and pass
 
   gate:
     # Required check name: "oncebitten gate". Keep it stable.
