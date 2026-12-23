@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -276,7 +278,7 @@ fn start_background_triage(
     {
         remember_worktree(&store, &root);
     }
-    let settings = RefCell::new(HashMap::<PathBuf, Option<config::Config>>::new());
+    let settings = RefCell::new(HashMap::<PathBuf, Option<Rc<config::Config>>>::new());
     let config_of = |repo: &Path| {
         settings
             .borrow_mut()
@@ -287,13 +289,15 @@ fn start_background_triage(
                     vars: vars.clone(),
                 };
                 let config = config::load(&inputs).ok()?.config;
-                config.triage.background.then_some(config)
+                config.triage.background.then(|| Rc::new(config))
             })
             .clone()
     };
     let clusters = evidence::load(&store)?;
     let new = proposals::due_in(&store, &clusters, event_id, triggers)?;
-    let mut due = proposals::pickup(&store, &clusters, &|repo| Some(config_of(repo)?.triggers))?;
+    let mut due = proposals::pickup(&store, &clusters, &|repo| {
+        Some(config_of(repo)?.triggers.clone())
+    })?;
     due.retain(|p| !new.iter().any(|d| d.cluster == p.cluster));
     due.extend(new);
     if due.is_empty() {
@@ -307,25 +311,31 @@ fn start_background_triage(
         .map(|run| run.cluster)
         .collect();
     let mut runs = proposals::runs_by_repo(&store, &clusters, day)?;
-    let mut due: Vec<(String, Due)> = due
+    let mut due: Vec<(usize, String, Due)> = due
         .into_iter()
-        .map(|item| (proposals::repo_key(&item.repo), item))
+        .enumerate()
+        .map(|(index, item)| (index, proposals::repo_key(&item.repo), item))
         .collect();
     let mut spent = store.triage_runs_since(day)?;
     let mut paused = !store.usage_limits()?.is_empty();
-    while !due.is_empty() {
-        let (repo, item) = due.remove(next_due(&due, &runs, paused));
-        let Some(triage) = config_of(&item.repo).map(|config| config.triage) else {
+    let mut paused_hosts = HashMap::<&str, bool>::new();
+    sort_due(&mut due, &runs, paused);
+    while let Some((_, repo, item)) = due.pop() {
+        let Some(config) = config_of(&item.repo) else {
             continue;
         };
+        let triage = &config.triage;
         let waiting = already_skipped.contains(&item.cluster);
         if waiting && !store::within_budget(spent, triage.max_per_day) {
             continue;
         }
         let host = config::Host::parse(&item.host)
-            .filter(|host| crate::triage::flow::target(&triage, Some(*host)).is_ok());
+            .filter(|host| crate::triage::flow::target(triage, Some(*host)).is_ok());
         let asked = host.unwrap_or(triage.default.host).as_str();
-        let (claimed, refusal) = if paused && store.usage_paused(asked, now)? {
+        if paused && !paused_hosts.contains_key(asked) {
+            paused_hosts.insert(asked, store.usage_paused(asked, now)?);
+        }
+        let (claimed, refusal) = if paused_hosts.get(asked) == Some(&true) {
             (None, store::TriageOutcome::SkippedLimit)
         } else {
             let max = triage.max_per_day;
@@ -341,6 +351,8 @@ fn start_background_triage(
         *runs.entry(repo).or_default() += 1;
         spent = store.triage_runs_since(day)?;
         paused = !store.usage_limits()?.is_empty();
+        paused_hosts.clear();
+        sort_due(&mut due, &runs, paused);
         let mut command = Command::new(&exe);
         command.args(["triage", &item.cluster, "--queue"]);
         if let Some(host) = host {
@@ -359,15 +371,14 @@ fn start_background_triage(
     Ok(())
 }
 
-/// Index of the item to start next: the first one of the repository with the
+/// Puts the item to start next last: the earliest one of the repository with the
 /// fewest runs today. While a host is out of usage the item it refused least
 /// goes first, so one refused cluster cannot hold up the others.
-fn next_due(due: &[(String, Due)], runs: &HashMap<String, i64>, paused: bool) -> usize {
-    let rank = |(repo, item): &(String, Due)| {
+fn sort_due(due: &mut [(usize, String, Due)], runs: &HashMap<String, i64>, paused: bool) {
+    due.sort_by_cached_key(|(index, repo, item)| {
         let tries = if paused { item.limited } else { 0 };
-        (tries, runs.get(repo).copied().unwrap_or(0))
-    };
-    (0..due.len()).min_by_key(|&i| rank(&due[i])).unwrap_or(0)
+        Reverse((tries, runs.get(repo).copied().unwrap_or(0), *index))
+    });
 }
 
 /// Stores which main checkout the linked worktree at `root` belongs to. A
