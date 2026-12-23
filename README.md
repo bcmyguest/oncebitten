@@ -91,18 +91,18 @@ Pin one version for everyone so the gate behaves the same on every machine and i
 ```toml
 # pyproject.toml
 [dependency-groups]
-dev = ["oncebitten==0.8.2"]
+dev = ["oncebitten==0.8.3"]
 ```
 
 ```json
-{ "devDependencies": { "oncebitten": "0.8.2" } }
+{ "devDependencies": { "oncebitten": "0.8.3" } }
 ```
 
 ```yaml
 # .pre-commit-config.yaml: prebuilt binary from PyPI, no Rust toolchain
 repos:
   - repo: https://github.com/bcmyguest/oncebitten
-    rev: v0.8.2
+    rev: v0.8.3
     hooks:
       - id: oncebitten-gate-python
 ```
