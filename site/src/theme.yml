@@ -17,6 +17,13 @@ theme:
       code: '#f1f2f9'
       warning: '#774708'
       danger: '#8d3834'
+      # Product page: the logo's own colour as the hero field, and one dark band.
+      field: '#8b93ff'
+      on-field: '#0f1226'
+      logo: '#0f1226'
+      logo-mark: '#8b93ff'
+      ink-band: '#14172b'
+      on-ink-band: '#eceef7'
     dark:
       canvas: '#0f1118'
       panel: '#171a25'
@@ -32,3 +39,9 @@ theme:
       code: '#131622'
       warning: '#f0cc83'
       danger: '#ffb7b1'
+      field: '#2b3270'
+      on-field: '#eceef7'
+      logo: '#8b93ff'
+      logo-mark: '#0f1226'
+      ink-band: '#171a25'
+      on-ink-band: '#eceef7'

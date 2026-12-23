@@ -17,7 +17,7 @@ const pages = JSON.parse(readFileSync(docsJson, 'utf8'));
 const groups = [...new Set(pages.map((p) => p.group))];
 const sidebar = groups.map((label) => ({
   label,
-  items: pages.filter((p) => p.group === label).map((p) => ({ label: p.label, slug: p.slug || 'index' })),
+  items: pages.filter((p) => p.group === label).map((p) => ({ label: p.label, slug: p.slug ? `docs/${p.slug}` : 'docs' })),
 }));
 
 export default defineConfig({
@@ -30,9 +30,12 @@ export default defineConfig({
       description: brand.description,
       favicon: '/favicon.svg',
       logo: { src: './src/assets/logo.svg', alt: '' },
-      customCss: ['@fontsource/dm-sans/400.css', '@fontsource/dm-sans/600.css', './src/styles/tokens.css', './src/styles/docs.css'],
+      customCss: ['@fontsource/dm-sans/400.css', '@fontsource/dm-sans/600.css', '@fontsource/jetbrains-mono/400.css', './src/styles/tokens.css', './src/styles/docs.css'],
+      components: { SocialIcons: './src/components/SocialIcons.astro' },
       social: [{ icon: 'github', label: 'Source repository', href: brand.repoUrl }],
       sidebar,
+      // Plain code panels: no imitation window bar on shell samples.
+      expressiveCode: { defaultProps: { frame: 'none' } },
       routeMiddleware: './src/routeData.ts',
       lastUpdated: false,
       pagination: true,

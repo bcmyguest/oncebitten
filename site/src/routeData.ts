@@ -1,11 +1,14 @@
 import { defineRouteMiddleware, type StarlightRouteData } from '@astrojs/starlight/route-data';
+import { withBase } from './lib/url';
 import { site } from './site.config';
 
 type HeadTag = StarlightRouteData['head'][number];
 
-// Docs head tweaks: brand the social title, and keep the 404 page out of indexes.
+// Docs tweaks: point the site title at the docs, brand the social title, and keep the 404 page out of indexes.
 export const onRequest = defineRouteMiddleware((context) => {
   const route = context.locals.starlightRoute;
+  route.siteTitle = `${site.name} docs`;
+  route.siteTitleHref = withBase('docs/');
   for (const tag of route.head) {
     const key = tag.attrs?.property ?? tag.attrs?.name;
     if ((key === 'og:title' || key === 'twitter:title') && typeof tag.attrs?.content === 'string' && tag.attrs.content !== site.name) {

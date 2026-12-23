@@ -1,0 +1,214 @@
+---
+// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from one recorded run of oncebitten 0.8.3.
+import '@fontsource/dm-sans/latin-400.css';
+import '@fontsource/dm-sans/latin-600.css';
+import '@fontsource/dm-sans/latin-700.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-600.css';
+import '../styles/tokens.css';
+import '../styles/landing.css';
+import sansRegular from '@fontsource/dm-sans/files/dm-sans-latin-400-normal.woff2?url';
+import sansBold from '@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2?url';
+import mono from '@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url';
+import logo from '../assets/logo.svg?raw';
+import InstallCommand from '../components/InstallCommand.astro';
+import { absolute, withBase } from '../lib/url';
+import { site } from '../site.config';
+
+const docs = (slug = '') => withBase(slug ? `docs/${slug}/` : 'docs/');
+const title = `${site.name}: ${site.tagline}`;
+const canonical = absolute('', Astro.site);
+
+const RULE = `id: no-datetime-utcnow
+language: python
+rule:
+  any:
+    - pattern: datetime.utcnow()
+    - pattern: datetime.datetime.utcnow()
+message: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
+severity: error`;
+
+const stops = [
+  { when: 'After an edit', what: 'Claude Code, Codex, Copilot CLI and pi read the finding right after the edit that caused it.', command: 'oncebitten post-edit', slug: 'lsp' },
+  { when: 'On git push', what: 'The pre-push hook checks what the push adds, whoever wrote it. The push fails if it adds the mistake.', command: 'oncebitten gate pre-push', slug: 'gate' },
+  { when: 'On a pull request', what: 'Commit the rule with <code>oncebitten proposals deliver</code> and add the CI job. Your whole team gets the same check.', command: 'oncebitten gate pr', slug: 'gate' },
+];
+
+const sources = [
+  { from: 'Agent sessions', what: 'Hooks record corrections, reverts and failures as you work. Say “never” and one session is enough; other mistakes need two.', command: 'oncebitten setup', slug: 'capture' },
+  { from: 'Review comments', what: 'A comment that two GitHub pull requests raised.', command: 'oncebitten review-comments', slug: 'review-comments' },
+  { from: 'Commit history', what: 'The same kind of fix, repeated across commits.', command: 'oncebitten corrections --history', slug: 'corrections' },
+  { from: 'Written guidance', what: 'Advice in files such as AGENTS.md that no rule enforces yet.', command: 'oncebitten suggest', slug: 'suggest' },
+];
+---
+
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={site.description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={withBase('favicon.svg')} type="image/svg+xml" />
+    <link rel="sitemap" href={withBase('sitemap-index.xml')} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={site.name} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={site.description} />
+    <meta property="og:url" content={canonical} />
+    <meta name="twitter:card" content="summary" />
+    {[sansRegular, sansBold, mono].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
+    <script is:inline>
+      (() => {
+        let saved;
+        try {
+          saved = localStorage.getItem('starlight-theme');
+        } catch {}
+        document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="field">
+      <header class="wrap top">
+        <a class="brand" href={withBase('/')}><span class="logo" aria-hidden="true" set:html={logo} />{site.name}</a>
+        <nav aria-label="Main">
+          <a href={docs()}>Docs</a>
+          <a href={site.repoUrl}>GitHub</a>
+        </nav>
+        <button type="button" class="theme" data-theme-toggle hidden aria-label="Switch between light and dark theme">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" stroke-width="2" /><path d="M9 2a7 7 0 0 1 0 14z" fill="currentColor" /></svg>
+          <span class="to-dark">Dark</span><span class="to-light">Light</span>
+        </button>
+      </header>
+
+      <main id="main" class="wrap">
+        <div class="hero">
+          <h1><span>Correct your coding agent once.</span> <span>Git blocks the repeat.</span></h1>
+          <div>
+            <p class="lede">
+              Oncebitten drafts a lint rule from your correction and tests it on the mistake and its fix. You approve it, and your own git
+              hook fails the next push that repeats it.
+            </p>
+            <InstallCommand />
+          </div>
+        </div>
+
+        <ol class="run" aria-label="One mistake, from correction to blocked push">
+          <li>
+            <h2>You correct your agent</h2>
+            <p class="line"><code>return <del>datetime.utcnow()</del></code></p>
+            <blockquote>no, never use datetime.utcnow(): it returns a naive time. Use datetime.now(UTC) instead. Only fix updated_at().</blockquote>
+            <p class="line-after"><code>return <ins>datetime.now(UTC)</ins></code></p>
+          </li>
+          <li>
+            <h2>You accept the rule it drafts</h2>
+            <p class="line"><code>pattern: datetime.utcnow()</code></p>
+            <pre><code><b>no-datetime-utcnow</b>  proven
+existing hits: 1 hit in 1 file
+  src/orders.py:5
+existing hits will be baselined
+
+$ oncebitten proposals accept \
+    e9a496ec89d5</code></pre>
+          </li>
+          <li>
+            <h2>Git stops the next one</h2>
+            <p class="line"><code>return <mark>datetime.utcnow()</mark></code></p>
+            <pre><code>$ git push
+oncebitten gate.........<b class="failed">Failed</b>
+
+no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
+error: failed to push some refs</code></pre>
+          </li>
+        </ol>
+        <p class="note">Recorded with oncebitten 0.8.3 and Claude Code in a scratch repository, output shortened. Claude Opus 5.5 drafted the rule; the default model is Haiku.</p>
+      </main>
+    </div>
+
+    <section class="wrap stops">
+      <h2>One rule, three places to stop it</h2>
+      <dl>
+        {stops.map((s) => (
+          <div>
+            <dt>{s.when}</dt>
+            <dd set:html={s.what} />
+            <dd><a href={docs(s.slug)}><code>{s.command}</code></a></dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+
+    <section class="band">
+      <div class="wrap file">
+        <div>
+          <h2>The rule is a file you can read</h2>
+          <p>
+            Most rules are <a href="https://ast-grep.github.io/">ast-grep</a> patterns. The rule sits in your repository beside the code that must fail,
+            the code that must pass and the proof of both. Here it is after <code>oncebitten proposals deliver</code>.
+          </p>
+          <p>Edit it, review it in a pull request, or write one by hand.</p>
+          <p><a class="more" href={docs('rules')}>Rule format</a></p>
+        </div>
+        <figure>
+          <figcaption><code>.oncebitten/rules/no-datetime-utcnow/check.yml</code></figcaption>
+          <pre tabindex="0"><code>{RULE}</code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap sources">
+      <h2>It learns from more than your last session</h2>
+      <ul>
+        {sources.map((s) => (
+          <li>
+            <h3>{s.from}</h3>
+            <p>{s.what}</p>
+            <p><a href={docs(s.slug)}><code>{s.command}</code></a></p>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="wrap facts">
+      <h2>Before you install it</h2>
+      <div>
+        <h3>It is pre-alpha</h3>
+        <p>
+          Oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
+          Code only. Proving a pattern rule needs <a href="https://docs.nvidia.com/openshell/latest/about/installation">OpenShell</a>, a local sandbox.
+        </p>
+        <h3>You approve every rule</h3>
+        <p>A draft blocks nothing until you accept it. Pattern matches already in your code go into a baseline, so they do not stop a push.</p>
+        <h3>Captured events stay in a file on your machine</h3>
+        <p>
+          Drafting sends the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>. Set
+          <code>triage.send_code = false</code> to leave the code out.
+        </p>
+        <h3>Pattern, diff and linter checks call no model</h3>
+        <p>They run as ordinary programs on your machine and in CI.</p>
+      </div>
+    </section>
+
+    <section class="wrap start">
+      <h2>Install it, then run <code>oncebitten setup</code> in your repository</h2>
+      <div>
+        <InstallCommand />
+        <p><a class="more" href={docs()}>Read the quick start</a></p>
+      </div>
+    </section>
+
+    <footer class="wrap foot">
+      <p>Open source under Apache-2.0</p>
+      <nav aria-label="Footer">
+        <a href={docs()}>Docs</a>
+        <a href={docs('roadmap')}>Roadmap</a>
+        <a href={`${site.repoUrl}/releases`}>Releases</a>
+        <a href={site.repoUrl}>GitHub</a>
+      </nav>
+    </footer>
+    <script src="../scripts/landing.ts"></script>
+  </body>
+</html>

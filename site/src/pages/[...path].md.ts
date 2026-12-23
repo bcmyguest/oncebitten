@@ -1,8 +1,9 @@
 import type { APIRoute, GetStaticPaths } from 'astro';
-import { orderedDocs } from '../lib/docs';
+import { docName, orderedDocs } from '../lib/docs';
 
-// Plain Markdown copy of each docs page for agents: /<slug>.md (the home page is /index.md).
-export const getStaticPaths: GetStaticPaths = async () => (await orderedDocs()).map((d) => ({ params: { slug: d.id }, props: { d } }));
+// Plain Markdown copy of each docs page for agents: /docs/<slug>.md, and the older /<slug>.md.
+export const getStaticPaths: GetStaticPaths = async () =>
+  (await orderedDocs()).flatMap((d) => [`docs/${docName(d)}`, docName(d)].map((path) => ({ params: { path }, props: { d } })));
 
 export const GET: APIRoute = ({ props }) => {
   const { d } = props as { d: Awaited<ReturnType<typeof orderedDocs>>[number] };

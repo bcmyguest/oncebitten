@@ -1,11 +1,11 @@
 import type { APIRoute } from 'astro';
 import { absolute } from '../lib/url';
-import { orderedDocs } from '../lib/docs';
+import { docName, orderedDocs } from '../lib/docs';
 import { site as brand } from '../site.config';
 
 export const GET: APIRoute = async ({ site }) => {
   const docs = await orderedDocs();
-  const links = docs.map((d) => `- [${d.data.title}](${absolute(`${d.id}.md`, site)}): ${d.data.description ?? ''}`).join('\n');
+  const links = docs.map((d) => `- [${d.data.title}](${absolute(`docs/${docName(d)}.md`, site)}): ${d.data.description ?? ''}`).join('\n');
   const text = `# ${brand.name}
 
 > ${brand.description}
