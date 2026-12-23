@@ -52,6 +52,8 @@ pub fn run_with<P: AsRef<str>>(
 pub struct Provenance {
     /// Prompt prefixes that mark a relayed frame.
     pub relay_markers: Vec<String>,
+    /// Line prefixes that mark a person's message inside a relayed frame.
+    pub person_markers: Vec<String>,
     /// Every prompt in this process comes from an agent.
     pub agent_prompts: bool,
     /// The session's first prompt comes from an agent: a task brief.
@@ -59,10 +61,15 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// From `capture.relayed_prompt_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
-    pub fn new(relay_markers: Vec<String>, source: Option<&str>) -> Self {
+    /// From `capture.relayed_prompt_markers`, `capture.person_markers` and `ONCEBITTEN_PROMPT_SOURCE`.
+    pub fn new(
+        relay_markers: Vec<String>,
+        person_markers: Vec<String>,
+        source: Option<&str>,
+    ) -> Self {
         Provenance {
             relay_markers,
+            person_markers,
             agent_prompts: source == Some("agent"),
             agent_brief: source == Some("agent-brief"),
         }
@@ -142,7 +149,11 @@ fn record<P: AsRef<str>>(
     if event.kind == signal::KIND_PROMPT
         && signal::is_relayed(&event.summary, &provenance.relay_markers)
     {
-        let words = signal::person_words(&event.summary);
+        let words = signal::person_words(
+            &event.summary,
+            &provenance.relay_markers,
+            &provenance.person_markers,
+        );
         relayed_only = words.is_empty();
         if !relayed_only {
             event.summary = words;
@@ -217,6 +228,7 @@ pub fn run_from_process(host: &str) -> Result<()> {
     let source = std::env::var(PROMPT_SOURCE_ENV).ok();
     let provenance = Provenance::new(
         loaded.config.capture.relayed_prompt_markers,
+        loaded.config.capture.person_markers,
         source.as_deref(),
     );
     let recorded = run_provenanced(
