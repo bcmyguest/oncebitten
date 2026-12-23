@@ -28,7 +28,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 | `description` | yes | text |
 | `mode` | yes | `block`, `steer`. `block` rules run in `check` and `gate`; `steer` rules run only in agent hooks (see [steer.md](steer.md)). |
 | `status` | yes | `proposed`, `active`, `retired`; only `active` runs (see [lifecycle.md](lifecycle.md)) |
-| `checkout` | no | `main`: the rule runs in the main checkout and not in a linked worktree; default everywhere. `gate pr` and `--ci` ignore the key |
+| `checkout` | no | `main`: the rule runs in the main checkout and not in a linked worktree; default everywhere. `gate pr` and `--ci` ignore the key. A rule it overrides or shadows stays out of the worktree too |
 | `retired_reason` | no | non-empty text; `rules retire` writes it |
 | `engine` | yes | `ast-grep`, `native`, `diff`, `judge`, `steer` (`steer` only with `mode = "steer"`, `judge` only with `mode = "block"`) |
 | `language` | no | text |
