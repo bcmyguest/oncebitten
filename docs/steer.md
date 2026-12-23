@@ -164,12 +164,16 @@ The hook reads the host's payload from stdin, maps a pre-tool or prompt event to
 
 `oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
 
+## Accepting a proposal
+
+When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Claude Code, so its permission prompt shows you the rule, and refuses the command on the other hosts. See [Who can accept](proposals.md#who-can-accept).
+
 ## Session-start notice
 
 On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`. When any wait, it prints:
 
 ```json
-{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Ids: <id>, <id>"}}
+{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: accept makes the host ask them, or names the command for their own terminal. Ids: <id>, <id>"}}
 ```
 
 Findings do not count. With no waiting proposal, no store, or an error, the hook prints nothing; it never creates the store. The host sends `SessionStart` on startup, resume, clear and compaction, and the notice repeats on each. It works on claude and codex. See [proposals.md](proposals.md#session-start-notice).

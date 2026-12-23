@@ -107,6 +107,7 @@ fn list_and_show_describe_a_waiting_proposal() {
 fn accept_without_a_proof_exits_2_with_the_reason() {
     let repo = committed_repo();
     let id = propose(&repo);
+    repo.ask_to_accept(&id);
     let accept = repo.run(&["proposals", "accept", &id], &[]);
     assert_eq!(code(&accept), 2, "{}", both(&accept));
     assert!(stderr(&accept).contains("no proof"), "{}", both(&accept));

@@ -92,6 +92,7 @@ fn accept_baselines_existing_hits_so_the_gate_passes_but_a_new_hit_fails() {
     )
     .unwrap();
 
+    repo.ask_to_accept("c1");
     let accept = repo.run(&["proposals", "accept", "c1"], &[]);
     assert_eq!(code(&accept), 0, "{}", both(&accept));
 
@@ -159,6 +160,7 @@ fn accept_from_another_repo_baselines_the_proposals_own_repo() {
             command.env(var, value);
         }
     }
+    repo.ask_to_accept("c1");
     let accept = command.output().unwrap();
     assert_eq!(code(&accept), 0, "{}", both(&accept));
 
@@ -182,6 +184,7 @@ fn accept_baselines_a_local_rule_into_the_local_file() {
     let repo = proposed_repo_in(true);
     let oncebitten = repo.project().join(".oncebitten");
 
+    repo.ask_to_accept("c1");
     let accept = repo.run(&["proposals", "accept", "c1"], &[]);
     assert_eq!(code(&accept), 0, "{}", both(&accept));
 

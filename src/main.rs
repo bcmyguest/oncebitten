@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use oncebitten::approval;
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -1259,7 +1260,12 @@ fn open_store(inputs: &Inputs) -> Result<Store> {
 /// proposal's own repo, whatever the cwd. The rule is active once `accept`
 /// returns, so a failed baseline leaves it active.
 fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()> {
-    let repo = PathBuf::from(proposals::find(store, id)?.repo);
+    use std::io::IsTerminal;
+
+    let row = proposals::find(store, id)?;
+    let terminal = std::io::stdin().is_terminal();
+    approval::require(inputs, &row, deny, terminal, now_millis()?)?;
+    let repo = PathBuf::from(row.repo);
     let dir = if deny {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
         proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?

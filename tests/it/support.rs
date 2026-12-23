@@ -134,6 +134,19 @@ impl Repo {
         self.spawn(&self.project(), args, env, Some(input))
     }
 
+    /// Runs the steer hook for `proposals accept <id>`, as Claude Code does before it asks the user.
+    pub fn ask_to_accept(&self, id: &str) -> Output {
+        let payload = serde_json::json!({
+            "session_id": "s",
+            "cwd": self.project(),
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": format!("oncebitten proposals accept {id}")},
+        });
+        self.run_with_stdin(&["steer", "--host", "claude"], &[], &payload.to_string())
+    }
+
     fn spawn(
         &self,
         cwd: &Path,

@@ -2,6 +2,7 @@
 
 mod support;
 
+mod approval;
 mod baseline_cli;
 mod capture;
 mod capture_provenance;

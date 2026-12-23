@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::approval;
 use crate::config::{Inputs, Platform};
 use crate::host::{self, Boundary, Host};
 use crate::proposals;
@@ -454,10 +455,15 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     if has_boundaries(host) && !held.is_empty() {
         let session = input
             .session
+            .as_deref()
             .context("hook payload has no session id to hold a stop reminder for")?;
-        Store::open(&db_path(&inputs)?)?.hold_steer(&session, &held, now_millis()?)?;
+        Store::open(&db_path(&inputs)?)?.hold_steer(session, &held, now_millis()?)?;
     }
-    let decision = decide_input(&input.event, &input.input, active);
+    let mut decision = decide_input(&input.event, &input.input, active);
+    // `accept` itself refuses what this review missed, so the other rules still speak.
+    if let Err(error) = approval::review(host, &input, &inputs, now_millis()?, &mut decision) {
+        eprintln!("oncebitten steer: {error:#}");
+    }
     Ok(render(host, &input.event, &decision))
 }
 
@@ -495,7 +501,8 @@ fn session_start(inputs: &Inputs) -> Result<Option<String>> {
         "oncebitten: {} rule suggestion(s) wait for review in this repository. Tell the user, \
          show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `oncebitten proposals accept <id>` or \
-         `oncebitten proposals reject <id> --reason <text>`. Ids: {}",
+         `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
+         accept makes the host ask them, or names the command for their own terminal. Ids: {}",
         ids.len(),
         ids.join(", ")
     );
