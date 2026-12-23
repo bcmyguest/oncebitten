@@ -166,6 +166,7 @@ fn record<P: AsRef<str>>(
     let history = store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?;
     let mut signals = signal::derive_configured(&event, &history, lexicon, test_commands);
     if event.kind == signal::KIND_PROMPT
+        && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
         && (relayed_only
             || !provenance.can_correct(&event, !store.has_prompt(&event.host, &event.session_id)?))
     {
