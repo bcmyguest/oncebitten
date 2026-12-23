@@ -272,7 +272,7 @@ mod cli {
     use super::support::{both, code, stdout, Repo};
     use super::{files_under, write, CLAUDE_PLUGIN, COPILOT_PLUGIN};
 
-    const PREK: &str = "PATH=/usr/bin:/bin; mkdir -p .git/hooks && printf '#!/bin/sh\\n# prek\\n' > .git/hooks/pre-push && echo prek \"$@\" >> \"$0.calls\"";
+    const PREK: &str = "PATH=/usr/bin:/bin; mkdir -p .git/hooks && printf '#!/bin/sh\\nexec prek hook-impl\\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push && echo prek \"$@\" >> \"$0.calls\"";
 
     fn bin(root: &Path) -> PathBuf {
         root.join("bin")

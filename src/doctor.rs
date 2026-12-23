@@ -307,7 +307,10 @@ fn pre_commit_config(repo: &Path) -> Line {
 fn git_push_hook(inputs: &Inputs, repo: &Path) -> Line {
     let check = "git pre-push";
     match setup::plan_push(inputs, repo) {
-        Ok(PushStep::Present(path)) => ok(check, format!("installed: {}", path.display())),
+        Ok(PushStep::Present(path)) => ok(
+            check,
+            format!("{} runs prek, pre-commit or the gate", path.display()),
+        ),
         Ok(PushStep::Run(command)) => warn(check, setup::PUSH_UNCHECKED, command.join(" ")),
         Ok(PushStep::Manual(command) | PushStep::Failed(command)) => {
             warn(check, setup::PUSH_UNCHECKED, command)

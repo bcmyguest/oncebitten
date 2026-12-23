@@ -430,6 +430,18 @@ pub fn with_gate_hook(existing: Option<&str>, id: &str, rev: &str) -> String {
     out
 }
 
+/// Whether git would run the hook at `path`: on Unix it ignores one without an execute bit.
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
 /// The pre-push hook step: present when git's pre-push hook runs prek,
 /// pre-commit or the gate, else the install command of whichever is on `PATH`.
 pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
@@ -438,8 +450,12 @@ pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
         .next()
         .context("git rev-parse printed no path")?;
     let hook = root.join(hook);
-    let ours = fs::read_to_string(&hook)
-        .is_ok_and(|text| RUNNER_MARKERS.iter().any(|marker| text.contains(marker)));
+    let ours = is_executable(&hook)
+        && fs::read_to_string(&hook).is_ok_and(|text| {
+            text.lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .any(|line| RUNNER_MARKERS.iter().any(|marker| line.contains(marker)))
+        });
     if ours {
         return Ok(PushStep::Present(hook));
     }
