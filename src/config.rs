@@ -678,7 +678,10 @@ fn linked_main(root: &Path) -> Option<PathBuf> {
     let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
     let worktrees = gitdir.parent().filter(|dir| dir.ends_with("worktrees"))?;
     let git = worktrees.parent().filter(|dir| dir.ends_with(GIT_MARKER))?;
-    git.is_dir().then(|| git.parent().map(Path::to_path_buf))?
+    // A bare repository can also be named `.git`; its parent holds no checkout.
+    let config = std::fs::read_to_string(git.join("config")).unwrap_or_default();
+    let bare = config.lines().any(|line| line.trim() == "bare = true");
+    (git.is_dir() && !bare).then(|| git.parent().map(Path::to_path_buf))?
 }
 
 pub fn project_config_path(cwd: &Path) -> Option<PathBuf> {

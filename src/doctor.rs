@@ -745,8 +745,10 @@ fn hook_versions(
         }
     }
     for (scope, path) in installed_hooks(inputs, HookKind::Capture, host, home, project) {
-        // A project hook runs whichever oncebitten is on PATH.
-        if scope == Scope::Project {
+        // A project hook runs what is on PATH; `duplicate_hooks` reports a file beside the plugin.
+        if scope == Scope::Project
+            || plugin && setup::plugin_kinds(host).contains(&HookKind::Capture)
+        {
             continue;
         }
         let Ok(Some(program)) = hooks::hook_program(HookKind::Capture, host, &path) else {

@@ -113,7 +113,7 @@ A skipped cluster gets one row and waits. The next `capture` in any repository, 
 
 The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster that has waited longest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs (see [configuration.md](configuration.md)).
 
-A linked git worktree counts as part of its main repository. Its clusters are triaged in the main checkout, with that checkout's rules and configuration, and the draft is written there. An accepted local rule applies in the main checkout; commit it to apply it in worktrees. `capture` stores the worktree's main checkout, so the queue survives when the worktree is deleted; worktrees deleted before this was stored stay without a repository. A submodule is its own repository, and so is a worktree of a bare repository.
+A linked git worktree counts as part of its main repository. Its clusters are triaged in the main checkout, with that checkout's rules and configuration, and the draft is written there. An accepted local rule applies in the main checkout and its worktrees (see [rules.md](rules.md#local-rules)). `capture` stores the worktree's main checkout, so the queue survives when the worktree is deleted; worktrees deleted before this was stored stay without a repository. A submodule is its own repository, and so is a worktree of a bare repository.
 
 ### Usage limits
 

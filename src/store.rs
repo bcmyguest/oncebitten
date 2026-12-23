@@ -1207,6 +1207,24 @@ impl Store {
         Ok(repo.flatten())
     }
 
+    /// Every `triage_runs` row as (cluster, ts, outcome), oldest first. Empty for
+    /// a store from before runs were recorded, which a read-only open can meet.
+    pub fn triage_outcomes(&self) -> Result<Vec<(String, i64, String)>> {
+        let recorded: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'triage_runs')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !recorded {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT cluster, ts, outcome FROM triage_runs ORDER BY id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Whether `cluster`'s latest `triage_runs` row is `started`.
     pub fn triage_started(&self, cluster: &str) -> Result<bool> {
         latest_run_started(&self.conn, cluster)

@@ -507,6 +507,12 @@ mod cli {
         fs::remove_file(&old).unwrap();
         let out = stdout(&doctor(&repo));
         assert!(line(&out, "hook version claude").starts_with("warn"));
+
+        // Beside the plugin the file is a duplicate, so advice to reinstall it would be wrong.
+        write_claude_plugin(&repo, env!("CARGO_PKG_VERSION"));
+        let out = stdout(&doctor(&repo));
+        assert!(line(&out, "hooks claude").starts_with("fail"));
+        assert!(!out.contains("hook version claude"), "{out}");
     }
 
     #[test]

@@ -121,6 +121,7 @@ struct RawRule {
     status: Status,
     engine: Engine,
     language: Option<String>,
+    checkout: Option<Checkout>,
     overrides: Option<String>,
     reason: Option<String>,
     retired_reason: Option<String>,
@@ -174,6 +175,8 @@ pub struct Rule {
     pub mode: Mode,
     pub status: Status,
     pub language: Option<String>,
+    /// `None` runs in every checkout.
+    pub checkout: Option<Checkout>,
     pub overrides: Option<Override>,
     pub check: Check,
     pub fired_exit_codes: Vec<i32>,
@@ -184,6 +187,14 @@ pub struct Rule {
     /// A judge rule's lines of `fixtures/bad.*` that break the rubric; empty when not given.
     pub bad_lines: Vec<usize>,
     pub file: PathBuf,
+}
+
+/// Where a rule runs when it does not run everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Checkout {
+    /// Not in a linked worktree.
+    Main,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,6 +549,7 @@ fn build_rule(dir: &Path, file: &Path, raw: RawRule) -> Result<Rule> {
         check_steer_fixtures(&dir.join(FIXTURES_DIR))?;
     }
     Ok(Rule {
+        checkout: raw.checkout,
         id: raw.id,
         description: raw.description,
         mode: raw.mode,
