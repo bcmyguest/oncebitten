@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
 
-use crate::config::Inputs;
+use crate::config::{self, Inputs};
 use crate::fires;
 use crate::host::{self, EditInput, Host};
 use crate::live::{self, Scanned};
@@ -66,20 +67,29 @@ pub fn report(
 ) -> Result<Option<Report>> {
     let deadline = Instant::now() + budget;
     let mut scans = Vec::new();
+    let mut fired: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for path in &edit.paths {
         let Ok(text) = std::fs::read_to_string(path) else {
             continue;
         };
         if let Some(scanned) = live::scan_file(vars, path, &text, Some(deadline))? {
-            let fired: Vec<&str> = scanned
+            let hit = scanned
                 .results
                 .iter()
-                .filter(|result| result.hits.as_ref().is_ok_and(|hits| !hits.is_empty()))
-                .map(|result| result.resolved.id.as_str())
-                .collect();
-            fires::record(vars, path.parent().unwrap_or(path), &fired);
+                .filter(|result| result.hits.as_ref().is_ok_and(|hits| !hits.is_empty()));
+            if let Some(repo) = config::repo_root(path) {
+                fired
+                    .entry(repo)
+                    .or_default()
+                    .extend(hit.map(|result| result.resolved.id.clone()));
+            }
             scans.push(scanned);
         }
+    }
+    // After the scans, so that a locked store takes no time from their budget.
+    for (repo, rules) in &fired {
+        let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+        fires::record(vars, repo, &rules);
     }
     Ok(render(&scans))
 }

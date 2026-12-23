@@ -1,13 +1,20 @@
 use crate::support;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::Duration;
 
+use oncebitten::host::EditInput;
+use oncebitten::post_edit;
 use oncebitten::store::Store;
 use serde_json::{json, Value};
 use support::{both, code, stdout, Repo};
 
 const BAD: &str = "import datetime\n\nx = datetime.datetime.utcnow()\n";
+/// Enough files that one lock wait each would use up the scan budget.
+const FILES: usize = 30;
+const SCAN_BUDGET: Duration = Duration::from_secs(5);
 
 fn db(repo: &Repo) -> PathBuf {
     repo.root.path().join("data/oncebitten/events.db")
@@ -114,4 +121,38 @@ fn a_fire_creates_no_store() {
     repo.add_example("no-sudo", "active");
     run_sudo(&repo, &repo.project());
     assert!(!db(&repo).exists());
+}
+
+#[test]
+fn a_locked_store_takes_no_time_from_the_scan_of_later_files() {
+    let repo = repo();
+    let paths: Vec<PathBuf> = (0..FILES)
+        .map(|n| {
+            let name = format!("app{n}.py");
+            repo.write(&name, BAD);
+            repo.project().join(name)
+        })
+        .collect();
+    let data = repo.root.path().join("data");
+    let vars = BTreeMap::from([
+        ("HOME".to_owned(), repo.root.path().join("home")),
+        ("XDG_DATA_HOME".to_owned(), data.clone()),
+        ("LOCALAPPDATA".to_owned(), data),
+    ])
+    .into_iter()
+    .map(|(name, path)| (name, path.to_string_lossy().into_owned()))
+    .collect();
+    let lock = rusqlite::Connection::open(db(&repo)).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let edit = EditInput {
+        tool: "apply_patch".into(),
+        paths,
+    };
+
+    let report = post_edit::report(&vars, &edit, SCAN_BUDGET)
+        .unwrap()
+        .unwrap();
+
+    let found = report.text.matches("py-utcnow: use").count();
+    assert_eq!(found, FILES, "{}", report.text);
 }

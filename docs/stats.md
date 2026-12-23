@@ -69,7 +69,7 @@ times each active rule fired in this repository, all records
   py-utcnow  never fired
 ```
 
-- A fire is one time a rule reached somebody: an answer from the `steer` hook, a finding from the `post-edit` hook, or a new violation in `gate pre-push`. A rule that hits several lines of one file counts once.
+- A fire is one time a rule reached somebody: an answer from the `steer` hook, a finding from the `post-edit` hook, or a new violation in `gate pre-push`. A rule that hits several lines of one file counts once per edit, and every push attempt counts again.
 - `gate pr` and `check` are not counted.
 - A linked worktree counts for its main repository.
 - `--since` does not change these counts.
