@@ -13,7 +13,7 @@ const logo = readFileSync(new URL('../docs/media/icon.svg', root), 'utf8');
 const font = readFileSync(new URL('node_modules/@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2', root)).toString('base64');
 const html = `<style>
 @font-face { font-family: 'DM Sans'; font-weight: 700; src: url(data:font/woff2;base64,${font}); }
-body { margin: 0; display: grid; grid-template-columns: 1fr 380px; column-gap: 48px; align-items: center; height: 630px; padding: 0 72px; box-sizing: border-box; background: ${field}; color: ${ink}; font: 700 72px/1.04 'DM Sans'; letter-spacing: -0.03em; }
+body { margin: 0; display: grid; grid-template-columns: 1fr 380px; column-gap: 48px; align-items: center; height: 630px; padding: 0 72px; box-sizing: border-box; background: ${field}; color: ${ink}; font: 700 62px/1.08 'DM Sans'; letter-spacing: -0.03em; }
 p { margin: 0 0 40px; font-size: 40px; }
 span { display: block; text-wrap: balance; }
 svg { width: 380px; }

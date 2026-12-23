@@ -24,6 +24,7 @@ A drafted pattern or diff rule needs a proof before you can accept it, and the p
 | [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two.<br>`oncebitten evidence show <id>` |
 | [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
 | [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
+| [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |
 | [Live rule checks](lsp.md) | The agent reads the findings right after an edit.<br>`oncebitten post-edit` |
 | [Gate](gate.md) | Accepted block rules check each push and pull request.<br>`oncebitten gate pre-push` |
 

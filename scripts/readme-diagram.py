@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render docs/media/oncebitten.svg and oncebitten-dark.svg: a caught mistake becomes an approved rule that git enforces."""
+"""Render docs/media/oncebitten.svg and oncebitten-dark.svg: a caught mistake becomes an approved rule the agent hooks and git enforce."""
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -37,13 +37,13 @@ LINE = 25
 CAPTIONS = [
     (C1, ["A correction, a revert,", "a failing test: each one counts."]),
     (C2, ["Proposes the strongest rule that fits.", "You approve."]),
-    (C3, ["Every later violation", "stops at git."]),
+    (C3, ["Reported as the agent edits,", "blocked at git."]),
 ]
 HEADLINE = "Caught. Approved. Enforced."
 TITLE = "oncebitten: caught, approved, enforced"
 DESC = ("Three columns. Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. "
         "Rule: oncebitten proposes the strongest rule that fits, a check over an instruction over nothing, and you "
-        "approve it. Enforced: git push, CI and pull requests stop on py-utcnow: use datetime.now(UTC).")
+        "approve it. Enforced: agent edits, git push and pull requests are checked for py-utcnow: use datetime.now(UTC).")
 
 
 def hexc(rgb):
@@ -181,7 +181,7 @@ def rule(s):
     s.text(rx + 16, check_y + 46, "ast-grep · linter · diff", "text", size=18, mono=True)
 
     # INSTRUCTION: dashed and faded.
-    s.add('<g opacity="0.75">')
+    s.add('<g opacity="0.85">')
     s.rect(rx, instr_y, rw, instr_h, "card", "muted", sw=1.5, extra=' stroke-dasharray="6 5"')
     s.text(rx + 16, instr_y + 20, "INSTRUCTION", "text", weight=700, spacing=1.5)
     s.text(rx + 16, instr_y + 45, "markdown, the agent may ignore it", "muted")
@@ -210,7 +210,7 @@ def rule(s):
 def enforced(s):
     x, w = C3
     y = TOP
-    for label in ("git push", "CI", "pull request"):
+    for label in ("agent edit", "git push", "pull request"):
         s.rect(x, y, w, 52, "orange", "brown", sw=1.5)
         s.text(x + 14, y + 26, label, "text", weight=600)
         s.text(x + w - 14, y + 26, "✗ py-utcnow", "bad", size=18, mono=True, weight=700, anchor="end")
