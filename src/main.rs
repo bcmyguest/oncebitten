@@ -1369,8 +1369,12 @@ fn run_deliver(
 /// `proposals list`: this repository's rows, or every row with `all`, then
 /// the counts that explain what the session-start notice reports.
 fn list_proposals(store: &Store, inputs: &Inputs, all: bool) -> Result<()> {
-    let here = config::repo_root(&inputs.cwd).map(|root| proposals::repo_key(&root));
-    let scoped = |repo: &str| all || here.as_deref().is_none_or(|key| key == repo);
+    let here = config::repo_root(&inputs.cwd);
+    let scoped = |repo: &str| {
+        all || here
+            .as_deref()
+            .is_none_or(|root| proposals::queued_in(repo, root))
+    };
     let rows = store.proposals()?;
     let (shown, hidden): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| scoped(&row.repo));
     for row in &shown {
@@ -1388,6 +1392,13 @@ fn list_proposals(store: &Store, inputs: &Inputs, all: bool) -> Result<()> {
                 .any(|repo| scoped(&proposals::repo_key(Path::new(repo))))
         })
     };
+    for limit in store.usage_limits()? {
+        eprintln!(
+            "background triage waits for {}: {}; it tries again once an hour",
+            limit.host.as_deref().unwrap_or("unknown host"),
+            limit.error
+        );
+    }
     let mut hidden_failures = 0;
     for failure in store.triage_failures()? {
         if !all && !failure_here(&failure.cluster) {

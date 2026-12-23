@@ -11,7 +11,7 @@ use crate::signal::DEFAULT_CORRECTION_LEXICON;
 
 const PROJECT_DIR: &str = ".oncebitten";
 const CONFIG_FILE: &str = "config.toml";
-const GIT_MARKER: &str = ".git";
+pub const GIT_MARKER: &str = ".git";
 const ENV_PREFIX: &str = "ONCEBITTEN_";
 const DEFAULT_TTL_DAYS: u32 = 30;
 const DEFAULT_MAX_CODE_BYTES: usize = 16 * 1024;
@@ -662,6 +662,21 @@ pub fn repo_root(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .find(|dir| dir.join(GIT_MARKER).exists())
         .map(Path::to_path_buf)
+}
+
+/// The main checkout of the linked worktree at `root`; `root` itself for any
+/// other repository, a submodule and a worktree of a bare repository included.
+pub fn main_repo(root: &Path) -> PathBuf {
+    linked_main(root).unwrap_or_else(|| root.to_path_buf())
+}
+
+/// Reads `gitdir: <main>/.git/worktrees/<name>` from a worktree's `.git` file.
+fn linked_main(root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join(GIT_MARKER)).ok()?;
+    let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
+    let worktrees = gitdir.parent().filter(|dir| dir.ends_with("worktrees"))?;
+    let git = worktrees.parent().filter(|dir| dir.ends_with(GIT_MARKER))?;
+    git.is_dir().then(|| git.parent().map(Path::to_path_buf))?
 }
 
 pub fn project_config_path(cwd: &Path) -> Option<PathBuf> {

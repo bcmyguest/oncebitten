@@ -6,6 +6,8 @@ use serde_json::Value;
 use crate::config::Host;
 use crate::triage::verdict::{self, Answer, Verdict, SCHEMA};
 
+/// Opens the error for a claude result marked `is_error`; claude's own text follows.
+pub const CLAUDE_ERROR: &str = "claude reported an error";
 const SCHEMA_FILE: &str = "schema.json";
 const ANSWER_FILE: &str = "answer.json";
 /// The agent name that means "the host's configured default model".
@@ -194,7 +196,10 @@ pub fn claude_structured_output(stdout: &str) -> Result<Value> {
         _ => &value,
     };
     if result["is_error"] == true {
-        bail!("claude reported an error");
+        match result["result"].as_str().map(str::trim) {
+            Some(text) if !text.is_empty() => bail!("{CLAUDE_ERROR}: {text}"),
+            _ => bail!("{CLAUDE_ERROR} without text"),
+        }
     }
     let structured = &result["structured_output"];
     if structured.is_null() {

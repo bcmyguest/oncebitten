@@ -1,5 +1,7 @@
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,6 +9,7 @@ use anyhow::{Context, Result};
 
 use crate::config;
 use crate::host::{self, Host};
+use crate::proposals::{self, Due};
 use crate::signal;
 use crate::store::{self, Store};
 
@@ -215,7 +218,8 @@ pub fn run_from_process(host: &str) -> Result<()> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the unix epoch")?
         .as_millis() as i64;
-    let loaded = config::load(&config::Inputs::from_process()?)?;
+    let inputs = config::Inputs::from_process()?;
+    let loaded = config::load(&inputs)?;
     let lexicon: Vec<String> = loaded
         .config
         .capture
@@ -242,13 +246,9 @@ pub fn run_from_process(host: &str) -> Result<()> {
         &provenance,
     )?;
     if let (Some(event_id), true) = (recorded, loaded.config.triage.background) {
-        if let Err(error) = start_background_triage(
-            &db,
-            event_id,
-            &loaded.config.triage,
-            &loaded.config.triggers,
-            ts,
-        ) {
+        if let Err(error) =
+            start_background_triage(&db, event_id, &loaded.config.triggers, &inputs.vars, ts)
+        {
             eprintln!("oncebitten capture: background triage not started: {error:#}");
         }
     }
@@ -263,21 +263,36 @@ pub fn run_from_process(host: &str) -> Result<()> {
 fn start_background_triage(
     db: &Path,
     event_id: i64,
-    triage: &config::Triage,
     triggers: &config::Triggers,
+    vars: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<()> {
     let store = Store::open(db)?;
-    let mut due = crate::proposals::due_gated(&store, event_id, triggers)?;
-    if let Some(repo) = store.event_repo(event_id)?.as_deref().map(Path::new) {
-        if let Some(root) = config::repo_root(repo) {
-            let mut picked =
-                crate::proposals::pickup(&store, &|repo| (repo == root).then(|| triggers.clone()))?;
-            picked.retain(|p| !due.iter().any(|d| d.cluster == p.cluster));
-            picked.append(&mut due);
-            due = picked;
-        }
+    if let Some(root) = store
+        .event_repo(event_id)?
+        .and_then(|repo| config::repo_root(Path::new(&repo)))
+    {
+        remember_worktree(&store, &root);
     }
+    let settings = RefCell::new(HashMap::<PathBuf, Option<config::Config>>::new());
+    let config_of = |repo: &Path| {
+        settings
+            .borrow_mut()
+            .entry(repo.to_path_buf())
+            .or_insert_with(|| {
+                let inputs = config::Inputs {
+                    cwd: repo.to_path_buf(),
+                    vars: vars.clone(),
+                };
+                let config = config::load(&inputs).ok()?.config;
+                config.triage.background.then_some(config)
+            })
+            .clone()
+    };
+    let new = proposals::due_gated(&store, event_id, triggers)?;
+    let mut due = proposals::pickup(&store, &|repo| Some(config_of(repo)?.triggers))?;
+    due.retain(|p| !new.iter().any(|d| d.cluster == p.cluster));
+    due.extend(new);
     if due.is_empty() {
         return Ok(());
     }
@@ -288,25 +303,41 @@ fn start_background_triage(
         .into_iter()
         .map(|run| run.cluster)
         .collect();
-    for item in due {
-        let host_name = Some(item.host.as_str());
-        let Some(run) =
-            store.claim_triage_run(&item.cluster, host_name, now, day, triage.max_per_day)?
-        else {
-            if !already_skipped.contains(&item.cluster) {
+    let mut runs = proposals::runs_by_repo(&store, day)?;
+    while !due.is_empty() {
+        let paused = !store.usage_limits()?.is_empty();
+        let item = due.remove(next_due(&due, &runs, paused));
+        let Some(triage) = config_of(&item.repo).map(|config| config.triage) else {
+            continue;
+        };
+        let host = config::Host::parse(&item.host)
+            .filter(|host| crate::triage::flow::target(&triage, Some(*host)).is_ok());
+        let asked = host.unwrap_or(triage.default.host).as_str();
+        let refused = if store.usage_paused(asked, now)? {
+            Some(store::TriageOutcome::SkippedLimit)
+        } else {
+            None
+        };
+        let claimed = match refused {
+            Some(_) => None,
+            None => {
+                store.claim_triage_run(&item.cluster, Some(asked), now, day, triage.max_per_day)?
+            }
+        };
+        let Some(run) = claimed else {
+            if !already_skipped.contains(&item.cluster) && !store.triage_started(&item.cluster)? {
                 store.record_triage(
                     &item.cluster,
-                    host_name,
+                    Some(&item.host),
                     now,
-                    store::TriageOutcome::SkippedBudget,
+                    refused.unwrap_or(store::TriageOutcome::SkippedBudget),
                 )?;
             }
             continue;
         };
+        *runs.entry(proposals::repo_key(&item.repo)).or_default() += 1;
         let mut command = Command::new(&exe);
         command.args(["triage", &item.cluster, "--queue"]);
-        let host = config::Host::parse(&item.host)
-            .filter(|host| crate::triage::flow::target(triage, Some(*host)).is_ok());
         if let Some(host) = host {
             command.args(["--host", host.as_str()]);
         }
@@ -321,6 +352,27 @@ fn start_background_triage(
         }
     }
     Ok(())
+}
+
+/// Index of the item to start next: the first one of the repository with the
+/// fewest runs today. While a host is out of usage the item it refused least
+/// goes first, so one refused cluster cannot hold up the others.
+fn next_due(due: &[Due], runs: &HashMap<String, i64>, paused: bool) -> usize {
+    let rank = |item: &Due| {
+        let tries = if paused { item.limited } else { 0 };
+        let repo = proposals::repo_key(&item.repo);
+        (tries, runs.get(&repo).copied().unwrap_or(0))
+    };
+    (0..due.len()).min_by_key(|&i| rank(&due[i])).unwrap_or(0)
+}
+
+/// Stores which main checkout the linked worktree at `root` belongs to. A
+/// store that cannot take it costs only the queue of a deleted worktree.
+fn remember_worktree(store: &Store, root: &Path) {
+    let main = config::main_repo(root);
+    if main != root {
+        let _ = store.remember_worktree(&root.to_string_lossy(), &proposals::repo_key(&main));
+    }
 }
 
 #[cfg(unix)]

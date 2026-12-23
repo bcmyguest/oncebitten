@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use crate::config::{self, Inputs, SessionTrigger, Triggers};
+use crate::config::{self, Inputs, SessionTrigger, Triggers, GIT_MARKER};
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
 use crate::hits;
@@ -36,6 +37,8 @@ pub struct Due {
     pub repo: PathBuf,
     /// The host that captured the event, as the store names it.
     pub host: String,
+    /// Times a usage limit refused the cluster.
+    pub limited: i64,
 }
 
 /// What `triage_queued` did.
@@ -90,12 +93,25 @@ fn session_trigger_on(class: &str, triggers: &Triggers) -> bool {
     }
 }
 
-/// Clusters a budget skip left behind, in every repository, oldest skip first. A cluster
-/// qualifies while its latest `triage_runs` row is `skipped: budget` and it
-/// has no proposal or rejection yet. `triggers` gives a repository's setting, or
-/// `None` when it starts nothing. Each due item carries the skip's host.
+/// The repository a background run for evidence captured in `path` belongs to:
+/// a linked worktree's main checkout, also after the worktree is deleted.
+fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf> {
+    path.ancestors().find_map(|dir| {
+        if dir.join(GIT_MARKER).exists() {
+            return Some(config::main_repo(dir));
+        }
+        let main = PathBuf::from(worktrees.get(&*dir.to_string_lossy())?);
+        main.join(GIT_MARKER).exists().then_some(main)
+    })
+}
+
+/// Clusters that still wait for a background run, in every repository, oldest
+/// first. A cluster with a proposal or rejection does not qualify. `triggers`
+/// gives a repository's own setting, or `None` when it starts nothing. Each
+/// due item carries the host of the cluster's last run.
 pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Result<Vec<Due>> {
     let clusters = evidence::load(store)?;
+    let worktrees = store.worktrees()?;
     let mut out = Vec::new();
     for run in store.budget_skipped()? {
         let Some(cluster) = clusters.iter().find(|c| c.id == run.cluster) else {
@@ -107,13 +123,13 @@ pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Re
         let Some(event) = cluster.occurrences.last().map(|o| &o.event) else {
             continue;
         };
-        let event_repo = event
+        let repo = event
             .repo
             .as_deref()
             .map(Path::new)
             .filter(|r| r.is_absolute())
-            .and_then(config::repo_root);
-        let Some(repo) = event_repo else {
+            .and_then(|path| home_repo(path, &worktrees));
+        let Some(repo) = repo else {
             continue;
         };
         if !triggers(&repo).is_some_and(|on| session_trigger_on(cluster.class, &on)) {
@@ -123,6 +139,7 @@ pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Re
             cluster: cluster.id.clone(),
             repo,
             host: run.host.unwrap_or_default(),
+            limited: run.limited,
         });
     }
     Ok(out)
@@ -132,6 +149,7 @@ pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Re
 /// starts nothing. The cluster stays captured.
 pub fn due_gated(store: &Store, event_id: i64, triggers: &Triggers) -> Result<Vec<Due>> {
     let clusters = evidence::load(store)?;
+    let worktrees = store.worktrees()?;
     let mut out = Vec::new();
     for cluster in evidence::reached_threshold(&clusters, event_id) {
         if cluster.rejection.is_some() || store.proposal(&cluster.id)?.is_some() {
@@ -153,16 +171,35 @@ pub fn due_gated(store: &Store, event_id: i64, triggers: &Triggers) -> Result<Ve
             .as_deref()
             .map(Path::new)
             .filter(|repo| repo.is_absolute())
-            .and_then(config::repo_root);
+            .and_then(|path| home_repo(path, &worktrees));
         if let Some(repo) = repo {
             out.push(Due {
                 cluster: cluster.id.clone(),
                 repo,
                 host: event.host.clone(),
+                limited: 0,
             });
         }
     }
     Ok(out)
+}
+
+/// Runs started at or after `since` (ms) in each repository, by `repo_key`.
+pub fn runs_by_repo(store: &Store, since: i64) -> Result<HashMap<String, i64>> {
+    let clusters = evidence::load(store)?;
+    let worktrees = store.worktrees()?;
+    let mut runs = HashMap::new();
+    for (id, count) in store.triage_attempts(since)? {
+        let repo = clusters
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.occurrences.last()?.event.repo.as_deref())
+            .and_then(|path| home_repo(Path::new(path), &worktrees));
+        if let Some(repo) = repo {
+            *runs.entry(repo_key(&repo)).or_default() += count;
+        }
+    }
+    Ok(runs)
 }
 
 /// Triages one cluster under its lock and queues the answer. `ask` runs the
@@ -699,11 +736,17 @@ fn reject_with_reason(store: &Store, id: &str, reason: &str, ts: i64) -> Result<
     )
 }
 
+/// Whether the row key `key` names `repo` or the main checkout of the worktree `repo`.
+pub fn queued_in(key: &str, repo: &Path) -> bool {
+    key == repo_key(repo) || key == repo_key(&config::main_repo(repo))
+}
+
 /// The rule proposals waiting in `repo`, oldest first. Findings do not count.
 pub fn waiting(store: &Store, repo: &Path) -> Result<Vec<ProposalRow>> {
-    let key = repo_key(repo);
     let mut rows = store.proposals()?;
-    rows.retain(|row| row.kind == Kind::Proposal && row.state == State::Waiting && row.repo == key);
+    rows.retain(|row| {
+        row.kind == Kind::Proposal && row.state == State::Waiting && queued_in(&row.repo, repo)
+    });
     Ok(rows)
 }
 
