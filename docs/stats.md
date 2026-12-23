@@ -31,7 +31,7 @@ gets one block:
 | --- | --- | --- |
 | signals captured | signal rows of the class's kinds | signals table |
 | clusters at threshold | clusters whose sessions meet the minimum | evidence clustering |
-| triage runs | background and manual runs, failed ones included; skips do not count | `triage_runs` table |
+| triage runs | background and manual runs, failed ones included; skips and runs that never started do not count | `triage_runs` table |
 | rule-shaped drafts | triage answers that drafted a rule | proposals queue |
 | proven | drafts whose replay proof stands | proposals queue |
 | accepted from queue | drafts accepted through `proposals accept`; hand-written rules are not counted (`oncebitten rules list` shows them) | proposals queue |

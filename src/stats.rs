@@ -181,7 +181,9 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
         let class = classes.get(&cluster).copied().unwrap_or(UNKNOWN_CLASS);
         if let Some(index) = row_index(class) {
             let runs = report.kinds[index].triage_runs.get_or_insert(0);
-            *runs += usize::from(within(ts) && !outcome.starts_with(SKIPPED_PREFIX));
+            let ran = !outcome.starts_with(SKIPPED_PREFIX)
+                && outcome != TriageOutcome::SpawnFailed.as_str();
+            *runs += usize::from(within(ts) && ran);
         }
         latest.insert(cluster, outcome);
     }
