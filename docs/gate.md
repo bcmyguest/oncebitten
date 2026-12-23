@@ -87,7 +87,7 @@ A shipped example from `rules.use_examples` is active, but its directory sits in
 
 ## Baseline
 
-`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `<n> known violation(s) matched .oncebitten/baseline.json` to stderr. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files; `gate pr` and `--ci` never read the local one.
+`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `<n> known violation(s) matched .oncebitten/baseline.json` to stderr. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files, and in a linked worktree also the main checkout's local one; `gate pr` and `--ci` never read the local one.
 
 ```json
 {
@@ -117,7 +117,7 @@ A shipped example from `rules.use_examples` is active, but its directory sits in
 oncebitten baseline update
 ```
 
-Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff and native rules do not run, so a native rule whose tool is missing does not stop the update. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. It prints `wrote <n> entries to <path>` per file written and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
+Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff and native rules do not run, so a native rule whose tool is missing does not stop the update. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. In a linked worktree both files are the worktree's own, also for the main checkout's local rules. It prints `wrote <n> entries to <path>` per file written and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
 
 The file is pretty-printed JSON, entries sorted by `rule`, then `path`, then `sha256`, one key per line, ending in a newline. Running it twice on the same tree writes the same bytes, so a baseline change reads as a short diff.
 

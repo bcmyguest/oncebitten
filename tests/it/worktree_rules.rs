@@ -122,3 +122,17 @@ fn a_worktree_of_a_bare_repository_named_dot_git_is_its_own_main_checkout() {
 
     assert!(list(&repo, &tree, &[]).contains("guard"));
 }
+
+#[test]
+fn a_rule_for_the_main_checkout_keeps_the_example_it_replaces_out_of_a_worktree() {
+    let repo = Repo::new();
+    repo.write(
+        ".oncebitten/config.toml",
+        "[rules]\nuse_examples = [\"py-utcnow\"]\n",
+    );
+    let rule = GUARD.replace("\"guard\"", "\"py-utcnow\"");
+    repo.add_rule("py-utcnow", &format!("{rule}checkout = \"main\"\n"));
+    let tree = worktree(&repo);
+
+    assert_eq!(list(&repo, &tree, &[]), "");
+}
