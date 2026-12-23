@@ -102,7 +102,7 @@ Exit 0 on success, 2 on any error.
 An agent cannot turn on a rule by itself. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
-- Claude Code asked you. When its agent runs `proposals accept`, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. Your yes lets that one command through. The approval covers the rule's files as shown, with or without `--deny`, is used once, and expires after an hour.
+- Claude Code asked you. When its agent runs `proposals accept`, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. Your yes lets that one command through. The approval covers the rule's files as shown, with or without `--deny`, is used once, and ends at the session's next tool call or prompt, or after an hour. If you said no, nothing stays approved.
 
 The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal.
 

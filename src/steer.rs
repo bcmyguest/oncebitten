@@ -449,6 +449,9 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         return Ok(None);
     };
     let inputs = at_cwd(inputs, input.cwd.as_deref());
+    if let Err(error) = approval::drop_unused(&inputs, input.session.as_deref()) {
+        eprintln!("oncebitten steer: {error:#}");
+    }
     let rules = load(&inputs)?;
     let active = active(&rules);
     let held = held_input(&input.event, &input.input, active.iter().copied());

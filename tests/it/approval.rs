@@ -135,6 +135,15 @@ fn a_rule_changed_after_the_question_needs_a_new_answer() {
 }
 
 #[test]
+fn an_unused_approval_ends_with_the_sessions_next_command() {
+    let repo = waiting();
+    hook(&repo, "claude", Some("default"), ACCEPT);
+    hook(&repo, "claude", Some("default"), "bash accept-it.sh");
+    assert_eq!(code(&accept(&repo, &[])), 2);
+    assert!(!is_active(&repo));
+}
+
+#[test]
 fn a_yes_to_a_reminder_does_not_turn_on_a_block() {
     let repo = waiting();
     repo.ask_to_accept(ID);

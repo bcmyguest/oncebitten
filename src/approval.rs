@@ -37,6 +37,26 @@ struct Grant {
     dir_sha256: String,
     deny: bool,
     ts: i64,
+    session: Option<String>,
+}
+
+/// Drops the approvals `session` asked for and did not use: the person said no,
+/// and the hook cannot see a script that runs `accept` later.
+pub fn drop_unused(inputs: &Inputs, session: Option<&str>) -> Result<()> {
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    let Ok(entries) = std::fs::read_dir(path.with_file_name(GRANTS_DIR)) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let file = entry?.path();
+        let grant = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Grant>(&text).ok());
+        if grant.is_some_and(|grant| grant.session.as_deref() == session) {
+            std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds to `decision` what an agent's `proposals accept` needs: a question to
@@ -88,6 +108,7 @@ pub fn review(
             dir_sha256: proof::dir_hash(dir)?,
             deny,
             ts: now,
+            session: input.session.clone(),
         };
         write_grant(&path, &id, &grant)?;
         decision
