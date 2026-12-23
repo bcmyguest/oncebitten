@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{bail, Result};
 
@@ -132,15 +132,17 @@ pub fn cluster_decided(
     decisions: &[Decision],
 ) -> Vec<Cluster> {
     let mut clusters: Vec<Cluster> = Vec::new();
+    let mut index_of = HashMap::<String, usize>::new();
     for row in rows {
         let Some((class, source, discriminator)) = classify(row) else {
             continue;
         };
         let tool = row.event.tool.clone();
         let id = cluster_id(class, tool.as_deref().unwrap_or(""), &discriminator);
-        let index = match clusters.iter().position(|c| c.id == id) {
-            Some(index) => index,
+        let index = match index_of.get(&id) {
+            Some(index) => *index,
             None => {
+                index_of.insert(id.clone(), clusters.len());
                 clusters.push(Cluster {
                     rejection: rejections.iter().find(|r| r.cluster == id).cloned(),
                     decision: decisions.iter().find(|d| d.cluster == id).cloned(),
@@ -168,7 +170,7 @@ pub fn cluster_decided(
         }
     }
     for decision in decisions {
-        if clusters.iter().any(|c| c.id == decision.cluster) {
+        if index_of.contains_key(&decision.cluster) {
             continue;
         }
         if let Some(cluster) = from_decision(decision, rejections) {

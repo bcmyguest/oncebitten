@@ -2,12 +2,12 @@
 
 [![PyPI](https://img.shields.io/pypi/v/oncebitten)](https://pypi.org/project/oncebitten/) [![npm](https://img.shields.io/npm/v/oncebitten)](https://www.npmjs.com/package/oncebitten)
 
-**oncebitten turns repeated agent mistakes into rules that git enforces.** When the same mistake shows up in two sessions, or you state a rule once, it proposes a check. You approve it, and the check then runs at pre-push and in CI.
+**oncebitten turns repeated agent mistakes into rules enforced in the agent and in git.** When the same mistake shows up in two sessions, or you state a rule once, it proposes a check. You approve it, and the rule then acts through the agent's hooks, at pre-push and in CI.
 
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/media/oncebitten-dark.svg" />
-<img src="docs/media/oncebitten.svg" alt="Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits (a check, then an instruction, then nothing) and you approve it. Enforced: git push, CI and pull requests stop on py-utcnow: use datetime.now(UTC)." width="720" />
+<img src="docs/media/oncebitten.svg" alt="Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits (a check, then an instruction, then nothing) and you approve it. Enforced: agent edits, git push and pull requests are checked for py-utcnow: use datetime.now(UTC)." width="720" />
 </picture>
 </p>
 

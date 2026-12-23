@@ -18,14 +18,15 @@ A drafted pattern or diff rule needs a proof before you can accept it, and the p
 
 ## From mistake to rule
 
-| Stage | What happens | Command |
-|---|---|---|
-| [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file. | `oncebitten evidence list` |
-| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two. | `oncebitten evidence show <id>` |
-| [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule. | `oncebitten triage <id>` |
-| [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it. | `oncebitten proposals list` |
-| [Live rule checks](lsp.md) | The agent reads the findings right after an edit. | `oncebitten post-edit` |
-| [Gate](gate.md) | Accepted block rules check each push and pull request. | `oncebitten gate pre-push` |
+| Stage | What happens, and its command |
+|---|---|
+| [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file.<br>`oncebitten evidence list` |
+| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two.<br>`oncebitten evidence show <id>` |
+| [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
+| [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
+| [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |
+| [Live rule checks](lsp.md) | The agent reads the findings right after an edit.<br>`oncebitten post-edit` |
+| [Gate](gate.md) | Accepted block rules check each push and pull request.<br>`oncebitten gate pre-push` |
 
 ## Learn from other sources
 
