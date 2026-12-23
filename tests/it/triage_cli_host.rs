@@ -463,7 +463,9 @@ fn queued_at() -> i64 {
 
 /// Runs started in the repository at `root` in the last day.
 fn started(store: &Store, root: &Path) -> i64 {
-    let runs = proposals::runs_by_repo(store, queued_at() + DAY_MS).unwrap();
+    let runs =
+        proposals::runs_by_repo(store, &evidence::load(store).unwrap(), queued_at() + DAY_MS)
+            .unwrap();
     runs.get(&proposals::repo_key(root)).copied().unwrap_or(0)
 }
 

@@ -109,8 +109,11 @@ fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf
 /// first. A cluster with a proposal or rejection does not qualify. `triggers`
 /// gives a repository's own setting, or `None` when it starts nothing. Each
 /// due item carries the host of the cluster's last run.
-pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Result<Vec<Due>> {
-    let clusters = evidence::load(store)?;
+pub fn pickup(
+    store: &Store,
+    clusters: &[Cluster],
+    triggers: &dyn Fn(&Path) -> Option<Triggers>,
+) -> Result<Vec<Due>> {
     let worktrees = store.worktrees()?;
     let mut out = Vec::new();
     for run in store.budget_skipped()? {
@@ -148,10 +151,19 @@ pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Re
 /// `due`, but a cluster whose class has its `triggers.session` entry off
 /// starts nothing. The cluster stays captured.
 pub fn due_gated(store: &Store, event_id: i64, triggers: &Triggers) -> Result<Vec<Due>> {
-    let clusters = evidence::load(store)?;
+    due_in(store, &evidence::load(store)?, event_id, triggers)
+}
+
+/// `due_gated` over clusters already loaded.
+pub fn due_in(
+    store: &Store,
+    clusters: &[Cluster],
+    event_id: i64,
+    triggers: &Triggers,
+) -> Result<Vec<Due>> {
     let worktrees = store.worktrees()?;
     let mut out = Vec::new();
-    for cluster in evidence::reached_threshold(&clusters, event_id) {
+    for cluster in evidence::reached_threshold(clusters, event_id) {
         if cluster.rejection.is_some() || store.proposal(&cluster.id)?.is_some() {
             continue;
         }
@@ -185,8 +197,11 @@ pub fn due_gated(store: &Store, event_id: i64, triggers: &Triggers) -> Result<Ve
 }
 
 /// Runs started at or after `since` (ms) in each repository, by `repo_key`.
-pub fn runs_by_repo(store: &Store, since: i64) -> Result<HashMap<String, i64>> {
-    let clusters = evidence::load(store)?;
+pub fn runs_by_repo(
+    store: &Store,
+    clusters: &[Cluster],
+    since: i64,
+) -> Result<HashMap<String, i64>> {
     let worktrees = store.worktrees()?;
     let mut runs = HashMap::new();
     for (id, count) in store.triage_attempts(since)? {

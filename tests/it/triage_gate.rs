@@ -62,22 +62,20 @@ fn a_skipped_cluster_is_picked_up_again_for_its_repo_only() {
     let repo = dir.path().join("repo");
     let store = Store::open_in_memory().unwrap();
     cluster_at_threshold(&store, &repo);
-    let cluster = oncebitten::evidence::load(&store)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap()
-        .id;
+    let clusters = oncebitten::evidence::load(&store).unwrap();
+    let cluster = clusters[0].id.clone();
     store
         .record_triage(&cluster, Some("codex"), 5, TriageOutcome::SkippedBudget)
         .unwrap();
-    let picked = proposals::pickup(&store, &|_| Some(Triggers::default())).unwrap();
+    let picked = proposals::pickup(&store, &clusters, &|_| Some(Triggers::default())).unwrap();
     assert_eq!(picked.len(), 1);
     assert_eq!(picked[0].cluster, cluster);
     assert_eq!(picked[0].repo, repo);
 
     let elsewhere = |root: &Path| (root != repo).then(Triggers::default);
-    assert!(proposals::pickup(&store, &elsewhere).unwrap().is_empty());
+    assert!(proposals::pickup(&store, &clusters, &elsewhere)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -87,19 +85,17 @@ fn a_skipped_cluster_is_not_picked_up_once_a_later_run_starts() {
     let repo = dir.path().join("repo");
     let store = Store::open_in_memory().unwrap();
     cluster_at_threshold(&store, &repo);
-    let cluster = oncebitten::evidence::load(&store)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap()
-        .id;
+    let clusters = oncebitten::evidence::load(&store).unwrap();
+    let cluster = clusters[0].id.clone();
     store
         .record_triage(&cluster, Some("codex"), 5, TriageOutcome::SkippedBudget)
         .unwrap();
     store
         .record_triage(&cluster, Some("codex"), 6, TriageOutcome::Started)
         .unwrap();
-    assert!(proposals::pickup(&store, &|_| Some(Triggers::default()))
-        .unwrap()
-        .is_empty());
+    assert!(
+        proposals::pickup(&store, &clusters, &|_| Some(Triggers::default()))
+            .unwrap()
+            .is_empty()
+    );
 }

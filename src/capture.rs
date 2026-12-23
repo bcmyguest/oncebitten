@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use crate::config;
+use crate::evidence;
 use crate::host::{self, Host};
 use crate::proposals::{self, Due};
 use crate::signal;
@@ -289,8 +290,9 @@ fn start_background_triage(
             })
             .clone()
     };
-    let new = proposals::due_gated(&store, event_id, triggers)?;
-    let mut due = proposals::pickup(&store, &|repo| Some(config_of(repo)?.triggers))?;
+    let clusters = evidence::load(&store)?;
+    let new = proposals::due_in(&store, &clusters, event_id, triggers)?;
+    let mut due = proposals::pickup(&store, &clusters, &|repo| Some(config_of(repo)?.triggers))?;
     due.retain(|p| !new.iter().any(|d| d.cluster == p.cluster));
     due.extend(new);
     if due.is_empty() {
@@ -298,44 +300,46 @@ fn start_background_triage(
     }
     let day = store::local_day_start_ms(now)?;
     let exe = crate::hooks::current_exe()?;
-    let already_skipped: Vec<String> = store
+    let already_skipped: HashSet<String> = store
         .budget_skipped()?
         .into_iter()
         .map(|run| run.cluster)
         .collect();
-    let mut runs = proposals::runs_by_repo(&store, day)?;
+    let mut runs = proposals::runs_by_repo(&store, &clusters, day)?;
+    let mut due: Vec<(String, Due)> = due
+        .into_iter()
+        .map(|item| (proposals::repo_key(&item.repo), item))
+        .collect();
+    let mut spent = store.triage_runs_since(day)?;
+    let mut paused = !store.usage_limits()?.is_empty();
     while !due.is_empty() {
-        let paused = !store.usage_limits()?.is_empty();
-        let item = due.remove(next_due(&due, &runs, paused));
+        let (repo, item) = due.remove(next_due(&due, &runs, paused));
         let Some(triage) = config_of(&item.repo).map(|config| config.triage) else {
             continue;
         };
+        let waiting = already_skipped.contains(&item.cluster);
+        if waiting && !store::within_budget(spent, triage.max_per_day) {
+            continue;
+        }
         let host = config::Host::parse(&item.host)
             .filter(|host| crate::triage::flow::target(&triage, Some(*host)).is_ok());
         let asked = host.unwrap_or(triage.default.host).as_str();
-        let refused = if store.usage_paused(asked, now)? {
-            Some(store::TriageOutcome::SkippedLimit)
+        let (claimed, refusal) = if paused && store.usage_paused(asked, now)? {
+            (None, store::TriageOutcome::SkippedLimit)
         } else {
-            None
-        };
-        let claimed = match refused {
-            Some(_) => None,
-            None => {
-                store.claim_triage_run(&item.cluster, Some(asked), now, day, triage.max_per_day)?
-            }
+            let max = triage.max_per_day;
+            let run = store.claim_triage_run(&item.cluster, Some(asked), now, day, max)?;
+            (run, store::TriageOutcome::SkippedBudget)
         };
         let Some(run) = claimed else {
-            if !already_skipped.contains(&item.cluster) && !store.triage_started(&item.cluster)? {
-                store.record_triage(
-                    &item.cluster,
-                    Some(&item.host),
-                    now,
-                    refused.unwrap_or(store::TriageOutcome::SkippedBudget),
-                )?;
+            if !waiting && !store.triage_started(&item.cluster)? {
+                store.record_triage(&item.cluster, Some(&item.host), now, refusal)?;
             }
             continue;
         };
-        *runs.entry(proposals::repo_key(&item.repo)).or_default() += 1;
+        *runs.entry(repo).or_default() += 1;
+        spent = store.triage_runs_since(day)?;
+        paused = !store.usage_limits()?.is_empty();
         let mut command = Command::new(&exe);
         command.args(["triage", &item.cluster, "--queue"]);
         if let Some(host) = host {
@@ -357,11 +361,10 @@ fn start_background_triage(
 /// Index of the item to start next: the first one of the repository with the
 /// fewest runs today. While a host is out of usage the item it refused least
 /// goes first, so one refused cluster cannot hold up the others.
-fn next_due(due: &[Due], runs: &HashMap<String, i64>, paused: bool) -> usize {
-    let rank = |item: &Due| {
+fn next_due(due: &[(String, Due)], runs: &HashMap<String, i64>, paused: bool) -> usize {
+    let rank = |(repo, item): &(String, Due)| {
         let tries = if paused { item.limited } else { 0 };
-        let repo = proposals::repo_key(&item.repo);
-        (tries, runs.get(&repo).copied().unwrap_or(0))
+        (tries, runs.get(repo).copied().unwrap_or(0))
     };
     (0..due.len()).min_by_key(|&i| rank(&due[i])).unwrap_or(0)
 }
