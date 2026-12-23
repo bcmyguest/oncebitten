@@ -1,5 +1,5 @@
 ---
-// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from one recorded run of oncebitten 0.8.3.
+// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of oncebitten 0.8.3; … marks a cut.
 import '@fontsource/dm-sans/latin-400.css';
 import '@fontsource/dm-sans/latin-600.css';
 import '@fontsource/dm-sans/latin-700.css';
@@ -16,7 +16,7 @@ import { absolute, withBase } from '../lib/url';
 import { site } from '../site.config';
 
 const docs = (slug = '') => withBase(slug ? `docs/${slug}/` : 'docs/');
-const title = `${site.name}: ${site.tagline}`;
+const title = site.tagline;
 const canonical = absolute('', Astro.site);
 
 const RULE = `id: no-datetime-utcnow
@@ -29,9 +29,10 @@ message: datetime.utcnow() returns a naive datetime and is deprecated; use datet
 severity: error`;
 
 const stops = [
-  { when: 'After an edit', what: 'Claude Code, Codex, Copilot CLI and pi read the finding right after the edit that caused it.', command: 'oncebitten post-edit', slug: 'lsp' },
-  { when: 'On git push', what: 'The pre-push hook checks what the push adds, whoever wrote it.', command: 'oncebitten gate pre-push', slug: 'gate' },
-  { when: 'On a pull request', what: 'Commit the rule with <code>oncebitten proposals deliver</code> and add the CI job. Your whole team gets the same check.', command: 'oncebitten gate pr', slug: 'gate' },
+  { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command, for lessons like “never run sudo”. Accept a drafted one with <code>--deny</code>. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
+  { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. The agent gets the finding right after the edit. Tested live in Claude Code; built from the hosts’ docs for Codex, Copilot CLI and pi.', command: 'oncebitten post-edit', slug: 'lsp' },
+  { when: 'On git push', what: '<b>Blocks.</b> The pre-push hook checks each push against the pattern, diff and linter rules, whichever agent or person made it.', command: 'oncebitten gate pre-push', slug: 'gate' },
+  { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
 ];
 
 const sources = [
@@ -88,18 +89,18 @@ const sources = [
 
       <main id="main" class="wrap">
         <div class="hero">
-          <h1><span>Correct your coding agent once.</span> <span>Git blocks the repeat.</span></h1>
+          <h1><span>Correct your coding agent once.</span> <span>oncebitten blocks it.</span></h1>
           <div>
             <p class="lede">
-              Oncebitten drafts a lint rule from your correction and tests it on the mistake and its fix. You approve it, and your own git
-              hook fails the next push that repeats it.
+              oncebitten drafts a rule from your correction and tests it on the mistake and its fix. Rules you approve act inside your
+              agent, through its hooks, and at <code>git push</code>.
             </p>
             <InstallCommand command="uv tool install oncebitten" />
             <p class="install-alt">or <code>npm install -g oncebitten</code></p>
           </div>
         </div>
 
-        <ol class="run" aria-label="One mistake, from correction to blocked push">
+        <ol class="run" aria-label="One mistake, from correction to caught repeat">
           <li>
             <h2>You correct your agent</h2>
             <p class="line"><code>return <del>datetime.utcnow()</del></code></p>
@@ -109,30 +110,34 @@ const sources = [
           <li>
             <h2>You accept the rule it drafts</h2>
             <p class="line"><code>pattern: datetime.utcnow()</code></p>
-            <pre><code><b>no-datetime-utcnow</b>  proven
+            <pre><code>…  <b>no-datetime-utcnow</b>  proven  …
 existing hits: 1 hit in 1 file
-  src/orders.py:5
+  src/orders.py:5: datetime.utcnow()
 existing hits will be baselined
+…
 
 $ oncebitten proposals accept \
     e9a496ec89d5</code></pre>
           </li>
           <li>
-            <h2>Git stops the next one</h2>
+            <h2>The next one gets caught</h2>
             <p class="line"><code>return <mark>datetime.utcnow()</mark></code></p>
+            <h3>In the agent, after the edit</h3>
+            <pre><code>oncebitten: the file you just wrote breaks project rules that fail the push gate. Fix each finding now:
+<b>src/refunds.py:5</b>: no-datetime-utcnow:&nbsp;…</code></pre>
+            <h3>In git, if it gets that far</h3>
             <pre><code>$ git push
-oncebitten gate.........<b class="failed">Failed</b>
-
-no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
-error: failed to push some refs</code></pre>
+oncebitten gate…<b class="failed">Failed</b>
+…
+  no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
+error: failed to push some refs…</code></pre>
           </li>
         </ol>
-        <p class="note">Recorded with oncebitten 0.8.3 and Claude Code in a scratch repository, output shortened. Claude Opus 5.5 drafted the rule; the default model is Haiku.</p>
       </main>
     </div>
 
     <section class="wrap stops">
-      <h2>Where a rule stops the mistake</h2>
+      <h2>Where a rule acts</h2>
       <dl>
         {stops.map((s) => (
           <div>
@@ -180,7 +185,7 @@ error: failed to push some refs</code></pre>
       <div>
         <h3>It is pre-alpha</h3>
         <p>
-          Oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
+          oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
           Code only. Proving a pattern or diff rule needs <a href="https://docs.nvidia.com/openshell/latest/about/installation">OpenShell</a>, a local sandbox.
         </p>
         <h3>Old pattern matches do not block you</h3>

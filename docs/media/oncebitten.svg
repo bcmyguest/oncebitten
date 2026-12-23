@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1068" height="536" viewBox="0 0 1068 536" role="img" aria-labelledby="t d">
 <title id="t">oncebitten: caught, approved, enforced</title>
-<desc id="d">Three columns. Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits, a check over an instruction over nothing, and you approve it. Enforced: git push, CI and pull requests stop on py-utcnow: use datetime.now(UTC).</desc>
+<desc id="d">Three columns. Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. Rule: oncebitten proposes the strongest rule that fits, a check over an instruction over nothing, and you approve it. Enforced: agent edits, git push and pull requests are checked for py-utcnow: use datetime.now(UTC).</desc>
 <rect x="1" y="1" width="1066" height="534" rx="16" fill="#f1efed" stroke="#e3dfdb" stroke-width="2"/>
 <path d="M36 3V533 M72 3V533 M108 3V533 M144 3V533 M180 3V533 M216 3V533 M252 3V533 M288 3V533 M324 3V533 M360 3V533 M396 3V533 M432 3V533 M468 3V533 M504 3V533 M540 3V533 M576 3V533 M612 3V533 M648 3V533 M684 3V533 M720 3V533 M756 3V533 M792 3V533 M828 3V533 M864 3V533 M900 3V533 M936 3V533 M972 3V533 M1008 3V533 M1044 3V533 M3 36H1065 M3 72H1065 M3 108H1065 M3 144H1065 M3 180H1065 M3 216H1065 M3 252H1065 M3 288H1065 M3 324H1065 M3 360H1065 M3 396H1065 M3 432H1065 M3 468H1065 M3 504H1065" stroke="#e3dfdb" stroke-width="1"/>
 <rect x="324.0" y="26" width="420" height="46" rx="23" fill="#ecd6ba" stroke="#8a4510" stroke-width="2"/>
@@ -36,7 +36,7 @@
 <rect x="406" y="200" width="2.4" height="6" rx="1.2" fill="#ffffff"/>
 <text x="426" y="198" fill="#8a4510" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="700" letter-spacing="1.5">CHECK</text>
 <text x="398" y="224" fill="#21150d" font-size="18" dominant-baseline="central" font-family="'JetBrains Mono', 'JetBrainsMono Nerd Font Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ast-grep · linter · diff</text>
-<g opacity="0.75">
+<g opacity="0.85">
 <rect x="382" y="256" width="356" height="64" rx="8" fill="#ffffff" stroke="#62564d" stroke-width="1.5" stroke-dasharray="6 5"/>
 <text x="398" y="276" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="700" letter-spacing="1.5">INSTRUCTION</text>
 <text x="398" y="301" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">markdown, the agent may ignore it</text>
@@ -49,10 +49,10 @@
 <text x="384" y="384" fill="#266e48" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="700">✓ approved by you</text>
 <text x="384" y="409" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"><tspan fill="#62564d" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20">proven: </tspan><tspan fill="#a3201a" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20">fires on bad</tspan><tspan fill="#62564d" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20"> · </tspan><tspan fill="#266e48" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20">clean on fixed</tspan></text>
 <rect x="766" y="116" width="288" height="52" rx="8" fill="#f4e8da" stroke="#b0610f" stroke-width="1.5"/>
-<text x="780" y="142" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600">git push</text>
+<text x="780" y="142" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600">agent edit</text>
 <text x="1040" y="142" fill="#a3201a" font-size="18" dominant-baseline="central" font-family="'JetBrains Mono', 'JetBrainsMono Nerd Font Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="700" text-anchor="end">✗ py-utcnow</text>
 <rect x="766" y="180" width="288" height="52" rx="8" fill="#f4e8da" stroke="#b0610f" stroke-width="1.5"/>
-<text x="780" y="206" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600">CI</text>
+<text x="780" y="206" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600">git push</text>
 <text x="1040" y="206" fill="#a3201a" font-size="18" dominant-baseline="central" font-family="'JetBrains Mono', 'JetBrainsMono Nerd Font Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="700" text-anchor="end">✗ py-utcnow</text>
 <rect x="766" y="244" width="288" height="52" rx="8" fill="#f4e8da" stroke="#b0610f" stroke-width="1.5"/>
 <text x="780" y="270" fill="#21150d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600">pull request</text>
@@ -67,6 +67,6 @@
 <text x="16" y="481" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">a failing test: each one counts.</text>
 <text x="344" y="456" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">Proposes the strongest rule that fits.</text>
 <text x="344" y="481" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">You approve.</text>
-<text x="768" y="456" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">Every later violation</text>
-<text x="768" y="481" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">stops at git.</text>
+<text x="768" y="456" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">Reported as the agent edits,</text>
+<text x="768" y="481" fill="#62564d" font-size="20" dominant-baseline="central" font-family="'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="500">blocked at git.</text>
 </svg>
