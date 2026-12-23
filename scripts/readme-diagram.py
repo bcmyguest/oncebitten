@@ -12,18 +12,18 @@ MONO = "'JetBrains Mono', 'JetBrainsMono Nerd Font Mono', ui-monospace, SFMono-R
 
 THEMES = {
     "light": {
-        "bg": (236, 239, 248), "grid": (214, 218, 236), "frame": (225, 227, 238),
-        "card": (252, 253, 253), "card_hl": (248, 248, 253), "border": (214, 218, 236), "accent": (69, 81, 165),
-        "text": (26, 28, 41), "muted": (85, 91, 114), "orange": (246, 234, 217), "brown": (184, 135, 95),
-        "bad": (168, 72, 52), "ok": (46, 122, 84), "note": (232, 234, 249), "note_text": (54, 59, 99),
-        "dot": (226, 128, 48), "faint": (140, 145, 165),
+        "bg": (241, 239, 237), "grid": (227, 223, 219), "frame": (227, 223, 219),
+        "card": (255, 255, 255), "card_hl": (250, 250, 249), "border": (227, 223, 219), "accent": (138, 69, 16),
+        "text": (33, 21, 13), "muted": (98, 86, 77), "orange": (244, 232, 218), "brown": (176, 97, 15),
+        "bad": (163, 32, 26), "ok": (38, 110, 72), "note": (236, 214, 186), "note_text": (33, 21, 13),
+        "dot": (229, 162, 74), "faint": (112, 100, 90),
     },
     "dark": {
-        "bg": (17, 20, 32), "grid": (38, 43, 69), "frame": (52, 58, 84),
-        "card": (20, 23, 38), "card_hl": (28, 32, 47), "border": (48, 54, 80), "accent": (170, 180, 245),
-        "text": (236, 238, 247), "muted": (180, 185, 208), "orange": (58, 46, 28), "brown": (174, 156, 134),
-        "bad": (236, 150, 120), "ok": (128, 204, 160), "note": (38, 45, 85), "note_text": (180, 187, 232),
-        "dot": (240, 150, 70), "faint": (120, 126, 150),
+        "bg": (21, 16, 12), "grid": (40, 32, 26), "frame": (66, 54, 44),
+        "card": (31, 24, 19), "card_hl": (40, 32, 26), "border": (66, 54, 44), "accent": (234, 176, 96),
+        "text": (244, 237, 230), "muted": (194, 181, 169), "orange": (58, 42, 27), "brown": (168, 96, 44),
+        "bad": (255, 157, 148), "ok": (128, 204, 160), "note": (74, 53, 32), "note_text": (244, 237, 230),
+        "dot": (234, 176, 96), "faint": (150, 137, 125),
     },
 }
 
@@ -180,8 +180,8 @@ def rule(s):
     s.text(rx + 44, check_y + 20, "CHECK", "accent", weight=700, spacing=1.5)
     s.text(rx + 16, check_y + 46, "ast-grep · linter · diff", "text", size=18, mono=True)
 
-    # INSTRUCTION: dashed, half opacity.
-    s.add('<g opacity="0.5">')
+    # INSTRUCTION: dashed and faded.
+    s.add('<g opacity="0.75">')
     s.rect(rx, instr_y, rw, instr_h, "card", "muted", sw=1.5, extra=' stroke-dasharray="6 5"')
     s.text(rx + 16, instr_y + 20, "INSTRUCTION", "text", weight=700, spacing=1.5)
     s.text(rx + 16, instr_y + 45, "markdown, the agent may ignore it", "muted")

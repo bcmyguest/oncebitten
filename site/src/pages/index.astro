@@ -192,7 +192,8 @@ error: failed to push some refs</code></pre>
         <p>
           Captured events are stored in a file on your machine. Once a mistake has enough evidence, drafting starts on its own. It sends your
           correction, the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
-          Set <code>triage.send_code = false</code> to leave the code out, or <code>triage.background = false</code> to stop automatic drafting.
+          Set <code>triage.send_code = false</code> to leave the changed code out; drafting still sends short tool-call summaries, which can
+          include commands. Set <code>triage.background = false</code> to stop automatic drafting.
         </p>
         <h3>Pattern, diff and linter checks call no model</h3>
         <p>They run as ordinary programs on your machine and in CI.</p>

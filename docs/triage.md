@@ -75,7 +75,7 @@ Before the call, triage reads the code the sessions changed. For each occurrence
 
 An ast-grep or native draft's `bad` fixture must contain a run of consecutive lines from one hunk's post-image (context and added lines, in order) that includes at least one substantive added line: a blank line, or one holding only braces, brackets, parentheses, `;` or `,`, does not count. A diff draft's `bad` lists paths and needs no quote. Line endings are normalised to LF and trailing spaces ignored. A draft that quotes no changed code is "could not run".
 
-Code hunks go to the configured triage host. The user is responsible for that host's data handling. To keep code out of the prompt, set `send_code = false` under `[triage]`; triage then runs as before with no code and no quote check. No hunks found (no `git_head`, no edits, or a git failure) also runs as before.
+Code hunks go to the configured triage host. The user is responsible for that host's data handling. To keep code hunks out of the prompt, set `send_code = false` under `[triage]`; triage then runs as before with no hunks and no quote check. The prompt still holds short tool-call summaries, which can include commands. No hunks found (no `git_head`, no edits, or a git failure) also runs as before.
 
 ## Exit codes
 
