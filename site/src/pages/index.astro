@@ -30,7 +30,7 @@ severity: error`;
 
 const stops = [
   { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command, for lessons like “never run sudo”. Accept a drafted one with <code>--deny</code>. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
-  { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. Claude Code, Codex, Copilot CLI and pi get the finding right after the edit.', command: 'oncebitten post-edit', slug: 'lsp' },
+  { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. The agent gets the finding right after the edit. Tested live in Claude Code; built from the hosts’ docs for Codex, Copilot CLI and pi.', command: 'oncebitten post-edit', slug: 'lsp' },
   { when: 'On git push', what: '<b>Blocks.</b> The pre-push hook checks each push against the pattern, diff and linter rules, whichever agent or person made it.', command: 'oncebitten gate pre-push', slug: 'gate' },
   { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
 ];
@@ -114,6 +114,7 @@ const sources = [
 existing hits: 1 hit in 1 file
   src/orders.py:5: datetime.utcnow()
 existing hits will be baselined
+…
 
 $ oncebitten proposals accept \
     e9a496ec89d5</code></pre>
@@ -128,7 +129,8 @@ $ oncebitten proposals accept \
             <pre><code>$ git push
 oncebitten gate…<b class="failed">Failed</b>
 …
-  no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.</code></pre>
+  no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
+error: failed to push some refs…</code></pre>
           </li>
         </ol>
       </main>
