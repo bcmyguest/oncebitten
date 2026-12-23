@@ -272,7 +272,7 @@ mod cli {
     use super::support::{both, code, stdout, Repo};
     use super::{files_under, write, CLAUDE_PLUGIN, COPILOT_PLUGIN};
 
-    const PREK: &str = "PATH=/usr/bin:/bin; mkdir -p .git/hooks && printf '#!/bin/sh\\n# prek\\n' > .git/hooks/pre-push && echo prek \"$@\" >> \"$0.calls\"";
+    const PREK: &str = "PATH=/usr/bin:/bin; mkdir -p .git/hooks && printf '#!/bin/sh\\nexec prek hook-impl\\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push && echo prek \"$@\" >> \"$0.calls\"";
 
     fn bin(root: &Path) -> PathBuf {
         root.join("bin")
@@ -460,6 +460,37 @@ mod cli {
         let out = stdout(&output);
         assert!(out.contains("neither prek nor pre-commit is on PATH; run: uv tool install prek && prek install --hook-type pre-push"), "{out}");
         assert!(out.contains("none found"), "{out}");
+    }
+
+    #[test]
+    fn setup_ends_by_saying_pushes_are_unchecked_until_the_hook_is_installed() {
+        let repo = sandbox();
+        for args in [&["--yes"][..], &["--yes"], &["--dry-run"]] {
+            let out = stdout(&setup(&repo, args));
+            let last = out.lines().last().unwrap();
+            assert!(
+                last.contains(
+                    "pushes from this machine are not checked; run: uv tool install prek"
+                ),
+                "{out}"
+            );
+        }
+
+        fake(repo.root.path(), "prek", "exit 1");
+        let failed = setup(&repo, &["--yes"]);
+        assert_eq!(code(&failed), 1, "{}", both(&failed));
+        let out = stdout(&failed);
+        assert!(
+            out.lines()
+                .last()
+                .unwrap()
+                .contains("not checked; run: prek install"),
+            "{out}"
+        );
+
+        fake(repo.root.path(), "prek", PREK);
+        let out = stdout(&setup(&repo, &["--yes"]));
+        assert!(!out.contains("not checked"), "{out}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
 | Hooks | Installs the capture, steer and post-edit hooks the plugin lacks, with the same code as `hooks install`, at user scope unless `--scope project`. A hook already present at either scope is left alone. |
 | Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. |
 | Gate hook | Adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
-| Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, it prints the command to run. A `.git/hooks/pre-push` that prek or pre-commit wrote counts as installed. |
+| Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, or when the install fails, the last line of the output says that pushes from this machine are not checked and gives the command to run. A pre-push hook that prek or pre-commit wrote, or that calls `oncebitten gate`, counts as installed; `core.hooksPath` is followed. |
 
 Outside a git repository `setup` does the host steps only and says so. It ends with the next steps: `oncebitten doctor`, then seeding rules with `oncebitten corrections --history` and `oncebitten review-comments`.
 

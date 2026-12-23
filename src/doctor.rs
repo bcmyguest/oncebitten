@@ -23,7 +23,7 @@ use crate::proof::Validity;
 use crate::registry::Resolved;
 use crate::rule::{Check, Status};
 use crate::rules::{self, Failure};
-use crate::setup;
+use crate::setup::{self, PushStep};
 use crate::signal::ALL_SIGNALS;
 use crate::store::{self, Probe};
 
@@ -166,8 +166,9 @@ pub fn exit_code(lines: &[Line]) -> i32 {
     i32::from(lines.iter().any(|line| line.level == Level::Fail))
 }
 
-/// Runs every check. Reads files and runs `pre-commit --version`, `prek --version`,
-/// `openshell status` and `--version` of each user hook's binary; writes and installs nothing.
+/// Runs every check. Reads files and runs `git rev-parse`, `pre-commit --version`,
+/// `prek --version`, `openshell status` and `--version` of each user hook's binary;
+/// writes and installs nothing.
 pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     let mut lines = Vec::new();
     let loaded = match config::load(inputs) {
@@ -193,6 +194,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     match &repo {
         Some(repo) => {
             lines.push(pre_commit_config(repo));
+            lines.push(git_push_hook(inputs, repo));
             if config_loads {
                 lines.push(lockfile_matches(inputs, repo));
                 lines.extend(rules_and_proofs(
@@ -299,6 +301,22 @@ fn pre_commit_config(repo: &Path) -> Line {
             ),
             fix,
         ),
+    }
+}
+
+/// Warns rather than fails: a CI checkout has no git hook, and `gate pr` is the guarantee.
+fn git_push_hook(inputs: &Inputs, repo: &Path) -> Line {
+    let check = "git pre-push";
+    match setup::plan_push(inputs, repo) {
+        Ok(PushStep::Present(path)) => ok(
+            check,
+            format!("{} runs prek, pre-commit or the gate", path.display()),
+        ),
+        Ok(PushStep::Run(command)) => warn(check, setup::PUSH_UNCHECKED, command.join(" ")),
+        Ok(PushStep::Manual(command) | PushStep::Failed(command)) => {
+            warn(check, setup::PUSH_UNCHECKED, command)
+        }
+        Err(error) => warn(check, format!("{error:#}"), "run oncebitten doctor again"),
     }
 }
 
