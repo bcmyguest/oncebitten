@@ -160,7 +160,7 @@ For agent behaviour that no command and no check on changed files catches, triag
 oncebitten steer --host <claude|codex|cursor|copilot|opencode|pi>
 ```
 
-The hook reads the host's payload from stdin, maps a pre-tool or prompt event to the normalized shape, loads rules as `check` does (project, sources, examples) from the payload's working directory, matches every active steer rule and prints the host's output. On claude and codex it also answers `Stop` (see [At stop](#at-stop)) and `SessionStart` (see [Session-start notice](#session-start-notice)). It prints nothing when no rule matches or the event is of another kind. It always exits 0: a bad payload goes to stderr and the agent carries on unsteered. A rule that fails to load disables only itself: its error goes to stderr and the valid rules still match. A clash between valid rules (duplicate id, bad override) still fails the whole load and the agent carries on unsteered. With `ONCEBITTEN_TRIAGE=1` it drains stdin and exits 0.
+The hook reads the host's payload from stdin, maps a pre-tool or prompt event to the normalized shape, loads rules as `check` does (project, sources, examples) from the payload's working directory, matches every active steer rule and prints the host's output. On claude and codex it also answers `Stop` (see [At stop](#at-stop)) and `SessionStart` (see [Session-start notice](#session-start-notice)). It prints nothing when no rule matches or the event is of another kind. It always exits 0: a bad payload goes to stderr and the agent carries on unsteered. A rule that fails to load, or a `rules.use_examples` id this version does not ship, disables only itself: its error goes to stderr and the valid rules still match. A clash between valid rules (duplicate id, bad override) still fails the whole load and the agent carries on unsteered. With `ONCEBITTEN_TRIAGE=1` it drains stdin and exits 0.
 
 `oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
 
@@ -172,7 +172,13 @@ On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `wai
 {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Ids: <id>, <id>"}}
 ```
 
-Findings do not count. With no waiting proposal, no store, or an error, the hook prints nothing; it never creates the store. The host sends `SessionStart` on startup, resume, clear and compaction, and the notice repeats on each. It works on claude and codex. See [proposals.md](proposals.md#session-start-notice).
+When a rule or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
+
+```json
+{"systemMessage": "oncebitten 0.8.3: no rule runs in this repository: parsing <path>/.oncebitten/config.toml: TOML parse error at line 1, column 7. Run `oncebitten doctor`."}
+```
+
+Findings do not count. With no waiting proposal and every rule loaded, the hook prints nothing; it never creates the store. The host sends `SessionStart` on startup, resume, clear and compaction, and the notice repeats on each. It works on claude and codex. See [proposals.md](proposals.md#session-start-notice).
 
 ## Hosts
 
@@ -193,8 +199,8 @@ Where a cell says no, the host's hooks have no field for it or oncebitten instal
 
 Sources:
 
-- Claude Code: <https://code.claude.com/docs/en/hooks> ("Stop decision control": `decision: "block"` with `reason`; "Stop input": `stop_hook_active`; "SessionStart decision control": `additionalContext`; "PreToolUse decision control": `permissionDecision` `allow`, `deny`, `ask`, `defer`)
-- Codex: <https://developers.openai.com/codex/hooks> ("Stop": `stop_hook_active`, `decision: "block"` with `reason`, JSON only on stdout; "SessionStart": `hookSpecificOutput.additionalContext`; "PreToolUse": `permissionDecision: "ask"` is parsed but not supported)
+- Claude Code: <https://code.claude.com/docs/en/hooks> ("JSON output": `systemMessage` is shown to the user; "Stop decision control": `decision: "block"` with `reason`; "Stop input": `stop_hook_active`; "SessionStart decision control": `additionalContext`; "PreToolUse decision control": `permissionDecision` `allow`, `deny`, `ask`, `defer`)
+- Codex: <https://learn.chatgpt.com/docs/hooks> (`systemMessage` is surfaced as a warning in the UI; "Stop": `stop_hook_active`, `decision: "block"` with `reason`, JSON only on stdout; "SessionStart": `hookSpecificOutput.additionalContext`; "PreToolUse": `permissionDecision: "ask"` is parsed but not supported)
 - Cursor: <https://cursor.com/docs/agent/hooks>
 - Copilot: <https://docs.github.com/en/copilot/reference/hooks-reference> ("`preToolUse` decision control": `permissionDecision` `allow`, `deny`, `ask`; cloud agent and autopilot treat `ask` as `deny`)
 - opencode v2.2.5: the plugin adapter in the opencode binary (`ctx.tool.hook`, `ctx.session.hook`); the v1 `tool.execute.before` docs on opencode.ai do not apply.
