@@ -1,0 +1,67 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{anyhow, Result};
+use jiff::Timestamp;
+use serde::Serialize;
+
+use crate::config::{self, Inputs, Platform};
+use crate::proposals::repo_key;
+use crate::rule::Status;
+use crate::rules;
+use crate::store::{self, Store};
+
+/// How long a hook waits for a locked store before it drops the count.
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+
+/// How often one active rule fired in a repository and its worktrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleFires {
+    pub id: String,
+    pub fires: i64,
+    /// Milliseconds since the epoch; `None` when the rule never fired.
+    pub last_fire: Option<i64>,
+}
+
+/// Counts one fire for each rule id in the repository of `dir`. A failure goes
+/// to stderr, because a lost count must not change what a hook or the gate does.
+pub fn record(vars: &BTreeMap<String, String>, dir: &Path, rules: &[&str]) {
+    if let Err(error) = try_record(vars, dir, rules) {
+        eprintln!("oncebitten: rule fire not counted: {error:#}");
+    }
+}
+
+fn try_record(vars: &BTreeMap<String, String>, dir: &Path, rules: &[&str]) -> Result<()> {
+    let path = store::events_db_path_for(vars, Platform::current())?;
+    let Some(repo) = config::repo_root(dir).filter(|_| !rules.is_empty() && path.is_file()) else {
+        return Ok(());
+    };
+    Store::open_within(&path, LOCK_WAIT)?.count_fires(
+        &repo_key(&config::main_repo(&repo)),
+        rules,
+        Timestamp::now().as_millisecond(),
+    )
+}
+
+/// The fires of each active rule in the current repository; empty outside one.
+pub fn here(store: &Store, inputs: &Inputs) -> Result<Vec<RuleFires>> {
+    let Some(repo) = config::repo_root(&inputs.cwd) else {
+        return Ok(Vec::new());
+    };
+    let counted = store.fires(&repo_key(&config::main_repo(&repo)))?;
+    let (rules, _) = rules::load_skipping_broken(inputs)
+        .map_err(|failure| anyhow!("cannot load rules: {failure:?}"))?;
+    Ok(rules
+        .into_iter()
+        .filter(|resolved| resolved.rule.status == Status::Active)
+        .map(|resolved| {
+            let counted = counted.get(&resolved.id);
+            RuleFires {
+                id: resolved.id,
+                fires: counted.map_or(0, |(fires, _)| *fires),
+                last_fire: counted.map(|(_, last)| *last),
+            }
+        })
+        .collect())
+}

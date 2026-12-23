@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::config::Inputs;
+use crate::fires;
 use crate::host::{self, EditInput, Host};
 use crate::live::{self, Scanned};
 
@@ -70,6 +71,13 @@ pub fn report(
             continue;
         };
         if let Some(scanned) = live::scan_file(vars, path, &text, Some(deadline))? {
+            let fired: Vec<&str> = scanned
+                .results
+                .iter()
+                .filter(|result| result.hits.as_ref().is_ok_and(|hits| !hits.is_empty()))
+                .map(|result| result.resolved.id.as_str())
+                .collect();
+            fires::record(vars, path.parent().unwrap_or(path), &fired);
             scans.push(scanned);
         }
     }
