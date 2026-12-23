@@ -1,17 +1,49 @@
 # oncebitten documentation
 
-- [Install](install.md): Claude Code plugin, install scripts, CI, releases.
-- [Configuration](configuration.md): settings, precedence and the files they come from.
-- [Rules](rules.md): rule format, ids, overrides, lockfile and commands.
-- [Gate](gate.md): pre-push and CI stages, proofs, baseline, exit codes.
+oncebitten captures mistakes from coding agent sessions, drafts a rule from a stated correction or a repeated mistake, and runs the rules you accept in the agent, before a push and in CI.
+
+## Quick start
+
+Run this inside a git repository:
+
+```sh
+uv tool install oncebitten   # or: npm install -g oncebitten
+oncebitten setup             # agent hooks, presets and the pre-push gate
+oncebitten doctor            # check the result; changes nothing
+```
+
+`setup` prints its plan and asks once before it writes. [Install](install.md) covers the other install routes, agent plugins, CI and teams.
+
+A drafted pattern or diff rule needs a proof before you can accept it, and the proof needs [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation), a local sandbox. `doctor` checks for it. Running accepted rules does not need it.
+
+## From mistake to rule
+
+| Stage | What happens | Command |
+|---|---|---|
+| [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file. | `oncebitten evidence list` |
+| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two. | `oncebitten evidence show <id>` |
+| [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule. | `oncebitten triage <id>` |
+| [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it. | `oncebitten proposals list` |
+| [Live rule checks](lsp.md) | The agent reads the findings right after an edit. | `oncebitten post-edit` |
+| [Gate](gate.md) | Accepted block rules check each push and pull request. | `oncebitten gate pre-push` |
+
+## Learn from other sources
+
+- [Review comments](review-comments.md): themes that recur in pull request reviews.
+- [Corrections](corrections.md): commits that corrected earlier ones.
+- [Suggest](suggest.md): written guidance that no rule enforces yet.
+
+## Write and maintain rules
+
+- [Rules](rules.md): format, ids, overrides, lockfile, replay and commands.
+- [Steer rules](steer.md): guidance and denials for lessons git cannot see, with support per host.
 - [Rule lifecycle](lifecycle.md): exceptions, retire and rollback.
+
+## Reference
+
+- [Configuration](configuration.md): settings, precedence and the files they come from.
 - [Doctor](doctor.md): read-only checks of the installation and the repository.
-- [Steer rules](steer.md): guidance and denials for lessons git cannot see, per-host support.
-- [Signal capture](capture.md): signals, host support and hook install.
-- [Evidence](evidence.md): clusters, independent counts, provenance and rejections.
+- [Stats](stats.md): how many captured mistakes became rules.
 - [Roadmap](roadmap.md): milestones, build steps and their status.
-- [Triage](triage.md): one-shot host verdicts on an evidence cluster, hooks-off proof and host support.
-- [Proposals](proposals.md): drafted rules, the review queue, background triage and the gate notice.
-- [Stats](stats.md): the capture-to-rule funnel per mistake class, read-only.
-- [PLAN.md](../PLAN.md): settled decisions and the build steps.
+- [PLAN.md](../PLAN.md): settled decisions.
 - [README](../README.md): what oncebitten does, install and status.
