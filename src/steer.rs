@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::config::{self, Inputs, Platform};
+use crate::fires;
 use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
@@ -267,6 +268,14 @@ pub struct Decision {
     pub inform: Vec<String>,
 }
 
+/// Which list of a [`Decision`] a matching rule adds its message to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Deny,
+    Ask,
+    Inform,
+}
+
 impl Decision {
     pub fn is_empty(&self) -> bool {
         self.deny.is_empty() && self.ask.is_empty() && self.inform.is_empty()
@@ -291,27 +300,30 @@ pub fn decide_input<'a>(
 ) -> Decision {
     let mut decision = Decision::default();
     for (id, steer) in rules {
-        let Ok(matcher) = Matcher::new(steer) else {
-            continue;
-        };
-        if steer.at == At::Stop {
-            continue;
-        }
-        let list = match (
-            matcher.hit(event, tool_input),
-            steer.on_opaque,
-            steer.action,
-        ) {
-            (None, ..) | (Some(Hit::Opaque), OnOpaque::Allow, _) => continue,
-            (Some(Hit::Opaque), OnOpaque::Ask, _) => &mut decision.ask,
-            (Some(Hit::Opaque), OnOpaque::Deny, _) | (Some(Hit::Plain), _, Action::Deny) => {
-                &mut decision.deny
-            }
-            (Some(Hit::Plain), _, Action::Inform) => &mut decision.inform,
+        let list = match effect(event, tool_input, steer) {
+            None => continue,
+            Some(Effect::Deny) => &mut decision.deny,
+            Some(Effect::Ask) => &mut decision.ask,
+            Some(Effect::Inform) => &mut decision.inform,
         };
         list.push(line(id, steer));
     }
     decision
+}
+
+/// What a rule does about `event` now; `None` for no match and for a rule
+/// that waits for the stop.
+fn effect(event: &SteerEvent, tool_input: &Value, steer: &Steer) -> Option<Effect> {
+    if steer.at == At::Stop {
+        return None;
+    }
+    let hit = Matcher::new(steer).ok()?.hit(event, tool_input)?;
+    match (hit, steer.on_opaque, steer.action) {
+        (Hit::Opaque, OnOpaque::Allow, _) => None,
+        (Hit::Opaque, OnOpaque::Ask, _) => Some(Effect::Ask),
+        (Hit::Opaque, OnOpaque::Deny, _) | (Hit::Plain, _, Action::Deny) => Some(Effect::Deny),
+        (Hit::Plain, _, Action::Inform) => Some(Effect::Inform),
+    }
 }
 
 /// The ids of the `at = "stop"` rules that `event` matches: their messages
@@ -457,8 +469,17 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
             .context("hook payload has no session id to hold a stop reminder for")?;
         Store::open(&db_path(&inputs)?)?.hold_steer(&session, &held, now_millis()?)?;
     }
-    let decision = decide_input(&input.event, &input.input, active);
-    Ok(render(host, &input.event, &decision))
+    let decision = decide_input(&input.event, &input.input, active.iter().copied());
+    let output = render(host, &input.event, &decision);
+    if output.is_some() {
+        let fired: Vec<&str> = active
+            .iter()
+            .filter(|(_, steer)| effect(&input.event, &input.input, steer).is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        fires::record(&inputs.vars, &inputs.cwd, &fired);
+    }
+    Ok(output)
 }
 
 /// Whether the steer hook is installed on the host's session-start and stop
@@ -478,11 +499,13 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
         return Ok(None);
     }
     let rules = load(inputs)?;
-    Ok(render_stop(
-        active(&rules)
-            .into_iter()
-            .filter(|(id, _)| held.iter().any(|rule| rule == id)),
-    ))
+    let due: Vec<(&str, &Steer)> = active(&rules)
+        .into_iter()
+        .filter(|(id, _)| held.iter().any(|rule| rule == id))
+        .collect();
+    let fired: Vec<&str> = due.iter().map(|(id, _)| *id).collect();
+    fires::record(&inputs.vars, &inputs.cwd, &fired);
+    Ok(render_stop(due))
 }
 
 fn session_start(inputs: &Inputs) -> Result<Option<String>> {

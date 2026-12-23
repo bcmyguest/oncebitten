@@ -318,3 +318,17 @@ fn stats_reads_a_store_from_before_triage_runs_were_recorded() {
     let report = stats_json(&repo, &[]);
     assert_eq!(row(&report, "failure")["triage_runs"], Value::Null);
 }
+
+#[test]
+fn a_run_that_never_started_is_no_triage_run() {
+    let repo = committed_repo();
+    std::fs::create_dir_all(db(&repo).parent().unwrap()).unwrap();
+    let store = Store::open(&db(&repo)).unwrap();
+    let cluster = failing_cluster(&repo, &store, "cargo doc");
+    store
+        .record_triage(&cluster, Some("claude"), 5, TriageOutcome::SpawnFailed)
+        .unwrap();
+    let report = stats_json(&repo, &[]);
+    assert_eq!(row(&report, "failure")["triage_runs"], 0, "{report}");
+    assert_eq!(row(&report, "failure")["not_drafted"]["error"], 1);
+}
