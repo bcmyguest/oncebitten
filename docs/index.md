@@ -1,6 +1,6 @@
 # oncebitten documentation
 
-oncebitten captures mistakes from coding agent sessions, drafts a rule for each repeated one, and runs the rules you accept in the agent, before a push and in CI. This page is the map; each linked page is the reference for one part.
+oncebitten captures mistakes from coding agent sessions, drafts a rule from a stated correction or a repeated mistake, and runs the rules you accept in the agent, before a push and in CI. This page is the map; each linked page is the reference for one part.
 
 ## Quick start
 

@@ -391,6 +391,11 @@ figure pre {
   margin-inline: -0.75rem;
 }
 
+@media (max-width: 80rem) {
+  h1 {
+    font-size: 3.25rem;
+  }
+}
 @media (max-width: 68rem) {
   .hero,
   .stops,
