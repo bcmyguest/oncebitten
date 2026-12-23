@@ -4,7 +4,7 @@
 oncebitten doctor [--gateway <endpoint>]
 ```
 
-`doctor` checks the installation and the repository the current directory is in. It writes nothing: it reads files, opens the evidence store read-only, opens a TCP connection to each `[needs].network` entry (3-second limit), and runs `pre-commit --version`, `prek --version` and `openshell status`, each with a 10-second limit. It reports missing tools with their install command and installs none of them. It prints one line per check:
+`doctor` checks the installation and the repository the current directory is in. It writes nothing: it reads files, opens the evidence store read-only, opens a TCP connection to each `[needs].network` entry (3-second limit), and runs `pre-commit --version`, `prek --version`, `openshell status` and `--version` of the binary each user hook names, each with a 10-second limit. It reports missing tools with their install command and installs none of them. It prints one line per check:
 
 ```text
 ok    config: loads
@@ -28,6 +28,8 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `baseline` | printed only on a problem | one line per entry with `rule` only, which the gate ignores | a baseline file does not load |
 | `capture <host>` | the host's oncebitten plugin runs capture, the capture hook is in the user or project file, or the host is not installed | the host is installed without the hook | |
 | `post-edit <host>` | printed only for an installed host: the plugin runs post-edit (claude, codex), the hook is in the user or project file, or the host has no post-edit hook (cursor, opencode) | the host is installed without the hook | |
+| `hooks <host>` | | | printed only on a problem: a hook runs from more than one place (the plugin, the user file, the project file), so each event runs it more than once |
+| `hook version <host>` | | printed only on a problem: the Claude Code plugin, or the binary the user file names, is older than this command, or that binary does not run. Codex, Cursor, Copilot and pi record no plugin version, so their plugins are not checked | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |
 | `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | | the file is not a readable store, or a newer oncebitten wrote it |
 | `openshell` | `openshell status` exits 0 | the CLI is not on `PATH`, or the gateway does not answer | |

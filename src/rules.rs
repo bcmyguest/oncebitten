@@ -135,8 +135,8 @@ pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
     load_with(inputs, ci, false).map(|(rules, _)| rules)
 }
 
-/// Loads like `load`, but a rule that fails to load is dropped and reported
-/// in the second element instead of failing the whole load.
+/// Loads like `load`, but a rule that fails to load, or a listed example this
+/// version does not ship, is dropped and reported in the second element.
 pub fn load_skipping_broken(
     inputs: &Inputs,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Failure> {
@@ -148,7 +148,12 @@ fn load_with(
     ci: bool,
     skip_broken: bool,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Failure> {
-    let loaded = config::load(inputs).map_err(Failure::CouldNotRun)?;
+    let loaded = if skip_broken {
+        config::load_for_hook(inputs)
+    } else {
+        config::load(inputs)
+    }
+    .map_err(Failure::CouldNotRun)?;
     let repo = repo_root(inputs).map_err(Failure::CouldNotRun)?;
     let root = sources_root(&inputs.vars, Platform::current()).map_err(Failure::CouldNotRun)?;
     let lock = if ci {
@@ -184,7 +189,7 @@ fn load_with(
         sources,
         examples,
     };
-    let (mut rules, skipped) = if skip_broken {
+    let (mut rules, mut skipped) = if skip_broken {
         resolve_skipping_broken(&layers)
     } else {
         resolve(&layers).map(|rules| (rules, Vec::new()))
@@ -195,6 +200,7 @@ fn load_with(
             resolved.rule.status = Status::Active;
         }
     }
+    skipped.extend(loaded.skipped.into_iter().map(anyhow::Error::msg));
     Ok((rules, skipped))
 }
 

@@ -379,6 +379,110 @@ mod cli {
         );
     }
 
+    fn install_claude_hooks(repo: &Repo, scope: &str) {
+        let install = repo.run(
+            &["hooks", "install", "--host", "claude", "--scope", scope],
+            &[],
+        );
+        assert_eq!(code(&install), 0, "{}", both(&install));
+    }
+
+    fn write_claude_plugin(repo: &Repo, version: &str) {
+        let dir = home(repo).join(".claude/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("installed_plugins.json"),
+            format!(
+                r#"{{"version":2,"plugins":{{"oncebitten@market":[{{"scope":"user","version":"{version}"}}]}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_plugin_beside_a_settings_hook_fails_until_one_is_removed() {
+        let repo = healthy();
+        write_claude_plugin(&repo, env!("CARGO_PKG_VERSION"));
+        install_claude_hooks(&repo, "user");
+
+        let output = doctor(&repo);
+
+        assert_eq!(code(&output), 1, "{}", both(&output));
+        let out = stdout(&output);
+        let hooks = line(&out, "hooks claude");
+        assert!(hooks.starts_with("fail"), "{hooks}");
+        assert!(hooks.contains("the plugin and "), "{hooks}");
+        assert!(
+            hooks.ends_with("(fix: oncebitten hooks uninstall --host claude --scope user)"),
+            "{hooks}"
+        );
+
+        let removed = repo.run(
+            &["hooks", "uninstall", "--host", "claude", "--scope", "user"],
+            &[],
+        );
+        assert_eq!(code(&removed), 0, "{}", both(&removed));
+        let output = doctor(&repo);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert!(!stdout(&output).contains("hooks claude:"));
+    }
+
+    #[test]
+    fn hooks_at_user_and_project_scope_fail() {
+        let repo = healthy();
+        install_claude_hooks(&repo, "user");
+        install_claude_hooks(&repo, "project");
+
+        let output = doctor(&repo);
+
+        assert_eq!(code(&output), 1, "{}", both(&output));
+        assert!(line(&stdout(&output), "hooks claude").starts_with("fail"));
+    }
+
+    #[test]
+    fn a_plugin_older_than_the_command_line_warns() {
+        let repo = healthy();
+        write_claude_plugin(&repo, "0.0.1");
+
+        let output = doctor(&repo);
+
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        let out = stdout(&output);
+        let version = line(&out, "hook version claude");
+        assert!(version.starts_with("warn"), "{version}");
+        assert!(version.contains("0.0.1"), "{version}");
+        assert!(
+            version.contains("claude plugin update oncebitten@market"),
+            "{version}"
+        );
+    }
+
+    #[test]
+    fn a_settings_hook_that_runs_an_older_or_missing_binary_warns() {
+        let repo = healthy();
+        fake(&repo, "old hook", "echo 'oncebitten 0.0.1'");
+        let old = bin(&repo).join("old hook");
+        let settings = home(&repo).join(".claude/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(
+            &settings,
+            format!(
+                r#"{{"hooks":{{"UserPromptSubmit":[{{"hooks":[{{"type":"command","command":"'{}' capture --host claude"}}]}}]}}}}"#,
+                old.display()
+            ),
+        )
+        .unwrap();
+
+        let out = stdout(&doctor(&repo));
+        let version = line(&out, "hook version claude");
+        assert!(version.starts_with("warn"), "{version}");
+        assert!(version.contains("0.0.1"), "{version}");
+
+        fs::remove_file(&old).unwrap();
+        let out = stdout(&doctor(&repo));
+        assert!(line(&out, "hook version claude").starts_with("warn"));
+    }
+
     #[test]
     fn a_host_on_path_counts_as_present() {
         let repo = healthy();
