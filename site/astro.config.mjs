@@ -29,7 +29,11 @@ export default defineConfig({
       title: brand.name,
       description: brand.description,
       favicon: '/favicon.svg',
-      logo: { src: './src/assets/logo.svg', alt: '' },
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: new URL(`${basePath.replace(/\/?$/, '/')}og.png`, siteUrl).href } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: `${brand.name}, a cookie with a bite taken out. ${brand.tagline}` } },
+      ],
+      logo: { light: '../docs/media/icon.svg', dark: '../docs/media/icon-dark.svg', alt: '' },
       customCss: ['@fontsource/dm-sans/400.css', '@fontsource/dm-sans/600.css', '@fontsource/jetbrains-mono/400.css', './src/styles/tokens.css', './src/styles/docs.css'],
       components: { SocialIcons: './src/components/SocialIcons.astro' },
       social: [{ icon: 'github', label: 'Source repository', href: brand.repoUrl }],

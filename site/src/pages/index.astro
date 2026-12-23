@@ -10,7 +10,7 @@ import '../styles/landing.css';
 import sansRegular from '@fontsource/dm-sans/files/dm-sans-latin-400-normal.woff2?url';
 import sansBold from '@fontsource/dm-sans/files/dm-sans-latin-700-normal.woff2?url';
 import mono from '@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url';
-import logo from '../assets/logo.svg?raw';
+import logo from '../../../docs/media/icon.svg?raw';
 import InstallCommand from '../components/InstallCommand.astro';
 import { absolute, withBase } from '../lib/url';
 import { site } from '../site.config';
@@ -30,7 +30,7 @@ severity: error`;
 
 const stops = [
   { when: 'After an edit', what: 'Claude Code, Codex, Copilot CLI and pi read the finding right after the edit that caused it.', command: 'oncebitten post-edit', slug: 'lsp' },
-  { when: 'On git push', what: 'The pre-push hook checks what the push adds, whoever wrote it. The push fails if it adds the mistake.', command: 'oncebitten gate pre-push', slug: 'gate' },
+  { when: 'On git push', what: 'The pre-push hook checks what the push adds, whoever wrote it.', command: 'oncebitten gate pre-push', slug: 'gate' },
   { when: 'On a pull request', what: 'Commit the rule with <code>oncebitten proposals deliver</code> and add the CI job. Your whole team gets the same check.', command: 'oncebitten gate pr', slug: 'gate' },
 ];
 
@@ -57,7 +57,9 @@ const sources = [
     <meta property="og:title" content={title} />
     <meta property="og:description" content={site.description} />
     <meta property="og:url" content={canonical} />
-    <meta name="twitter:card" content="summary" />
+    <meta property="og:image" content={absolute('og.png', Astro.site)} />
+    <meta property="og:image:alt" content={`${site.name}, a cookie with a bite taken out. ${site.tagline}`} />
+    <meta name="twitter:card" content="summary_large_image" />
     {[sansRegular, sansBold, mono].map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
     <script is:inline>
       (() => {
@@ -92,7 +94,8 @@ const sources = [
               Oncebitten drafts a lint rule from your correction and tests it on the mistake and its fix. You approve it, and your own git
               hook fails the next push that repeats it.
             </p>
-            <InstallCommand />
+            <InstallCommand command="uv tool install oncebitten" />
+            <p class="install-alt">or <code>npm install -g oncebitten</code></p>
           </div>
         </div>
 
@@ -129,7 +132,7 @@ error: failed to push some refs</code></pre>
     </div>
 
     <section class="wrap stops">
-      <h2>One rule, three places to stop it</h2>
+      <h2>Where a rule stops the mistake</h2>
       <dl>
         {stops.map((s) => (
           <div>
@@ -146,7 +149,7 @@ error: failed to push some refs</code></pre>
         <div>
           <h2>The rule is a file you can read</h2>
           <p>
-            Most rules are <a href="https://ast-grep.github.io/">ast-grep</a> patterns. The rule sits in your repository beside the code that must fail,
+            This one is an <a href="https://ast-grep.github.io/">ast-grep</a> pattern. It sits in your repository beside the code that must fail,
             the code that must pass and the proof of both. Here it is after <code>oncebitten proposals deliver</code>.
           </p>
           <p>Edit it, review it in a pull request, or write one by hand.</p>
@@ -160,7 +163,7 @@ error: failed to push some refs</code></pre>
     </section>
 
     <section class="wrap sources">
-      <h2>It learns from more than your last session</h2>
+      <h2>Where the rules come from</h2>
       <ul>
         {sources.map((s) => (
           <li>
@@ -180,11 +183,14 @@ error: failed to push some refs</code></pre>
           Oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
           Code only. Proving a pattern rule needs <a href="https://docs.nvidia.com/openshell/latest/about/installation">OpenShell</a>, a local sandbox.
         </p>
-        <h3>You approve every rule</h3>
-        <p>A draft blocks nothing until you accept it. Pattern matches already in your code go into a baseline, so they do not stop a push.</p>
+        <h3>Old pattern matches do not block you</h3>
+        <p>
+          Accepting a pattern rule puts its existing matches in a baseline. Linter rules, including the presets that setup enables, also
+          report old problems in files you change.
+        </p>
         <h3>Captured events stay in a file on your machine</h3>
         <p>
-          Drafting sends the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
+          Drafting starts on its own once a mistake has enough evidence. It sends the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
           Set <code>triage.send_code = false</code> to leave the code out.
         </p>
         <h3>Pattern, diff and linter checks call no model</h3>
@@ -193,9 +199,10 @@ error: failed to push some refs</code></pre>
     </section>
 
     <section class="wrap start">
-      <h2>Install it, then run <code>oncebitten setup</code> in your repository</h2>
+      <h2>Set it up in your repository</h2>
       <div>
-        <InstallCommand />
+        <p>Once it is installed, run this in a git repository. It prints its plan and asks before it writes.</p>
+        <InstallCommand command="oncebitten setup" />
         <p><a class="more" href={docs()}>Read the quick start</a></p>
       </div>
     </section>

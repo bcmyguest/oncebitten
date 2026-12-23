@@ -1,9 +1,11 @@
 ---
-const command = 'uv tool install oncebitten';
+interface Props {
+  command: string;
+}
+const { command } = Astro.props;
 ---
 
 <div class="install">
   <code>{command}</code>
   <button type="button" data-copy={command} hidden>Copy</button>
 </div>
-<p class="install-alt">or <code>npm install -g oncebitten</code></p>

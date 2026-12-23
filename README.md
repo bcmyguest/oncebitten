@@ -1,4 +1,4 @@
-# <img src="docs/media/icon.svg" alt="" width="36" align="absmiddle"> oncebitten
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/icon-dark.svg"><img src="docs/media/icon.svg" alt="" width="36" align="absmiddle"></picture> oncebitten
 
 [![PyPI](https://img.shields.io/pypi/v/oncebitten)](https://pypi.org/project/oncebitten/) [![npm](https://img.shields.io/npm/v/oncebitten)](https://www.npmjs.com/package/oncebitten)
 

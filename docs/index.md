@@ -1,6 +1,6 @@
 # oncebitten documentation
 
-oncebitten captures mistakes from coding agent sessions, drafts a rule from a stated correction or a repeated mistake, and runs the rules you accept in the agent, before a push and in CI. This page is the map; each linked page is the reference for one part.
+oncebitten captures mistakes from coding agent sessions, drafts a rule from a stated correction or a repeated mistake, and runs the rules you accept in the agent, before a push and in CI.
 
 ## Quick start
 
@@ -22,8 +22,9 @@ A drafted pattern or diff rule needs a proof before you can accept it, and the p
 |---|---|---|
 | [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file. | `oncebitten evidence list` |
 | [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two. | `oncebitten evidence show <id>` |
-| [Triage](triage.md) | Your agent host reads the cluster once and drafts a rule. | `oncebitten triage <id>` |
+| [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule. | `oncebitten triage <id>` |
 | [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it. | `oncebitten proposals list` |
+| [Live rule checks](lsp.md) | The agent reads the findings right after an edit. | `oncebitten post-edit` |
 | [Gate](gate.md) | Accepted block rules check each push and pull request. | `oncebitten gate pre-push` |
 
 ## Learn from other sources
@@ -38,12 +39,7 @@ A drafted pattern or diff rule needs a proof before you can accept it, and the p
 - [Steer rules](steer.md): guidance and denials for lessons git cannot see, with support per host.
 - [Rule lifecycle](lifecycle.md): exceptions, retire and rollback.
 
-## Enforce
-
-- [Gate](gate.md): pre-push and CI stages, proofs, baseline and exit codes.
-- [Live rule checks](lsp.md): findings back to the agent after each edit, and the language server.
-
-## Look something up
+## Reference
 
 - [Configuration](configuration.md): settings, precedence and the files they come from.
 - [Doctor](doctor.md): read-only checks of the installation and the repository.

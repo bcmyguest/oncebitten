@@ -12,7 +12,8 @@
     "check:links": "node scripts/check-links.mjs dist",
     "test": "node --test \"scripts/**/*.test.mjs\"",
     "preview": "astro preview",
-    "diagrams": "node scripts/diagrams.mjs"
+    "diagrams": "node scripts/diagrams.mjs",
+    "og": "node scripts/og.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.42.6",

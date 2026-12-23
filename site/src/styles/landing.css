@@ -1,4 +1,4 @@
-/* Product page (src/pages/index.astro). Colours come from tokens.css; the field is the logo's own colour. */
+/* Product page (src/pages/index.astro). Colours come from tokens.css; the field is baked gold. */
 *,
 *::before,
 *::after {
@@ -39,6 +39,10 @@ h2 {
   font-weight: 700;
   letter-spacing: -0.03em;
   text-wrap: balance;
+}
+p,
+dd {
+  text-wrap: pretty;
 }
 h2 {
   font-size: 2.375rem;
@@ -110,11 +114,8 @@ h3 {
   width: 1.875rem;
   height: 1.875rem;
 }
-.logo path:first-child {
-  fill: var(--c-logo);
-}
-.logo path:last-child {
-  stroke: var(--c-logo-mark);
+.logo path {
+  fill: currentColor;
 }
 .top nav {
   display: flex;
@@ -184,6 +185,9 @@ h1 span {
   background: var(--c-panel);
   color: var(--c-ink);
 }
+.install button:active {
+  background: var(--c-line);
+}
 .install button:focus-visible {
   outline-color: var(--c-field);
 }
@@ -230,7 +234,6 @@ h1 span {
   text-decoration-thickness: 2px;
 }
 .run ins {
-  color: var(--c-brand);
   font-weight: 600;
   text-decoration: none;
 }
@@ -372,10 +375,8 @@ figure pre {
   align-items: center;
   padding-block: 3rem 5rem;
 }
-.start h2 code {
-  font-size: 0.86em;
-  letter-spacing: -0.05em;
-  white-space: nowrap;
+.start .install {
+  margin-block: 1.25rem 0.5rem;
 }
 .foot {
   display: flex;
@@ -494,9 +495,6 @@ figure pre {
   .facts,
   .start {
     padding-block: 3rem;
-  }
-  .start h2 code {
-    white-space: normal;
   }
 }
 @media (max-width: 24rem) {
