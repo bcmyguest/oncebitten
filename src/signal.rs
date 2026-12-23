@@ -84,6 +84,8 @@ pub const DEFAULT_CORRECTION_LEXICON: &[&str] = &[
     "make sure",
     "the rule is",
 ];
+/// Phrases that make a session's opening prompt a stated rule, not only a task.
+pub const STATED_RULE_PHRASES: &[&str] = &["from now on", "going forward", "the rule is"];
 const TEST_RUNNERS: &[&str] = &[
     "cargo test",
     "pytest",
@@ -129,6 +131,9 @@ const RELAY_TAGS: &[&str] = &[
 
 /// Prompt prefixes that mark a relayed frame when config names none.
 pub const DEFAULT_RELAY_MARKERS: &[&str] = &["[ai-collab]"];
+
+/// Starts a line, after an optional `- `, in which a relay vouches that a person wrote the `body="..."`.
+const VERIFIED_PERSON: &str = "[operator-verified]";
 
 /// `text` with every closed harness block removed. An unclosed tag stays as text.
 fn strip_harness_blocks(text: &str) -> String {
@@ -186,6 +191,30 @@ pub fn is_relayed<M: AsRef<str>>(text: &str, markers: &[M]) -> bool {
             let marker = marker.as_ref().trim();
             !marker.is_empty() && start.starts_with(marker)
         })
+}
+
+/// The words a person wrote inside a relayed frame, one message per line; empty when there are none.
+pub fn person_words(frame: &str) -> String {
+    // Any agent can write the line inside a host's own relay tag.
+    if is_relayed(frame, &[] as &[&str]) {
+        return String::new();
+    }
+    let bodies: Vec<String> = frame
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let (_, body) = line
+                .strip_prefix("- ")
+                .unwrap_or(line)
+                .strip_prefix(VERIFIED_PERSON)?
+                .split_once(" body=")?;
+            serde_json::Deserializer::from_str(body)
+                .into_iter::<String>()
+                .next()?
+                .ok()
+        })
+        .collect();
+    bodies.join("\n")
 }
 
 /// Phrases in `lexicon` that `text` contains, lowercased, in lexicon order, once each.

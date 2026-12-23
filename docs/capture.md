@@ -23,8 +23,9 @@
 
 - text inside harness blocks such as `<system-reminder>`, `<agent-message>`, `<cross-session-message>` and `<pasted_content>`, inside fenced code blocks, and on `>` quoted lines;
 - a prompt that opens with a relay tag (`<cross-session-message>`, `<agent-message>`, `<task-notification>`), even when its close tag was cut off;
-- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in);
-- every prompt when the host process runs with `ONCEBITTEN_PROMPT_SOURCE=agent`, and the session's first prompt with `ONCEBITTEN_PROMPT_SOURCE=agent-brief`. A launcher that starts an agent with a task brief sets it.
+- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in). Add the opening text of any other tool that sends prompts into your sessions; the list replaces the default, for example `relayed_prompt_markers = ["[ai-collab]", "[my-bot]"]`. A marker matches only at the start of the prompt. A person's words inside such a frame still count when the tool marks them: a line that starts with `[operator-verified]` (after an optional `- `) and holds `body="<JSON string>"`. oncebitten then reads and stores those words instead of the frame. A frame without that line is dropped whole, so do not list a tool that relays people's words without marking them;
+- the prompt that opens a session, unless it contains `from now on`, `going forward` or `the rule is` (`STATED_RULE_PHRASES` in `src/signal.rs`). An opening prompt sets a task, and a task that says `do not push` corrects nothing;
+- every prompt when the host process runs with `ONCEBITTEN_PROMPT_SOURCE=agent`, and the session's first prompt, stated rule or not, with `ONCEBITTEN_PROMPT_SOURCE=agent-brief`. A launcher that starts an agent with a task brief sets it.
 
 Such a prompt is still recorded, as a digest.
 

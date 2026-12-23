@@ -510,6 +510,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Whether the session has a stored prompt, however far back.
+    pub fn has_prompt(&self, host: &str, session_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE host = ?1 AND session_id = ?2 AND kind = ?3)",
+            params![host, session_id, signal::KIND_PROMPT],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The tool calls of the turn that ended at prompt `before`: the session's
     /// events after its previous prompt, oldest first. Keeps the last `limit`.
     pub fn turn_before(
