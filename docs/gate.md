@@ -75,11 +75,13 @@ Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs 
 
 ## Proofs
 
-The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model in the sandbox; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
+The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
 
 The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"` without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
 
-For a steer rule the gate also replays the fixtures with its own matcher and fails when the replay does not prove, whatever `proof.json` says. For other rules, where the proof records a `checker_sha256`, the gate compares it with the `oncebitten-checker` beside the running binary; a different hash makes the proof stale. When that file is absent, as in CI without the musl checker, the comparison is skipped. A steer proof is not tied to a binary: the local replay is the check.
+The gate does not trust `proof.json`, because anybody can write one. When the file is valid the gate reruns the rule's fixtures itself, with its own checker or, for a steer rule, its own matcher. A rerun that differs or cannot run makes the proof not accepted, and the message says which: `rerun of its fixtures: fixtures/bad.py did not fire`, or `rerun of its fixtures could not run: <reason>`. The rerun runs inside the gate's process, needs no OpenShell and no `oncebitten-checker`, and has the time limits of a [replay](rules.md#replay). It has no memory limit of its own; the gate runs the same rule on the changed files in the same process.
+
+An `openshell` proof is also tied to its checker: where it records a `checker_sha256`, the gate compares that with the `oncebitten-checker` beside the running binary; a different hash makes the proof stale. When that file is absent, as in CI without the musl checker, the comparison is skipped. With `sandbox.runtime = "openshell"` the gate refuses a `local` proof.
 
 A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. `pr` prints `error` and exits 2 after running the rules. `pre-push` prints `warning` and exits as if the proof were valid.
 
@@ -202,6 +204,6 @@ When the gate cannot start, the log has empty `rules` and `results`, `exitCode` 
 
 | Exit | Meaning |
 |---|---|
-| 0 | no new violation; for `pr`, every gated ast-grep rule has a valid proof |
+| 0 | no new violation; for `pr`, every gated ast-grep and diff rule and every active steer rule has a valid proof that the gate's own rerun confirms |
 | 1 | a gated rule fired on a violation that neither the baseline nor a live exception covers |
-| 2 | could not run: rules did not load, a git command failed, the baseline or `exceptions.toml` did not parse, a rule could not run, or (`pr` only) a proof is missing or stale. 2 wins over 1. |
+| 2 | could not run: rules did not load, a git command failed, the baseline or `exceptions.toml` did not parse, a rule could not run, or (`pr` only) a proof is missing, stale or not accepted. 2 wins over 1. |

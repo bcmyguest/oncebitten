@@ -10,6 +10,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::host::shown;
 use super::{Backend, RawRun, ReplaySpec};
 
 pub const DEFAULT_BASE_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu:24.04";
@@ -127,11 +128,7 @@ impl OpenShell {
         index: usize,
         file: &Path,
     ) -> Result<RawRun, String> {
-        let name = file
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let target = format!("{CORPUS_IN_SANDBOX}/{index}-{name}");
+        let target = shown(index, file);
         let rule = format!("{RULE_DIR_IN_SANDBOX}/{}", spec.rule_name());
         let mut args = vec![
             "sandbox",

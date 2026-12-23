@@ -75,6 +75,15 @@ mod cli {
         repo.run(&["doctor"], &[("PATH", &path)])
     }
 
+    /// `doctor` in a project that requires OpenShell.
+    fn doctor_with_openshell(repo: &Repo) -> Output {
+        let path = bin(repo).display().to_string();
+        repo.run(
+            &["doctor"],
+            &[("PATH", &path), ("ONCEBITTEN_SANDBOX_RUNTIME", "openshell")],
+        )
+    }
+
     fn line<'a>(output: &'a str, check: &str) -> &'a str {
         output
             .lines()
@@ -127,7 +136,7 @@ mod cli {
     fn a_healthy_repo_passes_every_check() {
         let repo = healthy();
 
-        let output = doctor(&repo);
+        let output = doctor_with_openshell(&repo);
 
         assert_eq!(code(&output), 0, "{}", both(&output));
         let out = stdout(&output);
@@ -390,11 +399,24 @@ mod cli {
     }
 
     #[test]
+    fn a_machine_without_openshell_or_docker_is_ready_by_default() {
+        let repo = healthy();
+        fs::remove_file(bin(&repo).join("openshell")).unwrap();
+        fs::remove_file(repo.rule_dir("py-utcnow").join("proof.json")).unwrap();
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "replay").starts_with("ok    replay: runs on this machine"));
+        assert!(!out.to_lowercase().contains("openshell"), "{out}");
+        assert!(!has_line(&out, "docker"), "{out}");
+    }
+
+    #[test]
     fn a_missing_openshell_warns_only() {
         let repo = healthy();
         fs::remove_file(bin(&repo).join("openshell")).unwrap();
 
-        let output = doctor(&repo);
+        let output = doctor_with_openshell(&repo);
 
         assert_eq!(code(&output), 0, "{}", both(&output));
         assert!(line(&stdout(&output), "openshell").starts_with("warn  openshell: not on PATH"));
@@ -405,7 +427,7 @@ mod cli {
         let repo = healthy();
         fake(&repo, "openshell", "echo 'Connection refused' >&2; exit 1");
 
-        let output = doctor(&repo);
+        let output = doctor_with_openshell(&repo);
 
         assert_eq!(code(&output), 0, "{}", both(&output));
         let out = stdout(&output);
@@ -426,7 +448,7 @@ mod cli {
             "echo 'Gateway Status'; echo; echo '  Status: No gateway configured.'",
         );
 
-        let output = doctor(&repo);
+        let output = doctor_with_openshell(&repo);
 
         assert_eq!(code(&output), 0, "{}", both(&output));
         let out = stdout(&output);
@@ -571,7 +593,7 @@ mod cli {
         let repo = healthy();
         fs::remove_file(bin(&repo).join("openshell")).unwrap();
 
-        let output = doctor(&repo);
+        let output = doctor_with_openshell(&repo);
 
         let out = stdout(&output);
         assert!(
@@ -697,7 +719,7 @@ mod cli {
         )
         .unwrap();
 
-        let out = stdout(&doctor(&repo));
+        let out = stdout(&doctor_with_openshell(&repo));
 
         let docker = line(&out, "docker");
         assert!(docker.starts_with("warn  docker: not on PATH"), "{out}");

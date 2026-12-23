@@ -1,5 +1,5 @@
-//! Replay proofs. A rule directory that passed its replay (in the OpenShell
-//! sandbox, or with the matcher for a steer rule) carries `proof.json`, which
+//! Replay proofs. A rule directory that passed its replay (on this machine, in
+//! the OpenShell sandbox, or with the matcher for a steer rule) carries `proof.json`, which
 //! names the directory by a SHA-256 over every other file in it. The proof
 //! stands while that hash matches.
 
@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::config::Runtime;
 use crate::registry::{Layer, Resolved};
 use crate::replay::{replay_dir, Backend, Verdict};
 use crate::rule::{Check, Rule, Status};
@@ -51,13 +52,15 @@ pub enum Validity {
 pub enum BackendKind {
     OpenShell,
     Local,
+    /// `replay --local`: run on this machine and write no proof.
+    ReportOnly,
 }
 
 impl BackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             BackendKind::OpenShell => OPENSHELL,
-            BackendKind::Local => LOCAL,
+            BackendKind::Local | BackendKind::ReportOnly => LOCAL,
         }
     }
 }
@@ -166,9 +169,14 @@ pub fn local_checker(rule: &Rule) -> Option<PathBuf> {
     .filter(|path| path.is_file())
 }
 
-/// Like [`validity`], and with a `checker` the proof must record that
+/// Like [`validity`], and with a `checker` an OpenShell proof must record that
 /// checker's hash.
 pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
+    validity_under(rule, checker, Runtime::default())
+}
+
+/// Like [`validity_with`], under a `sandbox.runtime`: `openshell` refuses local proofs.
+pub fn validity_under(rule: &Rule, checker: Option<&Path>, runtime: Runtime) -> Validity {
     let dir = rule_dir(rule);
     let proof = match read(dir) {
         Ok(Some(proof)) => proof,
@@ -178,14 +186,20 @@ pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
     if proof.result != PROVEN {
         return Validity::NotProven(format!("result is `{}`", proof.result));
     }
-    let backend = match rule.check {
-        Check::Steer(_) => MATCHER,
-        _ => OPENSHELL,
+    let accepted: &[&str] = match (&rule.check, runtime) {
+        (Check::Steer(_), _) => &[MATCHER],
+        (_, Runtime::Local) => &[LOCAL, OPENSHELL],
+        (_, Runtime::Openshell) => &[OPENSHELL],
     };
-    if proof.backend != backend {
+    if !accepted.contains(&proof.backend.as_str()) {
+        let setting = match (proof.backend.as_str(), runtime) {
+            (LOCAL, Runtime::Openshell) => " (sandbox.runtime = \"openshell\")",
+            _ => "",
+        };
         return Validity::NotProven(format!(
-            "backend is `{}`; only {backend} replays count",
-            proof.backend
+            "backend is `{}`; only {} replays count{setting}",
+            proof.backend,
+            accepted.join(" and ")
         ));
     }
     if proof.rule != rule.id {
@@ -196,7 +210,9 @@ pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
         Ok(_) => return Validity::Stale("the rule directory changed since the replay".to_owned()),
         Err(error) => return Validity::NotProven(format!("hashing the rule directory: {error:#}")),
     }
-    let Some(checker) = checker.filter(|_| !proof.checker_sha256.is_empty()) else {
+    // A local proof comes from another machine's build, so its checker hash is only a record.
+    let compared = proof.backend == OPENSHELL && !proof.checker_sha256.is_empty();
+    let Some(checker) = checker.filter(|_| compared) else {
         return Validity::Valid;
     };
     match file_sha256(checker) {
@@ -211,7 +227,7 @@ pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
 
 /// The project and local rules `replay --stale` runs: active or proposed,
 /// needing a proof, whose proof is missing, stale or not accepted.
-pub fn needing_replay(rules: &[Resolved]) -> Vec<&Resolved> {
+pub fn needing_replay(rules: &[Resolved], runtime: Runtime) -> Vec<&Resolved> {
     rules
         .iter()
         .filter(|resolved| {
@@ -221,13 +237,13 @@ pub fn needing_replay(rules: &[Resolved]) -> Vec<&Resolved> {
                     resolved.rule.check,
                     Check::Native { .. } | Check::Judge { .. }
                 )
-                && validity(&resolved.rule) != Validity::Valid
+                && validity_under(&resolved.rule, None, runtime) != Validity::Valid
         })
         .collect()
 }
 
-/// Replays an ast-grep or diff rule. A proven verdict from the OpenShell backend writes
-/// `proof.json`; a local run only reports. A rejected rule loses its proof.
+/// Replays an ast-grep or diff rule. A proven verdict writes `proof.json`, naming
+/// `kind`; `ReportOnly` writes nothing. A rejected rule loses its proof.
 pub fn replay_rule(
     rule: &Rule,
     checker: &Path,
@@ -248,9 +264,20 @@ pub fn replay_rule(
         );
     }
     let dir = rule_dir(rule);
+    // Hash first: it refuses symlinks, which could point the checker outside the rule.
+    let hash = match dir_hash(dir) {
+        Ok(hash) => hash,
+        Err(error) => return not_run(format!("hashing the rule directory: {error:#}")),
+    };
     let verdict = replay_dir(dir, checker, backend);
     match (&verdict, kind) {
-        (Verdict::Proven, BackendKind::OpenShell) => match record(rule, dir, checker) {
+        (Verdict::Proven, BackendKind::OpenShell | BackendKind::Local) => match dir_hash(dir)
+            .and_then(|now| {
+                if now != hash {
+                    bail!("the rule directory changed during the replay");
+                }
+                record_with(rule, dir, checker, kind.as_str())
+            }) {
             Ok(path) => Replayed {
                 verdict,
                 written: Some(path),
@@ -310,10 +337,6 @@ pub fn replay_steer(rule: &Rule, matcher: &Path) -> Replayed {
             written: None,
         },
     }
-}
-
-fn record(rule: &Rule, dir: &Path, checker: &Path) -> Result<PathBuf> {
-    record_with(rule, dir, checker, OPENSHELL)
 }
 
 fn record_with(rule: &Rule, dir: &Path, checker: &Path, backend: &str) -> Result<PathBuf> {

@@ -1,4 +1,5 @@
-//! Replays an ast-grep or diff rule against its fixtures inside a sandbox.
+//! Replays an ast-grep or diff rule against its fixtures, on this machine or in
+//! an OpenShell sandbox.
 //!
 //! A rule is proven when the checker reports `fired` for `fixtures/bad.*`, and
 //! `clean` for `fixtures/fixed.*` and every file in `corpus/`. Exit codes are
@@ -13,6 +14,7 @@ use std::process::Command;
 
 use crate::rule::{is_fixture_named, read_diff_rule};
 
+pub mod host;
 pub mod openshell;
 
 pub const RULE_FILE: &str = "check.yml";
@@ -77,10 +79,15 @@ pub struct RawRun {
 /// Runs the checker on each file and returns the results in input order.
 /// An `Err` means the sandbox or runner failed, not that the rule failed.
 pub trait Backend {
+    /// Whether the backend runs the checker binary, which must then exist.
+    fn needs_checker(&self) -> bool {
+        true
+    }
+
     fn run(&self, spec: &ReplaySpec, files: &[PathBuf]) -> Result<Vec<RawRun>, String>;
 }
 
-/// Runs the checker on the host. No isolation: used by tests only.
+/// Runs the checker without limits: used by tests only. See [`host::Bounded`].
 pub struct LocalRunner;
 
 impl Backend for LocalRunner {
@@ -147,9 +154,9 @@ fn classify(run: &RawRun) -> Check {
     }
 }
 
-/// Checks the rule against the replay files. The checker must be a file on the host.
+/// Checks the rule against the replay files.
 pub fn replay(spec: &ReplaySpec, backend: &dyn Backend) -> Verdict {
-    if !spec.checker.is_file() {
+    if backend.needs_checker() && !spec.checker.is_file() {
         return Verdict::CouldNotRun(format!(
             "missing checker: {} is not a file",
             spec.checker.display()
@@ -171,14 +178,13 @@ pub fn replay(spec: &ReplaySpec, backend: &dyn Backend) -> Verdict {
     let mut rejected = Vec::new();
     for (index, run) in runs.iter().enumerate() {
         let expect_fired = index == 0;
+        let name = in_rule_dir(&files[index]);
         match classify(run) {
-            Check::CouldNotRun(reason) => {
-                return Verdict::CouldNotRun(format!("{}: {reason}", run.target))
-            }
+            Check::CouldNotRun(reason) => return Verdict::CouldNotRun(format!("{name}: {reason}")),
             Check::Fired(count) if !expect_fired => {
-                rejected.push(format!("{} fired ({count} matches)", run.target))
+                rejected.push(format!("{name} fired ({count} matches)"))
             }
-            Check::Clean if expect_fired => rejected.push(format!("{} did not fire", run.target)),
+            Check::Clean if expect_fired => rejected.push(format!("{name} did not fire")),
             _ => {}
         }
     }
@@ -187,6 +193,15 @@ pub fn replay(spec: &ReplaySpec, backend: &dyn Backend) -> Verdict {
     } else {
         Verdict::Rejected(rejected.join("; "))
     }
+}
+
+/// `fixtures/bad.py` or `corpus/ok.py`: the file as its rule directory names it.
+fn in_rule_dir(file: &Path) -> String {
+    let parts: Vec<String> = file
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
+    parts[parts.len().saturating_sub(2)..].join("/")
 }
 
 /// Builds the spec from a rule directory and runs the replay.

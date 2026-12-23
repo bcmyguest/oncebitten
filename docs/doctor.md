@@ -30,7 +30,8 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `post-edit <host>` | printed only for an installed host: the plugin runs post-edit (claude, codex), the hook is in the user or project file, or the host has no post-edit hook (cursor, opencode) | the host is installed without the hook | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |
 | `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | | the file is not a readable store, or a newer oncebitten wrote it |
-| `openshell` | `openshell status` exits 0 | the CLI is not on `PATH`, or the gateway does not answer | |
+| `replay` | `sandbox.runtime` is `local`: replays run on this machine | | |
+| `openshell` | `sandbox.runtime` is `openshell` (or `--gateway` is given) and `openshell status` exits 0 | the CLI is not on `PATH`, or the gateway does not answer | |
 | `<program>` | the first word of an active `native` rule's `command` is on `PATH` | it is not | |
 | `needs <id>` | every need of an active rule with `[needs]` is met: `model` program on `PATH`, each `network` entry accepts a TCP connection | a need is unmet; pre-push and check skip the rule, and `gate pr` exits 2 while it is unmet | |
 | `docker` | `docker` is on `PATH`; checked only when a proof needs a replay | it is not | |
@@ -49,8 +50,8 @@ A host counts as installed when its executable is on `PATH` or its user director
 | opencode | `opencode` | `~/.config/opencode` |
 | pi | `pi` | `~/.pi` |
 
-`--gateway` passes `--gateway-endpoint <endpoint>` to `openshell status`; without it the CLI uses its own gateway. OpenShell runs on Windows only inside WSL 2, so on Windows the `openshell` fix says to install WSL 2 and run OpenShell and oncebitten inside it. Replay needs OpenShell; `check` and `gate` do not.
+`--gateway` passes `--gateway-endpoint <endpoint>` to `openshell status`; without it the CLI uses its own gateway. OpenShell runs on Windows only inside WSL 2, so on Windows the `openshell` fix says to install WSL 2 and run OpenShell and oncebitten inside it. Only a project with `sandbox.runtime = "openshell"` needs OpenShell, and only to replay; `check` and `gate` never do.
 
-`oncebitten triage <id>` reports a missing OpenShell without `doctor`: when it drafts an unproven rule that replays in OpenShell (any engine but `steer`) and `openshell` is not on `PATH`, it prints one line on stderr, `openshell is not on PATH: this rule stays unproven until oncebitten replay runs it in OpenShell; see oncebitten doctor`. The check is a `PATH` lookup; it starts no process and capture does not run it.
+In a project with `sandbox.runtime = "openshell"`, `oncebitten triage <id>` reports a missing OpenShell without `doctor`: when it drafts an unproven rule that replays in OpenShell (any engine but `steer`) and `openshell` is not on `PATH`, it prints one line on stderr, `openshell is not on PATH: sandbox.runtime = "openshell", so this rule stays unproven until oncebitten replay runs it in OpenShell; see oncebitten doctor`. The check is a `PATH` lookup; it starts no process and capture does not run it.
 
 On Windows, `doctor` finds `pre-commit` and `openshell` through `PATH` and `PATHEXT`, so `.cmd` and `.exe` shims resolve.

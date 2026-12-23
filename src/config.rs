@@ -224,7 +224,10 @@ impl Default for Triggers {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Runtime {
+    /// Replay on this machine; accept local and OpenShell proofs.
     #[default]
+    Local,
+    /// Replay in OpenShell; accept OpenShell proofs only.
     Openshell,
 }
 
@@ -697,6 +700,15 @@ pub fn config_paths(inputs: &Inputs) -> Result<ConfigPaths> {
         user: user_config_path(&inputs.vars)?,
         project: project_config_path(&inputs.cwd),
     })
+}
+
+/// `sandbox.runtime` as the repository holding `dir` sees it.
+pub fn runtime_at(vars: &BTreeMap<String, String>, dir: &Path) -> Result<Runtime> {
+    let inputs = Inputs {
+        cwd: dir.to_path_buf(),
+        vars: vars.clone(),
+    };
+    Ok(load(&inputs)?.config.sandbox.runtime)
 }
 
 pub fn load(inputs: &Inputs) -> Result<Loaded> {
