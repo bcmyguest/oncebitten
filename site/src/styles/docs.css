@@ -1,7 +1,16 @@
 /* Starlight overrides: typeface and palette (tokens.css). */
 :root {
   --sl-font: 'DM Sans', system-ui, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, monospace;
   --sl-content-width: 46rem;
+  --sl-text-h1: 2.25rem;
+  --sl-text-h2: 1.625rem;
+  --sl-text-h3: 1.25rem;
+}
+
+/* The logo sits as close to the name as on the product page. */
+.site-title {
+  gap: 0.6rem;
 }
 
 /* SVG diagrams are drawn for a light canvas unless a dark twin exists. */

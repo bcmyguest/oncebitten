@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -115,12 +115,15 @@ pub fn pickup(
     triggers: &dyn Fn(&Path) -> Option<Triggers>,
 ) -> Result<Vec<Due>> {
     let worktrees = store.worktrees()?;
+    let queued: HashSet<String> = store.proposals()?.into_iter().map(|p| p.cluster).collect();
+    let by_id: HashMap<&str, &Cluster> = clusters.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut homes = HashMap::<&Path, Option<PathBuf>>::new();
     let mut out = Vec::new();
     for run in store.budget_skipped()? {
-        let Some(cluster) = clusters.iter().find(|c| c.id == run.cluster) else {
+        let Some(cluster) = by_id.get(run.cluster.as_str()) else {
             continue;
         };
-        if cluster.rejection.is_some() || store.proposal(&cluster.id)?.is_some() {
+        if cluster.rejection.is_some() || queued.contains(&cluster.id) {
             continue;
         }
         let Some(event) = cluster.occurrences.last().map(|o| &o.event) else {
@@ -131,7 +134,12 @@ pub fn pickup(
             .as_deref()
             .map(Path::new)
             .filter(|r| r.is_absolute())
-            .and_then(|path| home_repo(path, &worktrees));
+            .and_then(|path| {
+                homes
+                    .entry(path)
+                    .or_insert_with(|| home_repo(path, &worktrees))
+                    .clone()
+            });
         let Some(repo) = repo else {
             continue;
         };

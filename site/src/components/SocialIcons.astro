@@ -1,0 +1,24 @@
+---
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+import { withBase } from '../lib/url';
+---
+
+<a class="product-link" href={withBase('/')}>Product page</a>
+<Default />
+
+<style>
+  .product-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--c-ink);
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .product-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.3em;
+  }
+</style>

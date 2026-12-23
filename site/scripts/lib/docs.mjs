@@ -4,19 +4,18 @@
 import { posix } from 'node:path';
 
 /**
- * Every docs page, in sidebar order. `slug: ''` is the home page. `label` is
- * the sidebar text when it differs from `title`. Descriptions follow the
- * "Learn more" table in docs/index.md.
+ * Every docs page, in sidebar order, published under /docs/. `slug: ''` is the
+ * docs overview; the product page at / is src/pages/index.astro. `label` is the
+ * sidebar text when it differs from `title`.
  */
 export const PAGES = [
   {
     slug: '',
     source: 'docs/index.md',
     group: 'Start',
-    title: 'oncebitten',
+    title: 'oncebitten documentation',
     label: 'Overview',
-    description:
-      'oncebitten turns repeated agent mistakes into rules that git enforces: checks that run at pre-push, in CI and at PR creation.',
+    description: 'How oncebitten captures a mistake, drafts and proves a rule, and enforces it. Commands, rule format and settings.',
   },
   {
     slug: 'install',
@@ -26,95 +25,95 @@ export const PAGES = [
     description: 'Agent plugins, install scripts, CI and releases.',
   },
   {
-    slug: 'rules',
-    source: 'docs/rules.md',
-    group: 'Guides',
-    title: 'Rules',
-    description: 'Rule format, ids, overrides, lockfile, replay and commands.',
-  },
-  {
-    slug: 'gate',
-    source: 'docs/gate.md',
-    group: 'Guides',
-    title: 'Gate',
-    description: 'The pre-push and pull request gate, proofs and the baseline.',
-  },
-  {
-    slug: 'lsp',
-    source: 'docs/lsp.md',
-    group: 'Guides',
-    title: 'Live rule checks',
-    description: 'Rule findings back to the agent after each edit: the post-edit hook and the opt-in language server.',
-  },
-  {
     slug: 'capture',
     source: 'docs/capture.md',
-    group: 'Guides',
+    group: 'Learn from mistakes',
     title: 'Signal capture',
     description: 'Signals, host support and hook install.',
   },
   {
     slug: 'evidence',
     source: 'docs/evidence.md',
-    group: 'Guides',
+    group: 'Learn from mistakes',
     title: 'Evidence',
     description: 'Clusters, independent counts, provenance and rejections.',
   },
   {
     slug: 'triage',
     source: 'docs/triage.md',
-    group: 'Guides',
+    group: 'Learn from mistakes',
     title: 'Triage',
     description: 'One-shot host verdicts on an evidence cluster, hooks-off proof and host support.',
   },
   {
-    slug: 'review-comments',
-    source: 'docs/review-comments.md',
-    group: 'Guides',
-    title: 'Review comments',
-    description: 'Recurring review comment themes as evidence and rule proposals.',
-  },
-  {
-    slug: 'suggest',
-    source: 'docs/suggest.md',
-    group: 'Guides',
-    title: 'Suggest',
-    description: 'A read-only agent proposes rules for written guidance no rule enforces.',
-  },
-  {
-    slug: 'corrections',
-    source: 'docs/corrections.md',
-    group: 'Guides',
-    title: 'Corrections',
-    description: 'Corrections mined from commit history as evidence and rule proposals.',
-  },
-  {
     slug: 'proposals',
     source: 'docs/proposals.md',
-    group: 'Guides',
+    group: 'Learn from mistakes',
     title: 'Proposals',
     description: 'Rules triage drafts, their proofs, and accepting or rejecting them.',
   },
   {
-    slug: 'stats',
-    source: 'docs/stats.md',
-    group: 'Guides',
-    title: 'Stats',
-    description: 'The capture-to-rule funnel per mistake class, read-only.',
+    slug: 'review-comments',
+    source: 'docs/review-comments.md',
+    group: 'Learn from mistakes',
+    title: 'Review comments',
+    description: 'Recurring review comment themes as evidence and rule proposals.',
+  },
+  {
+    slug: 'corrections',
+    source: 'docs/corrections.md',
+    group: 'Learn from mistakes',
+    title: 'Corrections',
+    description: 'Corrections mined from commit history as evidence and rule proposals.',
+  },
+  {
+    slug: 'suggest',
+    source: 'docs/suggest.md',
+    group: 'Learn from mistakes',
+    title: 'Suggest',
+    description: 'A read-only agent proposes rules for written guidance no rule enforces.',
+  },
+  {
+    slug: 'rules',
+    source: 'docs/rules.md',
+    group: 'Write rules',
+    title: 'Rules',
+    description: 'Rule format, ids, overrides, lockfile, replay and commands.',
   },
   {
     slug: 'steer',
     source: 'docs/steer.md',
-    group: 'Guides',
+    group: 'Write rules',
     title: 'Steer rules',
     description: 'Guidance and denials for lessons git cannot see, per-host support.',
   },
   {
     slug: 'lifecycle',
     source: 'docs/lifecycle.md',
-    group: 'Guides',
+    group: 'Write rules',
     title: 'Rule lifecycle',
     description: 'Exceptions, retire and rollback.',
+  },
+  {
+    slug: 'gate',
+    source: 'docs/gate.md',
+    group: 'Enforce',
+    title: 'Gate',
+    description: 'The pre-push and pull request gate, proofs and the baseline.',
+  },
+  {
+    slug: 'lsp',
+    source: 'docs/lsp.md',
+    group: 'Enforce',
+    title: 'Live rule checks',
+    description: 'Rule findings back to the agent after each edit: the post-edit hook and the opt-in language server.',
+  },
+  {
+    slug: 'configuration',
+    source: 'docs/configuration.md',
+    group: 'Reference',
+    title: 'Configuration',
+    description: 'Settings, precedence and the files they come from.',
   },
   {
     slug: 'doctor',
@@ -124,11 +123,11 @@ export const PAGES = [
     description: 'Read-only checks of the installation and the repository.',
   },
   {
-    slug: 'configuration',
-    source: 'docs/configuration.md',
+    slug: 'stats',
+    source: 'docs/stats.md',
     group: 'Reference',
-    title: 'Configuration',
-    description: 'Settings, precedence and the files they come from.',
+    title: 'Stats',
+    description: 'The capture-to-rule funnel per mistake class, read-only.',
   },
   {
     slug: 'roadmap',
@@ -185,11 +184,11 @@ export function mapProse(md, fn) {
  * @param {string} md
  * @param {object} ctx
  * @param {string} ctx.sourcePath repo-relative path of the source file, e.g. docs/a.md
- * @param {Map<string, string>} ctx.published repo-relative source path -> slug ('' is the home page)
+ * @param {Map<string, string>} ctx.published repo-relative source path -> slug ('' is the docs overview)
  * @param {(repoPath: string) => 'file' | 'dir' | null} ctx.kindOf
  * @param {string} ctx.repoUrl
  * @param {string} ctx.branch
- * @param {string} [ctx.toRoot] relative path from the page to the site root: '../' for /slug/, './' for the home page
+ * @param {string} [ctx.toRoot] relative path from the page to the docs root: '../' for /docs/slug/, './' for the overview
  */
 export function rewriteLinks(md, { sourcePath, published, kindOf, repoUrl, branch, toRoot = '../' }) {
   const dir = posix.dirname(sourcePath);
