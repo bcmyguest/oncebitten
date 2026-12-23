@@ -106,7 +106,7 @@ An agent cannot turn on a rule by itself. `accept` exits 2 unless one of these h
 
 The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
 
-This stops an agent that accepts its own rule through its tools. It is no sandbox: an agent that runs a script in a terminal of its own with those variables unset passes for a person, and a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
+This stops an agent from turning a rule on in passing. It does not stop an agent set on getting around it: an agent that runs a script in a terminal of its own with those variables unset passes for a person, and a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
 
 ## Possible duplicates
 
