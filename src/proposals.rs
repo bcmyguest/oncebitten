@@ -90,10 +90,11 @@ fn session_trigger_on(class: &str, triggers: &Triggers) -> bool {
     }
 }
 
-/// Clusters a budget skip left behind, in `repo`, oldest skip first. A cluster
+/// Clusters a budget skip left behind, in every repository, oldest skip first. A cluster
 /// qualifies while its latest `triage_runs` row is `skipped: budget` and it
-/// has no proposal or rejection yet. Each due item carries the skip's host.
-pub fn pickup(store: &Store, repo: &Path, triggers: &Triggers) -> Result<Vec<Due>> {
+/// has no proposal or rejection yet. `triggers` gives a repository's setting, or
+/// `None` when it starts nothing. Each due item carries the skip's host.
+pub fn pickup(store: &Store, triggers: &dyn Fn(&Path) -> Option<Triggers>) -> Result<Vec<Due>> {
     let clusters = evidence::load(store)?;
     let mut out = Vec::new();
     for run in store.budget_skipped()? {
@@ -101,9 +102,6 @@ pub fn pickup(store: &Store, repo: &Path, triggers: &Triggers) -> Result<Vec<Due
             continue;
         };
         if cluster.rejection.is_some() || store.proposal(&cluster.id)?.is_some() {
-            continue;
-        }
-        if !session_trigger_on(cluster.class, triggers) {
             continue;
         }
         let Some(event) = cluster.occurrences.last().map(|o| &o.event) else {
@@ -115,12 +113,15 @@ pub fn pickup(store: &Store, repo: &Path, triggers: &Triggers) -> Result<Vec<Due
             .map(Path::new)
             .filter(|r| r.is_absolute())
             .and_then(config::repo_root);
-        if event_repo.as_deref() != Some(repo) {
+        let Some(repo) = event_repo else {
+            continue;
+        };
+        if !triggers(&repo).is_some_and(|on| session_trigger_on(cluster.class, &on)) {
             continue;
         }
         out.push(Due {
             cluster: cluster.id.clone(),
-            repo: repo.to_path_buf(),
+            repo,
             host: run.host.unwrap_or_default(),
         });
     }

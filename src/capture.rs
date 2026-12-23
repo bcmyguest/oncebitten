@@ -271,7 +271,8 @@ fn start_background_triage(
     let mut due = crate::proposals::due_gated(&store, event_id, triggers)?;
     if let Some(repo) = store.event_repo(event_id)?.as_deref().map(Path::new) {
         if let Some(root) = config::repo_root(repo) {
-            let mut picked = crate::proposals::pickup(&store, &root, triggers)?;
+            let mut picked =
+                crate::proposals::pickup(&store, &|repo| (repo == root).then(|| triggers.clone()))?;
             picked.retain(|p| !due.iter().any(|d| d.cluster == p.cluster));
             picked.append(&mut due);
             due = picked;

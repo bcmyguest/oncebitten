@@ -71,14 +71,13 @@ fn a_skipped_cluster_is_picked_up_again_for_its_repo_only() {
     store
         .record_triage(&cluster, Some("codex"), 5, TriageOutcome::SkippedBudget)
         .unwrap();
-    let picked = proposals::pickup(&store, &repo, &Triggers::default()).unwrap();
+    let picked = proposals::pickup(&store, &|_| Some(Triggers::default())).unwrap();
     assert_eq!(picked.len(), 1);
     assert_eq!(picked[0].cluster, cluster);
+    assert_eq!(picked[0].repo, repo);
 
-    let other = dir.path().join("other");
-    assert!(proposals::pickup(&store, &other, &Triggers::default())
-        .unwrap()
-        .is_empty());
+    let elsewhere = |root: &Path| (root != repo).then(Triggers::default);
+    assert!(proposals::pickup(&store, &elsewhere).unwrap().is_empty());
 }
 
 #[test]
@@ -100,7 +99,7 @@ fn a_skipped_cluster_is_not_picked_up_once_a_later_run_starts() {
     store
         .record_triage(&cluster, Some("codex"), 6, TriageOutcome::Started)
         .unwrap();
-    assert!(proposals::pickup(&store, &repo, &Triggers::default())
+    assert!(proposals::pickup(&store, &|_| Some(Triggers::default()))
         .unwrap()
         .is_empty());
 }
