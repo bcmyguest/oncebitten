@@ -13,6 +13,7 @@ use crate::capture::PROMPT_SOURCE_ENV;
 use crate::config::{self, Inputs};
 use crate::engine::{astgrep, Outcome};
 use crate::evidence;
+use crate::lifecycle;
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::replay::Verdict;
@@ -77,6 +78,8 @@ pub struct Request {
     /// More examples that must stay clean.
     pub clean: Vec<String>,
     pub id: Option<String>,
+    /// The active rule that goes when a person accepts this one.
+    pub replaces: Option<String>,
 }
 
 /// A queued draft: its proposal id and whether a replay proof stands.
@@ -223,6 +226,9 @@ fn wider_command(request: &Request) -> Option<String> {
     if let Some(id) = &request.id {
         words.extend(["--id", id]);
     }
+    if let Some(rule) = &request.replaces {
+        words.extend(["--replaces", rule]);
+    }
     words.push("--wider");
     shlex::try_join(words).ok()
 }
@@ -238,18 +244,31 @@ pub fn queue(
     now: i64,
 ) -> Result<Queued> {
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let draft = build(request)?;
+    let replaces = match &request.replaces {
+        Some(name) => Some(lifecycle::replaceable(inputs, name).map_err(proposals::failure_error)?),
+        None => None,
+    };
+    let mut draft = build(request)?;
+    if replaces.is_some() && request.id.is_none() {
+        let id = free_id(store, inputs, &repo, &draft)?;
+        draft = build(&Request {
+            id: Some(id),
+            ..request.clone()
+        })?;
+    }
     draft.validate()?;
     test(&draft)?;
-    let name = format!("{} in {}", draft.id, proposals::repo_key(&repo));
-    let engine = suggest::engine_name(draft.engine);
-    let proposal = evidence::cluster_id(SUGGESTION, &engine, &name);
+    let (name, proposal) = proposal_of(&repo, &draft, &draft.id);
     if let Some(row) = store.proposal(&proposal)? {
         if row.state != State::Waiting {
             bail!(
-                "`{}` is already {} as {proposal}; name this one with --id",
+                "`{}` is already {} as {proposal}; name this one with --id{}",
                 draft.id,
-                row.state.as_str()
+                row.state.as_str(),
+                match row.state {
+                    State::Accepted => ", or change that rule with --replaces",
+                    _ => "",
+                }
             );
         }
         if row.target.is_some() || row.commit.is_some() {
@@ -271,10 +290,38 @@ pub fn queue(
         root_cause: draft.description.clone(),
         draft: &draft,
     };
+    // Before the proposal exists, so nobody can accept it without the link.
+    store.set_replaces(&proposal, replaces.as_deref())?;
     match suggest::record_entry(store, inputs, &repo, &entry, prove, now)? {
         (proposal, Recorded::Proposed { proven }) => Ok(Queued { proposal, proven }),
         (proposal, other) => bail!("{proposal} was not queued: {other:?}"),
     }
+}
+
+/// The name a draft is recorded under, and its proposal id.
+fn proposal_of(repo: &Path, draft: &Draft, id: &str) -> (String, String) {
+    let name = format!("{id} in {}", proposals::repo_key(repo));
+    let engine = suggest::engine_name(draft.engine);
+    let proposal = evidence::cluster_id(SUGGESTION, &engine, &name);
+    (name, proposal)
+}
+
+/// The draft's id, or with `-2`, `-3` and so on when a rule or a decided proposal has it.
+fn free_id(store: &Store, inputs: &Inputs, repo: &Path, draft: &Draft) -> Result<String> {
+    let loaded = proposals::load_rules(inputs)?;
+    let later = (2..).map(|number| format!("{}-{number}", draft.id));
+    for id in std::iter::once(draft.id.clone()).chain(later) {
+        let free = match store.proposal(&proposal_of(repo, draft, &id).1)? {
+            Some(row) => {
+                row.state == State::Waiting && row.target.is_none() && row.commit.is_none()
+            }
+            None => loaded.iter().all(|entry| entry.rule.id != id),
+        };
+        if free {
+            return Ok(id);
+        }
+    }
+    unreachable!("the numbers do not end")
 }
 
 /// The rule `request` describes, still untested.

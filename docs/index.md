@@ -38,7 +38,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 
 - [Rules](rules.md): format, ids, overrides, lockfile, replay and commands.
 - [Steer rules](steer.md): guidance and denials for lessons git cannot see, with support per host.
-- [Rule lifecycle](lifecycle.md): exceptions, retire and rollback.
+- [Rule lifecycle](lifecycle.md): exceptions, changing a rule, retire and rollback.
 
 ## Commands
 

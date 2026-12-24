@@ -44,6 +44,9 @@ struct Grant {
     deny: bool,
     ts: i64,
     secret_sha256: String,
+    /// The rule that goes on a yes.
+    #[serde(default)]
+    replaces: Option<String>,
 }
 
 /// Adds to `decision` what an agent's `proposals accept` needs: a question to
@@ -96,17 +99,18 @@ pub fn review(
         let Some(dir) = row.dir.as_deref() else {
             continue;
         };
+        let replaces = store.replaces(&id)?;
+        let shown = preview(&row, deny, replaces.as_deref())?;
         let grant = Grant {
             dir_sha256: proof::dir_hash(dir)?,
             deny,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
+            replaces,
         };
         write_grant(&path, &id, &grant)?;
         asked = true;
-        decision
-            .ask
-            .push(format!("Turn this rule on?\n{}", preview(&row, deny)?));
+        decision.ask.push(format!("Turn this rule on?\n{shown}"));
     }
     if !asked {
         return Ok(None);
@@ -122,6 +126,7 @@ pub fn require(
     inputs: &Inputs,
     row: &ProposalRow,
     deny: bool,
+    replaces: Option<&str>,
     terminal: bool,
     now: i64,
 ) -> Result<()> {
@@ -136,7 +141,8 @@ pub fn require(
             let file = grant_path(&path, &row.cluster);
             std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
             let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
-            if fresh && grant.deny == deny && grant.dir_sha256 == proof::dir_hash(dir)? {
+            let same = grant.deny == deny && grant.replaces.as_deref() == replaces;
+            if fresh && same && grant.dir_sha256 == proof::dir_hash(dir)? {
                 return Ok(());
             }
         }
@@ -167,8 +173,8 @@ pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
 }
 
 /// What a person needs to judge a rule: its sentence, its two examples and
-/// what it already finds here.
-pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
+/// what it already finds here, and the rule it `replaces`.
+pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<String> {
     let dir = row
         .dir
         .as_deref()
@@ -190,6 +196,9 @@ pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
             lines.insert(2, format!("matches: {command}"));
         }
     }
+    if let Some(old) = replaces {
+        lines.insert(2, replaces_line(old));
+    }
     if let Some(found) = &row.hits {
         lines.push(format!("already here: {}", hits::summary_text(found)));
         lines.extend(found.samples.iter().map(|sample| format!("  {sample}")));
@@ -199,6 +208,10 @@ pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
         lines.push(format!("not proven: {why}"));
     }
     Ok(lines.join("\n"))
+}
+
+pub fn replaces_line(old: &str) -> String {
+    format!("replaces: {old}, which is retired on your yes")
 }
 
 /// The id and `--deny` flag of each `oncebitten proposals accept` in `command`.

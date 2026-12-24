@@ -344,6 +344,9 @@ struct DraftExamples {
     /// Rule name (default: from the sentence)
     #[arg(long)]
     id: Option<String>,
+    /// An active rule to change: it is retired when a person accepts this one
+    #[arg(long, value_name = "RULE")]
+    replaces: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1075,6 +1078,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         fixed: examples.fixed,
         clean: examples.clean,
         id: examples.id,
+        replaces: examples.replaces,
     };
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
@@ -1082,7 +1086,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    println!("{}", approval::preview(&row, blocks_command)?);
+    let replaces = store.replaces(&row.cluster)?;
+    println!(
+        "{}",
+        approval::preview(&row, blocks_command, replaces.as_deref())?
+    );
     let flag = if blocks_command { " --deny" } else { "" };
     let tried = match &row.dir {
         Some(dir) => drafting::tried(&rule::load_rule(dir)?, &request),
@@ -1718,7 +1726,15 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
 
     let row = proposals::find(store, id)?;
     let terminal = std::io::stdin().is_terminal();
-    approval::require(inputs, &row, deny, terminal, now_millis()?)?;
+    let replaces = store.replaces(&row.cluster)?;
+    approval::require(
+        inputs,
+        &row,
+        deny,
+        replaces.as_deref(),
+        terminal,
+        now_millis()?,
+    )?;
     let typed = approval::no_person(inputs, terminal).is_none();
     let deny = deny || (typed && asks_to_block(&row)?);
     let repo = PathBuf::from(row.repo);
@@ -1734,6 +1750,7 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         vars: inputs.vars.clone(),
     };
     let qualified = qualified_id(&in_repo, &dir)?;
+    let replaced = replaces.map(|old| (lifecycle::replace(&in_repo, &old, &qualified), old));
     match gate::baseline_rule(&in_repo, &qualified) {
         Ok(path) => {
             let rule = rule::load_rule(&dir)?;
@@ -1746,10 +1763,27 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
             if rule.may_block() || rule.effect() == Effect::Warns {
                 println!("to make it block, run in your own terminal: oncebitten rules promote {qualified}");
             }
-            Ok(())
+            replaced.map_or(Ok(()), |(result, old)| report_replaced(result, &old))
         }
         Err(failure) => exit_could_not_run(failure),
     }
+}
+
+fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Result<()> {
+    match result {
+        Ok(None) => {}
+        Ok(Some(file)) => {
+            println!("retired {old}: {}", file.display());
+            if !old.starts_with(baseline::LOCAL_PREFIX) {
+                println!("{old} is shared: commit its rule.toml, and share the new rule with oncebitten proposals deliver");
+            }
+        }
+        Err(failure) => {
+            eprintln!("the new rule is on, and {old} is still on too; retire it: oncebitten rules retire {old} --reason \"<why>\"");
+            exit_could_not_run(failure)
+        }
+    }
+    Ok(())
 }
 
 /// Asks whether a waiting rule that can refuse a command should; no question for any other rule.
@@ -2024,6 +2058,9 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
     println!("{}", proposal_line(&row));
+    if let (State::Waiting, Some(old)) = (row.state, store.replaces(&row.cluster)?) {
+        println!("{}", approval::replaces_line(&old));
+    }
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
     }

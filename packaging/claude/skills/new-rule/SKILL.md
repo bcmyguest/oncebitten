@@ -31,7 +31,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 - `--wider` also blocks the same tool's other spellings, such as `npm i` and `npm add`. Draft without it first: the output lists what is not blocked and prints the wider command. Run that when the user's sentence clearly means every spelling, and say so; otherwise ask.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
 
-The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft.
+The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft. To change a rule that is already on, draft the new version with `--replaces <rule>`: the user's yes turns it on and retires the old one.
 
 Done when it prints the rule and `oncebitten proposals accept <id>`.
 

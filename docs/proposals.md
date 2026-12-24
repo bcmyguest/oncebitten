@@ -21,6 +21,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
 | `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
+| `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
