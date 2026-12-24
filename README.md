@@ -26,6 +26,16 @@ oncebitten setup             # hooks for every agent host found, presets, pre-pu
 
 `setup` prints its plan and asks once before writing; `--dry-run` writes nothing and `--yes` skips the question. For each agent host it finds (claude, codex, copilot, cursor, opencode, pi) it installs the capture, steer and post-edit hooks that the host's oncebitten plugin does not already run, at user scope. Inside a git repository it also enables the presets `oncebitten init` picks, adds the oncebitten gate hook to `.pre-commit-config.yaml` and installs the pre-push hook with prek or pre-commit. A second run changes nothing. Details: [docs/install.md](docs/install.md#setup).
 
+### Learn from your review agent
+
+If CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot reviews your pull requests, oncebitten can turn what it keeps repeating into rules. `setup` finds the agent by its past comments. To choose it yourself:
+
+```sh
+oncebitten review-agent coderabbit   # or claude, codex, bugbot, copilot, none
+```
+
+It shows how many past comments it found and which of them repeat. No model runs, and no rule is active until you accept it. It needs GitHub and a signed-in `gh`. Review agents seldom use the same words twice, so many repositories get no draft at first. Details: [docs/review-comments.md](docs/review-comments.md#your-review-agent).
+
 ### Agent plugins
 
 The plugins are the other route: each downloads the release binary on first use and checks its SHA-256. Install one per host; `oncebitten setup` then adds only the hooks it lacks.
@@ -124,6 +134,7 @@ oncebitten hooks install --host claude --scope user   # capture, steer and post-
 oncebitten hooks uninstall --host claude --scope user
 oncebitten evidence list          # mistake clusters seen in 2+ sessions, or stated once
 oncebitten evidence reject <id> --reason "one-off"
+oncebitten review-agent [name]    # learn from the review agent you already use
 oncebitten review-comments <pr>   # recurring review comment themes become proposals
 oncebitten review-comments [--since 30d] [--limit N]   # harvest closed PRs (comments and commit corrections) since the last harvest
 oncebitten suggest [--dry-run]    # a read-only agent proposes rules for guidance and code conventions no rule enforces

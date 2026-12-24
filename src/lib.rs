@@ -35,6 +35,7 @@ pub mod proof;
 pub mod proposals;
 pub mod registry;
 pub mod replay;
+pub mod review_agent;
 pub mod reviews;
 pub mod rule;
 pub mod rules;

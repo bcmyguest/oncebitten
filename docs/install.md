@@ -13,7 +13,7 @@ No route needs a Rust toolchain. Every release on GitHub carries `oncebitten-<ta
 Once `oncebitten` is on `PATH` ([Command line](#command-line)), one command installs everything else:
 
 ```sh
-oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
+oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>]... [--scope user|project]
 ```
 
 | Step | What `setup` does |
@@ -24,6 +24,7 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
 | Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. |
 | Gate hook | Adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
 | Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, or when the install fails, the last line of the output says that pushes from this machine are not checked and gives the command to run. A pre-push hook that prek or pre-commit wrote, or that calls `oncebitten gate`, counts as installed; `core.hooksPath` is followed. |
+| Review agent | Looks for CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot among the newest 300 line comments on GitHub, and sets `reviews.agents` in `.oncebitten/config.toml` to those it finds. `--review-agent <name>` picks one, `--review-agent none` declines. A config that already sets the key is left alone. Without a signed-in `gh` it says so and the other steps go on. See [review-comments.md](review-comments.md#your-review-agent). |
 
 Outside a git repository `setup` does the host steps only and says so. It ends with the next steps: `oncebitten doctor`, then seeding rules with `oncebitten corrections --history` and `oncebitten review-comments`.
 

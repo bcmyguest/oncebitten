@@ -64,6 +64,7 @@ mod registry;
 mod replay;
 mod replay_host;
 mod replay_openshell;
+mod review_agent;
 mod review_comments;
 mod review_harvest;
 mod rule;

@@ -379,6 +379,13 @@ impl Default for Suggest {
     }
 }
 
+/// Whose review comments become rule drafts, next to people's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Reviews {
+    pub agents: Vec<crate::review_agent::Agent>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
@@ -392,6 +399,7 @@ pub struct Config {
     pub judge: Judge,
     pub corrections: Corrections,
     pub suggest: Suggest,
+    pub reviews: Reviews,
 }
 
 impl Config {
