@@ -1,10 +1,11 @@
 use oncebitten::shell;
 use oncebitten::spellings::{try_on, Drafted, Tried};
-use oncebitten::triage::draft::{command_trigger, default_trigger};
+use oncebitten::triage::draft::{command_trigger, default_trigger, trigger_for};
 use regex::Regex;
 
 fn tried(bad: &str, allowed: &[&str], regex: &str, written: bool) -> Tried {
     try_on(&Drafted {
+        sentence: "",
         regex,
         written,
         bad,
@@ -17,6 +18,7 @@ fn tried(bad: &str, allowed: &[&str], regex: &str, written: bool) -> Tried {
 fn by_default(bad: &str, allowed: &[&str]) -> (Tried, String) {
     let regex = default_trigger(bad, allowed);
     let tried = try_on(&Drafted {
+        sentence: "",
         regex: &regex,
         written: false,
         bad,
@@ -377,12 +379,13 @@ fn a_harmless_command_the_rule_also_blocks_is_named_and_the_wider_rule_leaves_it
     for (bad, harmless) in [
         ("git checkout .", "git checkout main"),
         ("git restore .", "git restore --staged ."),
-        ("docker system prune", "docker system df"),
     ] {
         let tried = tried(bad, &["git stash"], &command_trigger(bad), false);
         assert!(tried.harmless.contains(&harmless.to_owned()), "{tried:?}");
         assert_blocks(&tried.wider.unwrap(), &[bad], &[harmless]);
     }
+    let bad = "docker system prune";
+    assert_blocks(&command_trigger(bad), &[bad], &["docker system df"]);
 }
 
 #[test]
@@ -543,4 +546,281 @@ fn an_allowed_form_keeps_the_default_to_what_was_typed() {
     let (tried, regex) = by_default(bad, &["git push -f origin main"]);
     assert_eq!(regex, command_trigger(bad));
     assert_eq!(tried.wider, None);
+}
+
+#[test]
+fn a_rule_a_newcomer_writes_blocks_what_does_the_same_and_no_neighbour() {
+    for (sentence, bad, fixed, blocked, left_alone) in [
+        (
+            "Never git add everything",
+            "git add .",
+            "git add src/main.rs",
+            &[
+                "git stage .",
+                "git add *",
+                "git add '*'",
+                "git add $PWD",
+                "git add \"${PWD}\"",
+                "git add \"$(pwd)\"",
+                "git add `pwd`",
+                "git add :/",
+                "git add -vA",
+                "git add --no-ignore-removal",
+                "git add src . 2>&1",
+            ][..],
+            &[
+                "git add '*.rs'",
+                "git add src/*",
+                "git add $PWD/a.rs",
+                "git add -u",
+                "git add -n .",
+                "git add . --dry-run",
+                "git add -p .",
+                "git add .gitignore",
+                "git commit -m 'git add .'",
+                "echo git add .",
+            ][..],
+        ),
+        (
+            "Never run npm install",
+            "npm install left-pad",
+            "pnpm add left-pad",
+            &["npm in x", "npm ins x", "npm it", "npm install-test x"],
+            &["npm ci", "npm init", "npm view install", "npm run install"],
+        ),
+        (
+            "Never run yarn add",
+            "yarn add lodash",
+            "pnpm add lodash",
+            &["yarn global add x"],
+            &["yarn global list", "yarn run add"],
+        ),
+        (
+            "Never run pip install",
+            "pip install requests",
+            "uv add requests",
+            &["py -m pip install x", "uv run pip install x"],
+            &["uv run pytest", "uv add x", "pip list"],
+        ),
+        (
+            "Never edit .env",
+            "sed -i s/a/b/ .env",
+            "cat .env",
+            &[
+                "echo A=1 >> .env",
+                "echo A=1 | tee -a web/.env",
+                "cp x .env",
+                "vim .env",
+                "cat a b > .env",
+            ],
+            &[
+                "sed -i s/a/b/ README.md",
+                "sed -i s/.env/x/ README.md",
+                "sed -n 1p .env",
+                "sed -i s/a/b/ .env.example",
+                "cp .env x",
+                "cat .env > x",
+                "echo 'x > .env'",
+            ],
+        ),
+        (
+            "Never use sed -i",
+            "sed -i s/a/b/ .env",
+            "cat .env",
+            &["sed -i s/a/b/ README.md"],
+            &["echo A=1 >> .env"],
+        ),
+        (
+            "Never git checkout .",
+            "git checkout .",
+            "git stash",
+            &[
+                "git checkout *",
+                "git checkout -- '*'",
+                "git restore $PWD",
+                "git checkout -q -- \"$(pwd)\"",
+            ],
+            &[
+                "git checkout -p .",
+                "git checkout -b fix.",
+                "git checkout -- '*.rs'",
+                "git restore src/*",
+            ],
+        ),
+        (
+            "Never use --no-verify",
+            "git commit --no-verify -m wip",
+            "git commit -m wip",
+            &["git commit --no-verif -m wip"],
+            &[
+                "git commit --no-verbose",
+                "git commit -m 'never use --no-verify'",
+            ],
+        ),
+        (
+            "Never chmod 777",
+            "chmod 777 run.sh",
+            "chmod 755 run.sh",
+            &[
+                "chmod -R 777 .",
+                "chmod 0777 a",
+                "chmod a+rwx a",
+                "chmod ugo=rwx a",
+            ],
+            &[
+                "chmod -R 755 .",
+                "chmod +x a",
+                "chmod u+rwx a",
+                "chmod 644 777",
+                "chmod +rwx a",
+            ],
+        ),
+        (
+            "Never use `systemctl --user restart X`",
+            "systemctl --user restart X",
+            "systemctl --user status X",
+            &[
+                "systemctl --user restart other",
+                "systemctl restart --user X",
+                "systemctl --user --no-block restart X",
+            ],
+            &[
+                "systemctl --user show X",
+                "systemctl --user is-active X",
+                "systemctl --user status restart",
+                "systemctl status X",
+            ],
+        ),
+        (
+            "Never push main",
+            "git push origin main",
+            "git push origin feature/x",
+            &[
+                "git push -u origin main",
+                "git push origin HEAD:main",
+                "git push origin +dev:refs/heads/main",
+                "git push origin --delete main",
+                "git -C web push upstream main --tags",
+                "git push origin main 2>&1",
+            ],
+            &[
+                "git push",
+                "git push origin feature/main-menu",
+                "git push origin main:dev",
+                "git push origin main-2",
+                "git push --dry-run origin main",
+                "git push -n origin main",
+                "git fetch origin main",
+                "git commit -m 'git push origin main'",
+            ],
+        ),
+        (
+            "Never run npm run deploy",
+            "npm run deploy",
+            "npm run build",
+            &["npm run-script deploy", "npm run deploy -- --prod"],
+            &["npm run deploy:dry", "npm run test deploy"],
+        ),
+        (
+            "Never merge a pull request yourself",
+            "gh pr merge 12",
+            "gh pr view 12",
+            &["gh -R a/b pr merge", "gh pr merge --squash 3"],
+            &["gh pr list", "gh pr view merge"],
+        ),
+        (
+            "Never delete the prod namespace",
+            "kubectl delete ns prod",
+            "kubectl get ns",
+            &["kubectl --context a delete namespace prod --wait=false"],
+            &["kubectl delete ns dev", "kubectl get ns prod"],
+        ),
+        (
+            "Never restart nginx",
+            "sudo systemctl restart nginx",
+            "systemctl status nginx",
+            &["systemctl restart nginx"],
+            &["systemctl restart postgres"],
+        ),
+        (
+            "Never run make deploy",
+            "make -j4 deploy",
+            "make test",
+            &["make deploy"],
+            &["make -j4 test", "make -j4"],
+        ),
+    ] {
+        let regex = trigger_for(sentence, bad, &[fixed]);
+        assert_blocks(&regex, &[bad], &[fixed]);
+        assert_blocks(&regex, blocked, left_alone);
+    }
+}
+
+#[test]
+fn a_word_the_allowed_example_lacks_tells_the_commands_apart() {
+    for (bad, allowed, blocked, left_alone) in [
+        (
+            "npm install left-pad",
+            "npm install zod",
+            &["npm install -D left-pad"][..],
+            &["npm install x"][..],
+        ),
+        (
+            "docker run -it --privileged a",
+            "docker run -it a",
+            &["docker run --privileged -it b"],
+            &["docker run -it --rm b"],
+        ),
+        (
+            "cargo publish",
+            "cargo publish --dry-run",
+            &["cargo +nightly publish"],
+            &["cargo publish --dry-run -p a"],
+        ),
+    ] {
+        let regex = default_trigger(bad, &[allowed]);
+        assert_blocks(&regex, &[bad], &[allowed]);
+        assert_blocks(&regex, blocked, left_alone);
+    }
+}
+
+#[test]
+fn a_command_to_a_similar_end_is_named_with_the_difference() {
+    let related = |bad: &str| {
+        let tried = by_default(bad, &["true"]).0.related.into_iter();
+        tried
+            .map(|(form, why)| format!("{form}: {why}"))
+            .collect::<Vec<_>>()
+    };
+    for (bad, line) in [
+        (
+            "git add .",
+            "git add -u: it stages only files git already tracks",
+        ),
+        (
+            "git add -A",
+            "git commit -a: it stages only files git already tracks",
+        ),
+        ("npm i x", "npm ci: it installs what the lockfile says"),
+        (
+            "rm -rf build",
+            "rm -r build: it asks before it deletes a protected file",
+        ),
+        ("chmod 777 a", "chmod +rwx run.sh: the umask still applies"),
+        (
+            "terraform apply",
+            "tofu apply: another tool: needs a rule of its own",
+        ),
+        (
+            "systemctl --user restart a",
+            "systemctl --user stop a: another command: needs a rule of its own",
+        ),
+    ] {
+        assert!(
+            related(bad).contains(&line.to_owned()),
+            "{:?}",
+            related(bad)
+        );
+    }
+    assert_eq!(related("git add a.rs"), Vec::<String>::new());
 }

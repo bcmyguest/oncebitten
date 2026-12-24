@@ -61,15 +61,28 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 | Command | Forms it tries |
 |---|---|
 | `pip`, `npm`, `npx`, `yarn`, `pnpm` | other names of the program and the subcommand (`pip3`, `npm i`); not the short or long form of a flag such as `-g`, and it says so |
+| `git add .`, `-A`, `--all` | each other, `git stage .`, `./`, `:/`, `*`, `$PWD`, `$(pwd)`; `git add '*.rs'` and `git add src/*` stay allowed |
+| `git push origin main`, when the rule names the branch | `-u`, `HEAD:main`, `+main`, `HEAD:refs/heads/main`, `--delete main`; not a plain `git push`, because a rule reads the command and not the branch you are on |
 | `git push --force` | `-f`, `-f` in a cluster such as `-uf`, the flag last, `+ref` |
 | `git reset --hard` | the flag before and after the commit; it has no short form |
 | `git clean -f`, `-fd`, `-fx`, `-fdx` | `--force`, any order and cluster, and the same with more flags, so `-fd` also blocks `-fdx` but not the reverse; a dry run, `-nfd` or `-f -n`, stays allowed |
 | `git commit --no-verify` | `-n`, `-nm`, `-anm`, the flag last |
+| `chmod 777` | `-R`, `0777`, `a+rwx`, `ugo+rwx`, `a=rwx` |
+| `curl … \| sh` | `wget`, other shells, `2>&1 \|`, `\|&`; not `bash <(curl …)` or a download that is run later |
+| an edit of a file the rule names, such as `sed -i … .env` | `>`, `>>`, `tee`, `cp`, `mv`, `truncate`, an editor |
 | `rm -rf` | `-fr`, `-r -f`, `-f -r`, `-Rf`, more letters, `--recursive --force` |
 | `git checkout .`, `git restore .` | each other, `git checkout -- .`, `git checkout HEAD -- .` |
 | `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes`; from `-a`, only the forms with `-a` or `--all`; from `--volumes` or `--filter`, only what you typed |
 
-`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that. For a command that is not in the table, `draft` says that it tried no other form.
+`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or every other way to the same end; it lists the ones it knows, such as `find build -delete`, under NOT blocked. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that.
+
+For a command that is not in the table, the examples and the sentence say how much the rule blocks. "Never use `systemctl --user restart X`" blocks `systemctl --user restart` of any unit and lets `systemctl --user show` through. A word the sentence names must be there: "Never delete the prod namespace" with `kubectl delete ns prod` lets `kubectl delete ns dev` through. The output says that it tried no other form, and how far the rule reaches:
+
+```text
+it blocks every `kubectl delete`, whatever follows; if one of them must stay allowed, draft it again with that command: --clean 'kubectl delete ...'
+```
+
+When nothing tells the bad example from an allowed one, `draft` asks for another example.
 
 ### Pipes
 
@@ -97,7 +110,7 @@ also tried, NOT blocked:
   npm test
   npm test > out.txt
   npm test > >(tail -5)
-not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; think of your own and add a --regex
+not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; one that must be blocked too needs a rule of its own
 to block only the form you typed, draft it again with --exact
 not active yet; show it to the user, and when they agree run:
   oncebitten proposals accept a5213d2b44df --deny
