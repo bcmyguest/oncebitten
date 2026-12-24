@@ -67,7 +67,7 @@ also tried, blocked:
   git push origin +main
 also tried, NOT blocked:
   git push --mirror  (another command: needs a rule of its own)
-not active yet; show it to the user, and when they agree run:
+not active yet; to turn it on (an agent shows it to the user first):
   oncebitten proposals accept 96f026dc5b9c
 ```
 

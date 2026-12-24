@@ -59,7 +59,7 @@ tested: blocks a push that changes src/api/teams.js, lets it through with CHANGE
 also lets through: CHANGELOG.md alone, README.md alone
 2 tracked files match src/api/**
 it sees which files a push changes, not what changed in them: any edit of CHANGELOG.md is enough, in any commit of the push
-not active yet; show it to the user, and when they agree run:
+not active yet; to turn it on (an agent shows it to the user first):
   oncebitten proposals accept 2b697bfcbe73
 ```
 
@@ -145,7 +145,7 @@ also tried, NOT blocked:
   npm test > >(tail -5)
 not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; one that must be blocked too needs a rule of its own
 to block only the form you typed, draft it again with --exact
-not active yet; show it to the user, and when they agree run:
+not active yet; to turn it on (an agent shows it to the user first):
   oncebitten proposals accept a5213d2b44df --deny
 ```
 

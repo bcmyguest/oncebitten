@@ -1258,7 +1258,7 @@ fn queue_draft(inputs: &Inputs, request: &drafting::Request) -> Result<()> {
         for line in &tried {
             println!("{line}");
         }
-        println!("not active yet; show it to the user, and when they agree run:");
+        println!("not active yet; to turn it on (an agent shows it to the user first):");
     } else {
         let dir = row.dir.as_deref();
         let dir = dir.context("the draft names no rule directory")?;
@@ -1268,7 +1268,7 @@ fn queue_draft(inputs: &Inputs, request: &drafting::Request) -> Result<()> {
         for line in &tried {
             println!("{line}");
         }
-        println!("then show it to the user, and when they agree run:");
+        println!("then turn it on (an agent shows it to the user first):");
     }
     let name = hooks::command_name();
     println!("  {name} proposals accept {}", queued.proposal);
