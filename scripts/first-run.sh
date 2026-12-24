@@ -26,6 +26,7 @@ sentence="Never use datetime.utcnow(), use datetime.now(UTC)"
 times=""
 
 fail() {
+    printf '\n%s' "$times"
     echo "FAIL: $*" >&2
     exit 1
 }
@@ -104,8 +105,8 @@ shows "$sentence"
 
 save "the mistake"
 step "push the mistake: refused" 1 git push origin main
-shows "mistake.py:3"
-[ "$(git rev-parse origin/main)" = "$(git rev-parse HEAD~1)" ] || fail "the mistake reached the remote"
+shows "no-utcnow: mistake.py:3"
+[ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD~1)" ] || fail "the mistake reached the remote"
 
 printf '\nfirst run passed in %d ms, without the time a person takes to read and type\n%s' \
     $(($(now_ms) - started)) "$times"
