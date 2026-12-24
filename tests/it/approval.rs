@@ -580,9 +580,9 @@ fn a_person_allows_todays_findings_at_a_terminal() {
     repo.write("a.py", "import datetime\nx = datetime.datetime.utcnow()\n");
     repo.commit_all("one");
     let file = repo.project().join(".oncebitten/baseline.json");
-    let said = at_terminal(&repo, "oncebitten baseline update", "n\n");
+    let said = repo.at_terminal("oncebitten baseline update", "n\n", &[]);
     assert!(said.contains("a.py: 1 (py-utcnow)"), "{said}");
     assert!(!file.exists(), "{said}");
-    let said = at_terminal(&repo, "oncebitten baseline update", "y\n");
+    let said = repo.at_terminal("oncebitten baseline update", "y\n", &[]);
     assert!(file.exists(), "{said}");
 }
