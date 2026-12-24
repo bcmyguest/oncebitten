@@ -58,7 +58,7 @@ Candidates rank by support, then severity: a convention's support is its checked
 
 1. is skipped when its cluster is already queued or was rejected, when an enforced rule has its id or a description with token Jaccard >= 0.5, or when its description or rationale reads like a rejected proposal (the [possible duplicate](proposals.md#possible-duplicates) check);
 2. is recorded as `suggestion` evidence (`host = suggest`, summary `<source>: <description>`), whose cluster id is a hash of the engine and draft id, so the same draft on a later run maps to the same cluster;
-3. is written to `.oncebitten/rules.local/<id>/` with `status = "proposed"` and replayed in OpenShell; a judge draft waits for the precision gate instead. The proposal's root cause reads `<source>: <evidence>`.
+3. is written to `.oncebitten/rules.local/<id>/` with `status = "proposed"` and replayed; a judge draft waits for the precision gate instead. The proposal's root cause reads `<source>: <evidence>`.
 
 The root cause also names the category, the `follows` and the `violations`. A convention's checked violations become the proposal's existing hits when no engine measured them: `proposals show` prints `existing hits: N hits in M files (cited by suggest)` and up to 10 of them. Only ast-grep hits are measured and baselined on `accept`; for other engines without cited hits `show` says why it measured none (`existing hits: not measured: a judge rule needs a model call per file`, and likewise for native, diff and steer).
 

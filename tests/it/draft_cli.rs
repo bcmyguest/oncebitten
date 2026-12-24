@@ -273,3 +273,31 @@ fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
         assert_eq!(context(prompt), "", "{prompt}");
     }
 }
+
+#[test]
+fn a_code_rule_refuses_the_next_push_after_a_yes() {
+    let repo = Repo::new();
+    repo.write("app.py", "value = eval(raw)\n");
+    let base = repo.commit_all("app");
+    let drafted = repo.run(&CODE, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let secret = repo.ask_to_accept(&id);
+    let accepted = repo.run(
+        &["proposals", "accept", &id],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+
+    let push = ["gate", "pre-push", "--base", base.as_str()];
+    repo.write("ok.py", "value = ast.literal_eval(raw)\n");
+    repo.commit_all("fixed way");
+    let allowed = repo.run(&push, &[]);
+    assert_eq!(code(&allowed), 0, "{}", both(&allowed));
+
+    repo.write("new.py", "other = eval(raw)\n");
+    repo.commit_all("the mistake");
+    let refused = repo.run(&push, &[]);
+    assert_eq!(code(&refused), 1, "{}", both(&refused));
+    assert!(both(&refused).contains("new.py:1"), "{}", both(&refused));
+}
