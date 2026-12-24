@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use regex::Regex;
 
 use super::{created, plan_push, push_paths, PushStep};
 use crate::approval;
@@ -23,6 +24,11 @@ const VENV_FILE: &str = "pyvenv.cfg";
 /// Where cargo lists what it installed, beside its `bin`.
 const CARGO_FILE: &str = ".crates.toml";
 const NPM_CACHE_VAR: &str = "ONCEBITTEN_CACHE_DIR";
+/// Where Claude Code keeps a folder per working directory, in the folder for temporary files.
+const HOST_TEMP: &str = r"^claude(?:-\d+)?$";
+/// Its folder for the working directory of a triage run.
+const RUN_TEMP: &str = r"^[\w-]*-oncebitten-triage-[A-Za-z0-9]{6}$";
+const RUN_TEMP_GLOB: &str = "*-oncebitten-triage-??????";
 /// What PowerShell reads as a single quote.
 const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
 
@@ -72,7 +78,7 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
         ),
         (
             created::record_path(&inputs.vars)?,
-            "which agent settings files setup created",
+            "which agent settings files and folders setup created",
         ),
         (
             sources::sources_root(&inputs.vars, platform)?,
@@ -80,6 +86,51 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
         ),
     ];
     Ok(all.into_iter().filter(|(path, _)| path.exists()).collect())
+}
+
+/// The folders that Claude Code made for background runs and left in the folder for temporary
+/// files: how many, and the command that deletes them, per folder they are in.
+pub fn run_folders(inputs: &Inputs, platform: Platform) -> Vec<(usize, String)> {
+    let vars = ["CLAUDE_CODE_TMPDIR", "TMPDIR", "TEMP", "TMP"];
+    let mut bases: BTreeSet<PathBuf> = vars
+        .iter()
+        .filter_map(|name| inputs.vars.get(*name))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if platform == Platform::Unix {
+        bases.insert(PathBuf::from("/tmp"));
+    }
+    let within = |dir: &Path, pattern: &str| -> BTreeSet<PathBuf> {
+        let named = Regex::new(pattern).expect("the pattern is a constant");
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        entries
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| named.is_match(&entry.file_name().to_string_lossy()))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let hosts: BTreeSet<PathBuf> = bases
+        .iter()
+        .flat_map(|base| within(base, HOST_TEMP))
+        .collect();
+    let counted = hosts
+        .into_iter()
+        .map(|dir| (within(&dir, RUN_TEMP).len(), dir));
+    counted
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, dir)| (count, delete_runs(&dir, platform)))
+        .collect()
+}
+
+fn delete_runs(dir: &Path, platform: Platform) -> String {
+    let dir = quoted(dir, platform);
+    match platform {
+        Platform::Unix => format!("rm -r {dir}/{RUN_TEMP_GLOB}"),
+        Platform::Windows => format!(
+            "Get-ChildItem -LiteralPath {dir} -Filter '{RUN_TEMP_GLOB}' | Remove-Item -Recurse"
+        ),
+    }
 }
 
 /// The commands that remove both programs, by the way `exe` was installed, and
@@ -184,26 +235,30 @@ fn npm_cache(inputs: &Inputs, platform: Platform) -> Option<PathBuf> {
 
 /// A line for the shell people have there: a POSIX one, or PowerShell.
 pub fn delete(paths: &[PathBuf], tree: bool, platform: Platform) -> String {
-    let shown = paths.iter().map(|path| path.display().to_string());
+    let quoted: Vec<String> = paths.iter().map(|path| quoted(path, platform)).collect();
     match platform {
         Platform::Unix => {
-            let quoted: Vec<String> = shown
-                .map(|path| format!("'{}'", path.replace('\'', r"'\''")))
-                .collect();
             let flag = if tree { " -r" } else { "" };
             format!("rm{flag} {}", quoted.join(" "))
         }
+        Platform::Windows => {
+            let flag = if tree { " -Recurse" } else { "" };
+            // `-LiteralPath`, because `[` in a path is a wildcard otherwise.
+            format!("Remove-Item{flag} -LiteralPath {}", quoted.join(", "))
+        }
+    }
+}
+
+fn quoted(path: &Path, platform: Platform) -> String {
+    let path = path.display().to_string();
+    match platform {
+        Platform::Unix => format!("'{}'", path.replace('\'', r"'\''")),
         Platform::Windows => {
             let doubled = |c: char| match POWERSHELL_QUOTES.contains(&c) {
                 true => vec![c, c],
                 false => vec![c],
             };
-            let quoted: Vec<String> = shown
-                .map(|path| format!("'{}'", path.chars().flat_map(doubled).collect::<String>()))
-                .collect();
-            let flag = if tree { " -Recurse" } else { "" };
-            // `-LiteralPath`, because `[` in a path is a wildcard otherwise.
-            format!("Remove-Item{flag} -LiteralPath {}", quoted.join(", "))
+            format!("'{}'", path.chars().flat_map(doubled).collect::<String>())
         }
     }
 }

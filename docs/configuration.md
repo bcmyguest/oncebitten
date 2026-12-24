@@ -30,6 +30,7 @@ A project file comes with a repository, and background runs spend your account. 
 | `triage.send_code`, `capture.error_output` | `false` counts; `true` does not turn it on again after your `false` |
 | `triggers.session` | can remove a trigger, not add one that you removed |
 | `triage.default`, `triage.claude`, `triage.codex`, `triage.pi`, `triage.opencode`, `suggest.host` | ignored |
+| `judge.decide_url` (from 0.12.0) | ignored: it decides where a judge rule sends your changed code |
 
 This also holds for commands you run by hand, such as `oncebitten triage <id>` and `oncebitten suggest`: they run on the same account. Set these keys in your user file, or use the environment variable or `--host` where there is one. `oncebitten config show` (on stderr) and `oncebitten doctor` name each value they ignore. The load does not fail.
 
@@ -65,7 +66,7 @@ This also holds for commands you run by hand, such as `oncebitten triage <id>` a
 | `corrections.churn_days`, `corrections.churn_commits` | none (TOML only) | `14`, `20` | A non-fix commit that rewrites lines younger than both limits counts as an embedded fix. |
 | `corrections.min_co_change_percent` | none (TOML only) | `50` | A "when A changes, also update B" theme needs A at `HEAD` and B changed in at least this share of the commits that changed A. At most 100. |
 | `reviews.agents` | none (TOML only) | `[]` | Review agents whose line comments the harvest reads next to people's: `coderabbit`, `claude`, `codex`, `bugbot` (or `cursor`), `copilot`. Set it with `oncebitten review-agent <name>`. Other values are rejected. See [review-comments.md](review-comments.md#your-review-agent). |
-| `judge.decide_url` | `ONCEBITTEN_JUDGE_DECIDE_URL` | `http://127.0.0.1:8000` | Base URL of the hs-decide server for judge rules with `[needs].model = "hs-decide"`; oncebitten posts to `<url>/v1/systemone`. Must start with `http://`. See [rules.md](rules.md#serve-hs-decide). |
+| `judge.decide_url` | `ONCEBITTEN_JUDGE_DECIDE_URL` | `http://127.0.0.1:8000` | Base URL of the hs-decide server for judge rules with `[needs].model = "hs-decide"`; oncebitten posts to `<url>/v1/systemone`. Must start with `http://`. See [rules.md](rules.md#serve-hs-decide). A project file [cannot set it](#what-a-project-file-may-not-set). |
 | `judge.min_precision_percent` | none (TOML only) | `90` | Least precision, in percent, a judge rule's `precision.json` must show before `gate pr` runs it. Must be at most 100. See [rules.md](rules.md#precision-gate). |
 | `triggers.gate` | `ONCEBITTEN_TRIGGERS_GATE` | `pre-push`, `pr-create` | Git points that run the gate. Stored only: `oncebitten gate` runs wherever its pre-commit hook or CI job is installed (see [gate.md](gate.md)). Other values are rejected. |
 | `sandbox.runtime` | `ONCEBITTEN_SANDBOX_RUNTIME` | `local` | Where a rule replays and which proofs count. `local`: on this machine, within limits; accepts `local` and `openshell` proofs, whether or not OpenShell is installed. `openshell`: in an [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation) sandbox; refuses `local` proofs. A team that wants every rule proven in the sandbox sets `openshell` in `.oncebitten/config.toml`. See [rules.md](rules.md#replay). |

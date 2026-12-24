@@ -187,7 +187,7 @@ curl -s 127.0.0.1:8000/health     # {"status":"ok"} once the model has loaded
 oncebitten judge eval examples/py-constant-source --backend hs-decide
 ```
 
-The server answers one request at a time and takes no API key here. Point `judge.decide_url` (or `ONCEBITTEN_JUDGE_DECIDE_URL`) at another host to use a GPU server started with the model card's vLLM command.
+The server answers one request at a time and takes no API key here. Point `judge.decide_url` (or `ONCEBITTEN_JUDGE_DECIDE_URL`) in your user config at another host to use a GPU server started with the model card's vLLM command.
 
 ### Needs
 

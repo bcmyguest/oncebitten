@@ -911,3 +911,33 @@ fn failures_past_the_free_allowance_spend_the_budget_again() {
     assert_eq!(store.triage_runs_since(0).unwrap(), i64::from(MAX));
     assert_eq!(store.triage_runs_since(101).unwrap(), 0);
 }
+
+#[test]
+fn failed_runs_are_the_ones_no_later_run_made_good() {
+    use oncebitten::store::TriageOutcome;
+    let store = Store::open_in_memory().unwrap();
+    let fail = |cluster: &str, host: &str, ts: i64, error: &str| {
+        store
+            .record_triage_failure(cluster, Some(host), ts, error)
+            .unwrap();
+    };
+    let shown = || {
+        let runs = store.failed_triage_runs(3).unwrap();
+        runs.into_iter().map(|run| run.cluster).collect::<Vec<_>>()
+    };
+    for (index, cluster) in ["c1", "c2", "c3", "c4"].iter().enumerate() {
+        fail(cluster, "claude", index as i64, "host said no");
+    }
+    assert_eq!(shown(), ["c4", "c3", "c2"]);
+
+    // A skip is no answer; a new run of the same cluster replaces the failure.
+    store
+        .record_triage("c4", Some("claude"), 10, TriageOutcome::SkippedBudget)
+        .unwrap();
+    store
+        .record_triage("c3", Some("claude"), 11, TriageOutcome::Started)
+        .unwrap();
+    assert_eq!(shown(), ["c4", "c2", "c1"]);
+    fail("c5", "claude", 12, "You've hit your weekly limit");
+    assert_eq!(shown(), ["c5", "c4", "c2"]);
+}

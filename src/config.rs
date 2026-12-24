@@ -73,6 +73,7 @@ const DEFAULT_EMBEDDED_PHRASES: &[&str] = &[
 /// Limited like every `triage` key: see `on_the_persons_account`.
 const LIMITED_KEYS: &[&str] = &[
     "capture.error_output",
+    "judge.decide_url",
     "suggest.host",
     "suggest.max_candidates",
     "triggers.session",
@@ -793,7 +794,7 @@ fn load_from(inputs: &Inputs, paths: ConfigPaths, skip_unknown_examples: bool) -
         if let Some(table) = read_layer(path, unknown)? {
             for ignored in merge_project(&mut merged, &table) {
                 warnings.push(format!(
-                    "{}: {ignored} is ignored; a repository may only lower what runs on your account. To use it, set it in {}",
+                    "{}: {ignored} is ignored; a repository may only lower what runs on your account or leaves your machine. To use it, set it in {}",
                     path.display(),
                     paths.user.display()
                 ));
@@ -980,7 +981,7 @@ fn merge_project(
 }
 
 /// Keys that decide which agent runs on the person's account, how often and on
-/// what. A new `triage` key counts until someone decides otherwise.
+/// what, and which server gets their code. A new `triage` key counts until someone decides otherwise.
 fn on_the_persons_account(key: &str) -> bool {
     key.starts_with("triage.") || LIMITED_KEYS.contains(&key)
 }

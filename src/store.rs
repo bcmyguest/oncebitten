@@ -1402,6 +1402,39 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The newest `limit` background runs that failed or met a usage limit, newest first. A
+    /// cluster with a later run or a proposal is out, and so is every failure before a run of
+    /// the same host that gave a proposal. Empty for a store from before runs were recorded.
+    pub fn failed_triage_runs(&self, limit: usize) -> Result<Vec<TriageFailure>> {
+        if self.triage_outcomes()?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT t.cluster, t.ts, t.host, t.outcome FROM triage_runs t \
+             WHERE (instr(t.outcome, ?1) = 1 OR instr(t.outcome, ?2) = 1) \
+             AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.cluster = t.cluster) \
+             AND NOT EXISTS (SELECT 1 FROM triage_runs l WHERE l.id > t.id \
+               AND instr(l.outcome, 'skipped') <> 1 \
+               AND (l.cluster = t.cluster OR (l.host IS t.host AND EXISTS (\
+                 SELECT 1 FROM proposals p WHERE p.cluster = l.cluster)))) \
+             ORDER BY t.ts DESC, t.id DESC LIMIT ?3",
+        )?;
+        let args = params![TRIAGE_FAILED_PREFIX, TRIAGE_LIMITED_PREFIX, limit as i64];
+        let rows = stmt.query_map(args, |row| {
+            let outcome: String = row.get(3)?;
+            let error = outcome
+                .strip_prefix(TRIAGE_FAILED_PREFIX)
+                .or_else(|| outcome.strip_prefix(TRIAGE_LIMITED_PREFIX));
+            Ok(TriageFailure {
+                cluster: row.get(0)?,
+                ts: row.get(1)?,
+                host: row.get(2)?,
+                error: error.unwrap_or(&outcome).to_owned(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Records a `Started` run for `cluster` when fewer than `max` runs started at
     /// or after `since` (ms), counting and inserting in one IMMEDIATE transaction
     /// so concurrent captures cannot overspend. Returns the row id, or `None`
