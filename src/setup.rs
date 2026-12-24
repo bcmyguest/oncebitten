@@ -656,7 +656,8 @@ pub fn plan_push(inputs: &Inputs, root: &Path, share: bool) -> Result<PushStep> 
     })
 }
 
-/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it.
+/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it:
+/// setup through `npx` leaves no command on `PATH`, only the launcher's cached binary.
 /// It refuses the push when that binary does not know `--git-hook`.
 fn push_script(exe: &Path) -> String {
     let exe = exe.display().to_string().replace('\\', "/");

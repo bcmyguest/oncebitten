@@ -2438,6 +2438,7 @@ fn run_gate(stage: GateStage) -> Result<()> {
 fn run_git_hook(inputs: &Inputs, remote: &str, format: Format) -> Result<i32> {
     use std::io::Read;
 
+    hooks::name_for_git_hook();
     let mut updates = String::new();
     std::io::stdin().read_to_string(&mut updates)?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
@@ -2474,7 +2475,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
                 ),
             }
             if let (Stage::PrePush, Format::Text) = (stage, format) {
-                eprintln!("push refused: the gate could not run. Repair the error below; oncebitten doctor lists every problem and its fix.");
+                eprintln!("push refused: the gate could not run. Repair the error below; {} doctor lists every problem and its fix.", hooks::command_name());
             }
             exit_could_not_run(failure)
         }
@@ -2819,8 +2820,9 @@ fn report_ways_out(
                 let expires =
                     exceptions::today().saturating_add(jiff::Span::new().days(EXCEPTION_DAYS));
                 eprintln!(
-                    "to get past {}: fix the code; or, if the rule is wrong here, a person may except it: oncebitten exception add {} --paths '{}' --reason '<why>' --expires {expires}",
+                    "to get past {}: fix the code; or, if the rule is wrong here, a person may except it: {} exception add {} --paths '{}' --reason '<why>' --expires {expires}",
                     item.id,
+                    hooks::command_name(),
                     item.id,
                     path
                 );

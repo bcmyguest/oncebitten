@@ -5,6 +5,7 @@ use include_dir::{include_dir, Dir};
 
 use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Config, Inputs, Platform, Source};
+use crate::hooks;
 use crate::lockfile::{self, LockedSource, Lockfile};
 use crate::registry::{resolve_with, Layer, Layers, Resolved};
 use crate::rule::Status;
@@ -236,8 +237,9 @@ fn load_with(
                 .map_err(Failure::CouldNotRun)?,
             None if !is_cloned(&dir) => {
                 return Err(Failure::CouldNotRun(anyhow!(
-                    "source `{}` is not cloned; run oncebitten rules sync",
-                    source.name
+                    "source `{}` is not cloned; run {} rules sync",
+                    source.name,
+                    hooks::command_name()
                 )));
             }
             None => {}

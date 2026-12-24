@@ -7,6 +7,7 @@ use crate::config::{self, Inputs};
 use crate::doctor::install_hint;
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
+use crate::hooks;
 use crate::needs;
 use crate::registry::{Layer, Resolved};
 use crate::rule::{Check, Mode, Status};
@@ -175,7 +176,10 @@ pub fn turn_off(inputs: &Inputs, resolved: &Resolved) -> String {
     let id = &resolved.id;
     match &resolved.layer {
         Layer::Local | Layer::Project => {
-            format!("oncebitten rules retire {id} --reason \"<why>\"")
+            format!(
+                "{} rules retire {id} --reason \"<why>\"",
+                hooks::command_name()
+            )
         }
         Layer::Example => format!(
             "delete \"{}\" from use_examples in {}",

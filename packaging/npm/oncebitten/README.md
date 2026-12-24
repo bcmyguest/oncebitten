@@ -12,7 +12,7 @@ Run `setup` inside your repository. It shows its plan and asks once before it wr
 - Cursor and Copilot give oncebitten no way to prompt the agent for a rule: there, add "use `oncebitten draft`" to your sentence.
 - Cursor and opencode do not report an edit to the agent: there, the push is the check for code rules.
 
-To stop using it, run `oncebitten setup --remove` in each repository, then `npm rm -g oncebitten`. The other way round, the push hook that stays refuses each push and says how to remove it.
+To stop using it, run `oncebitten setup --remove` in each repository, then `npm rm -g oncebitten`, then delete the cache folder: `~/.cache/oncebitten` (Windows: `%LOCALAPPDATA%\oncebitten\cache`). Until you delete it, the hooks that `setup` wrote keep running the binary in it. If you removed the package first, run `npx oncebitten setup --remove`. See [Uninstall](https://oncebitten.dev/docs/install/#uninstall).
 
 This package is a launcher. On first run it downloads the release binaries for your platform from the
 GitHub Release, verifies their SHA-256, caches them and runs them. Nothing runs at install time, so

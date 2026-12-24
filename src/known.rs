@@ -11,6 +11,7 @@ use crate::baseline::{self, shape, Baseline};
 use crate::config;
 use crate::engine::astgrep::Scanner;
 use crate::engine::Finding;
+use crate::hooks;
 use crate::proof::text_sha256;
 use crate::sources::{git, git_bytes};
 
@@ -172,7 +173,8 @@ fn new_in_file(
         }
         if earlier == 0 && !past.own_baseline && no_count {
             warnings.push(format!(
-                "the baseline entry for {id} on {path} has no count, so {total} identical matches passed; run oncebitten baseline update"
+                "the baseline entry for {id} on {path} has no count, so {total} identical matches passed; run {} baseline update",
+                hooks::command_name()
             ));
             continue;
         }
