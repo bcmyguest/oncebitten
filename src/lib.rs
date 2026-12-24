@@ -50,6 +50,7 @@ pub mod setup;
 pub mod shell;
 pub mod signal;
 pub mod sources;
+pub mod spellings;
 pub mod starter;
 pub mod stats;
 pub mod steer;

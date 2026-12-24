@@ -81,6 +81,7 @@ mod setup;
 mod signal;
 mod signal_harness;
 mod sources;
+mod spellings;
 mod stats_cli;
 mod steer;
 mod steer_checkout;

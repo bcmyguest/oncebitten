@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use include_dir::{include_dir, Dir};
 
+use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Config, Inputs, Platform, Source};
 use crate::lockfile::{self, LockedSource, Lockfile};
 use crate::registry::{resolve_with, Layer, Layers, Resolved};
@@ -140,6 +141,15 @@ pub fn example_text(id: &str, name: &str) -> Option<&'static str> {
 
 pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
     load_with(inputs, ci, false).map(|(rules, _)| rules)
+}
+
+/// The rule a person means by `name`: its id, or a local rule's name as `draft` prints it.
+pub fn named<'a>(rules: &'a [Resolved], name: &str) -> Result<&'a Resolved, Failure> {
+    let local = format!("{LOCAL_PREFIX}{name}");
+    let by_id = |id: &str| rules.iter().find(|entry| entry.id == id);
+    by_id(name).or_else(|| by_id(&local)).ok_or_else(|| {
+        Failure::CouldNotRun(anyhow!("no rule named `{name}`; see oncebitten rules list"))
+    })
 }
 
 /// Loads like `load`, but a rule that fails to load, or a listed example this
