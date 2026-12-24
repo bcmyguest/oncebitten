@@ -25,6 +25,7 @@ use crate::duplicates::{jaccard, SIMILARITY_THRESHOLD};
 use crate::evidence;
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
+use crate::redact::{redact, tokens};
 use crate::registry::Resolved;
 use crate::review_agent;
 use crate::reviews::prove_or_wait;
@@ -345,7 +346,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
 
 pub(crate) fn one_line(text: &str) -> String {
     bound(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        &redact(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
         MAX_LINE_BYTES,
     )
 }
@@ -372,10 +373,12 @@ pub fn guidance_section(files: &[Guidance]) -> String {
     for file in files.iter().take(MAX_GUIDANCE_FILES) {
         let room = MAX_GUIDANCE_BYTES.saturating_sub(body.len());
         let budget = room.min(MAX_GUIDANCE_FILE_BYTES);
-        let total = file.text.lines().count();
+        // Per file, so a private key block without an end hides no other section.
+        let text = tokens(&file.text);
+        let total = text.lines().count();
         let mut lines = String::new();
         let mut last = 0;
-        for (index, line) in file.text.lines().enumerate() {
+        for (index, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
@@ -427,7 +430,7 @@ pub fn prompt(context: &Context, max_candidates: usize) -> String {
         out.push_str(&guidance_section(&context.guidance));
     }
     if focus.architecture() {
-        out.push_str(&context.digest);
+        out.push_str(&tokens(&context.digest));
     }
     out.push_str(&section(
         "enforced rules",

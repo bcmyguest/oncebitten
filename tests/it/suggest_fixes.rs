@@ -149,6 +149,74 @@ fn reading_fixes_is_off_until_the_config_turns_it_on_but_a_dry_run_shows_the_cos
 }
 
 #[test]
+fn pull_request_text_is_sent_without_its_secrets() {
+    let mut bench = Bench::new(ON);
+    let secret = support::fake_token();
+    bench.merged = bench
+        .merged
+        .replace(
+            "A missing file",
+            &format!("Run with DB_PASSWORD=hunter2 {secret}."),
+        )
+        .replace("stop the crash", &format!("stop {secret}"));
+    bench.gh.set("reply.0", &bench.merged);
+    let diff = DIFF.replace("read(path)?", &format!("token = next(\"{secret}\")"));
+    bench.gh.set("reply", &diff);
+    bench.host.reply_with(json!([]));
+
+    let dry = bench.run(&["--dry-run"]);
+    bench.gh.set("reply.2", &bench.merged);
+    let output = bench.run(&["--yes"]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    for text in [stdout(&dry), bench.host.stdin_of(0)] {
+        assert!(!text.contains(&secret), "{text}");
+        for expected in [
+            "== #3 fix: stop [redacted] ==",
+            "DB_PASSWORD=[redacted] [redacted]",
+            "+    token = next(\"[redacted]\")",
+        ] {
+            assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn a_later_fix_of_a_branch_commit_is_found_through_the_merge_commit() {
+    let mut bench = Bench::new("");
+    let repo = &bench.repo;
+    let main = repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "fix/save"]);
+    repo.write("src/save.rs", "fn save() {\n    write(path)\n}\n");
+    repo.commit_all("fix: save");
+    repo.write("src/save.rs", "fn save() {\n    write(path)?\n}\n");
+    repo.commit_all("fix: typo in the branch");
+    repo.git(&["checkout", "-q", main.trim()]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "Merge #5", "fix/save"]);
+    let merge = repo.git(&["rev-parse", "HEAD"]);
+    repo.write(
+        "src/save.rs",
+        "fn save() {\n    write(path).context(path)?\n}\n",
+    );
+    repo.commit_all("fix: name the saved file");
+    bench.merged = json!([
+        {"number": 5, "title": "fix: save", "body": "", "mergedAt": "2026-03-05T00:00:00Z", "mergeCommit": {"oid": merge.trim()}},
+    ])
+    .to_string();
+    bench.gh.set("reply.0", &bench.merged);
+
+    let output = bench.run(&["--dry-run"]);
+
+    let text = stdout(&output);
+    assert!(
+        text.contains("fix: name the saved file rewrote src/save.rs"),
+        "{}",
+        both(&output)
+    );
+    assert!(!text.contains("typo in the branch rewrote"), "{text}");
+}
+
+#[test]
 fn nothing_is_sent_before_somebody_agrees_to_the_cost() {
     let bench = Bench::new(ON);
 

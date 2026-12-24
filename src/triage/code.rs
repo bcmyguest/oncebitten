@@ -5,6 +5,7 @@ use std::process::Command;
 use anyhow::Result;
 
 use crate::evidence::Occurrence;
+use crate::redact::tokens;
 use crate::store::Store;
 use crate::triage::prompt::bound;
 
@@ -143,7 +144,7 @@ pub fn collect(store: &Store, occurrences: &[Occurrence], max_bytes: usize) -> R
         }
     }
     Ok(Code {
-        diff: bound(&diff, max_bytes),
+        diff: bound(&tokens(&diff), max_bytes),
     })
 }
 

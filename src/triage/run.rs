@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::engine::native::spawn_path;
+use crate::redact::tokens;
 use crate::triage::host::{verdict_from, Captured, Invocation};
 
 /// Set on every triage call; each oncebitten hook entry point exits 0 on it.
@@ -48,7 +49,7 @@ pub trait Runner {
 }
 
 /// Spawns the host with the triage switch set and the given workdir as its
-/// current directory. Stdin carries `Invocation::stdin`, then closes.
+/// current directory. Stdin carries `Invocation::stdin` without known tokens, then closes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcessRunner;
 
@@ -63,8 +64,8 @@ impl Runner for ProcessRunner {
             fs::write(path, contents).map_err(|e| RunError::Io(e.to_string()))?;
         }
         let mut child = spawn(inv, workdir)?;
-        if let (Some(pipe), Some(input)) = (child.stdin.take(), inv.stdin.clone()) {
-            feed(pipe, input);
+        if let (Some(pipe), Some(input)) = (child.stdin.take(), inv.stdin.as_deref()) {
+            feed(pipe, tokens(input));
         }
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let reader = child

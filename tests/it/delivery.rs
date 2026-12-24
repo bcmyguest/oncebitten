@@ -1,6 +1,6 @@
 use crate::support;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -165,8 +165,12 @@ impl World {
 
     /// Queues a proven proposal for the docs rule.
     fn propose(&self) -> Cluster {
+        self.propose_draft(draft_json())
+    }
+
+    fn propose_draft(&self, draft: serde_json::Value) -> Cluster {
         let cluster = cluster(&self.store);
-        let answer = answer_with(Some(draft_json()));
+        let answer = answer_with(Some(draft));
         let recorded =
             proposals::record(&self.store, &self.inputs(), &cluster, &answer, &proving, 10)
                 .unwrap();
@@ -179,6 +183,18 @@ impl World {
         id: &str,
         to: Option<Target>,
         push: bool,
+        prove: &dyn Fn(&Rule) -> Replayed,
+        fake: &FakeForge,
+    ) -> anyhow::Result<delivery::Delivered> {
+        let agree: delivery::Ask = &|_| Ok(true);
+        self.deliver_asking(id, to, push.then_some(agree), prove, fake)
+    }
+
+    fn deliver_asking(
+        &self,
+        id: &str,
+        to: Option<Target>,
+        push: Option<delivery::Ask>,
         prove: &dyn Fn(&Rule) -> Replayed,
         fake: &FakeForge,
     ) -> anyhow::Result<delivery::Delivered> {
@@ -889,4 +905,311 @@ fn the_pr_commit_carries_only_the_promoted_rules_records() {
     let status = world.git(&repo, &["status", "--porcelain"]);
     assert!(status.contains("M .oncebitten/exceptions.toml"), "{status}");
     assert!(status.contains("M .oncebitten/baseline.json"), "{status}");
+}
+
+#[test]
+fn a_secret_in_the_rationale_reaches_neither_the_commit_nor_the_pull_request() {
+    let world = World::new(true);
+    let secret = support::fake_token();
+    let mut draft = draft_json();
+    draft["rationale"] = format!("the push printed {secret}").into();
+    let cluster = world.propose_draft(draft);
+    let fake = FakeForge::new("gh");
+    fake.set("reply", "https://github.com/o/rules/pull/3\n");
+    let shown = RefCell::new(String::new());
+    let agree: delivery::Ask = &|preview| {
+        shown.replace(preview.to_owned());
+        Ok(true)
+    };
+
+    world
+        .deliver_asking(
+            &cluster.id,
+            Some(Target::RulesRepo),
+            Some(agree),
+            &never,
+            &fake,
+        )
+        .unwrap();
+
+    let commit = world.git(&world.clone_dir(), &["log", "-1", "--format=%B"]);
+    let request = fake.calls()[0].join("\n");
+    for text in [commit, request, shown.into_inner()] {
+        assert!(!text.contains(&secret), "{text}");
+        assert!(text.contains("the push printed [redacted]"), "{text}");
+    }
+}
+
+#[test]
+fn a_secret_in_a_fixture_stops_the_delivery_and_names_the_line() {
+    let secret = support::fake_token();
+    for target in [Target::Pr, Target::RulesRepo] {
+        let world = World::new(true);
+        let mut draft = draft_json();
+        draft["bad"]["content"] = format!("src/lib.rs\nsrc/{secret}\n").into();
+        let cluster = world.propose_draft(draft);
+        let fake = FakeForge::new("gh");
+
+        let error = world
+            .deliver(&cluster.id, Some(target), true, &never, &fake)
+            .unwrap_err();
+
+        let error = format!("{error:#}");
+        assert!(error.contains("bad.diff:2"), "{error}");
+        assert!(error.contains("<token>"), "{error}");
+        assert!(!error.contains(&secret), "{error}");
+        assert!(world.draft_dir().exists());
+        assert!(fake.calls().is_empty());
+        for dir in [world.repo(), world.clone_dir()] {
+            assert_eq!(world.git(&dir, &["log", "--all", "--format=%s"]), "init");
+        }
+    }
+}
+
+#[test]
+fn a_secret_in_a_moved_exception_stops_the_delivery_and_moves_the_rule_back() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let secret = support::fake_token();
+    let exceptions = LOCAL_EXCEPTION.replace("legacy", &secret);
+    let file = oncebitten_file(&world, "exceptions.toml");
+    fs::write(&file, &exceptions).unwrap();
+    let fake = FakeForge::new("gh");
+
+    let error = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap_err();
+
+    let error = format!("{error:#}");
+    assert!(error.contains("exceptions.toml:5"), "{error}");
+    assert!(!error.contains(&secret), "{error}");
+    assert!(world.draft_dir().join("rule.toml").exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), exceptions);
+    assert_eq!(world.git(&world.repo(), &["log", "--format=%s"]), "init");
+}
+
+#[test]
+fn a_push_shows_everything_it_sends_and_a_no_sends_nothing() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    fs::write(repo.join("README.md"), "hello\n").unwrap();
+    fs::write(repo.join(".gitattributes"), "* -diff\n").unwrap();
+    world.git(&repo, &["add", "."]);
+    world.git(&repo, &["commit", "-qm", "docs: greet"]);
+    world.git(&repo, &["config", "format.pretty", "oneline"]);
+    world.git(&repo, &["remote", "add", "fork", "../fork.git"]);
+    world.git(&repo, &["config", "branch.main.pushRemote", "fork"]);
+    let fake = FakeForge::new("gh");
+    let shown = RefCell::new(String::new());
+    let refuse: delivery::Ask = &|preview| {
+        shown.replace(preview.to_owned());
+        Ok(false)
+    };
+
+    let done = world
+        .deliver_asking(&cluster.id, Some(Target::Pr), Some(refuse), &never, &fake)
+        .unwrap();
+
+    let shown = shown.into_inner();
+    for expected in [
+        "sends this to ../fork.git (branch main)",
+        "Author:     Test <test@example.invalid>",
+        "chore(oncebitten): propose rule docs-with-src",
+        "Rationale: agents forgot docs twice",
+        "+++ b/.oncebitten/rules/docs-with-src/rule.toml",
+        "+docs/a.md",
+        "docs: greet",
+    ] {
+        assert!(shown.contains(expected), "no {expected:?} in:\n{shown}");
+    }
+    assert!(!done.pushed);
+    let exact = format!("fork {}:refs/heads/main", done.commit);
+    assert!(done.push_hint.unwrap().ends_with(&exact));
+    let origin = world.root.path().join("origin.git");
+    assert_eq!(world.git(&origin, &["log", "main", "--format=%s"]), "init");
+}
+
+#[test]
+fn a_push_sends_only_the_commit_it_showed_and_names_every_address() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    let root = world.root.path();
+    world.git(root, &["init", "-q", "--bare", "mirror.git"]);
+    world.git(&repo, &["branch", "unrelated"]);
+    world.git(&repo, &["tag", "-a", "-m", "private note", "v1"]);
+    let all = "refs/heads/*:refs/heads/*";
+    let origin = root.join("origin.git");
+    let mirror = root.join("mirror.git");
+    let urls = [&origin, &mirror].map(|dir| dir.display().to_string());
+    world.git(&repo, &["config", "remote.origin.push", all]);
+    world.git(&repo, &["config", "push.followTags", "true"]);
+    for url in &urls {
+        world.git(&repo, &["config", "--add", "remote.origin.pushurl", url]);
+    }
+    let shown = RefCell::new(String::new());
+    let agree: delivery::Ask = &|preview| {
+        shown.replace(preview.to_owned());
+        Ok(true)
+    };
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver_asking(&cluster.id, Some(Target::Pr), Some(agree), &never, &fake)
+        .unwrap();
+
+    let shown = shown.into_inner();
+    let named = format!("{} (branch main)", urls.join(" and "));
+    assert!(shown.contains(&named), "no {named:?} in:\n{shown}");
+    for remote in [&origin, &mirror] {
+        let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+        let expected = format!("refs/heads/main {}", done.commit);
+        assert_eq!(world.git(remote, &refs), expected);
+    }
+}
+
+#[test]
+fn a_push_names_an_upstream_branch_with_another_name() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["push", "-q", "-u", "origin", "main:trunk"]);
+    world.git(&repo, &["config", "push.default", "upstream"]);
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap();
+
+    assert!(done.preview.contains("(branch trunk)"), "{}", done.preview);
+    let origin = world.root.path().join("origin.git");
+    assert_eq!(world.git(&origin, &["rev-parse", "trunk"]), done.commit);
+}
+
+#[test]
+fn an_interrupted_rules_repo_delivery_can_run_again_unless_its_commit_was_changed() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let fake = FakeForge::new("gh");
+    let interrupt: delivery::Ask = &|_| anyhow::bail!("interrupted");
+    let deliver = |ask| {
+        let to = Some(Target::RulesRepo);
+        world.deliver_asking(&cluster.id, to, ask, &never, &fake)
+    };
+    deliver(Some(interrupt)).unwrap_err();
+
+    let done = deliver(None).unwrap();
+
+    let branch = done.branch.unwrap();
+    let count = ["rev-list", "--count", &branch, "--not", "--remotes"];
+    assert_eq!(world.git(&world.clone_dir(), &count), "1");
+
+    fs::write(world.clone_dir().join("note.md"), "mine\n").unwrap();
+    world.git(&world.clone_dir(), &["add", "."]);
+    world.git(&world.clone_dir(), &["commit", "-qm", "docs: my note"]);
+    let error = deliver(None).unwrap_err();
+    assert!(format!("{error:#}").contains("already exists"), "{error:#}");
+    let subjects = world.git(&world.clone_dir(), &["log", "--format=%s", &branch]);
+    assert!(subjects.starts_with("docs: my note"), "{subjects}");
+}
+
+#[test]
+fn a_push_without_an_upstream_goes_where_push_default_current_says() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["checkout", "-q", "-b", "topic"]);
+    world.git(&repo, &["config", "push.default", "current"]);
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap();
+
+    let origin = world.root.path().join("origin.git");
+    assert_eq!(world.git(&origin, &["rev-parse", "topic"]), done.commit);
+}
+
+#[test]
+fn a_failed_push_does_not_print_the_password_of_the_remote() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    let url = "https://user:hunter2@localhost:1/o/r.git";
+    world.git(&repo, &["config", "branch.main.pushRemote", url]);
+    let fake = FakeForge::new("gh");
+
+    let error = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap_err();
+
+    let error = format!("{error:#}");
+    assert!(error.contains("localhost:1"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[test]
+fn a_push_without_a_target_stops_before_the_commit() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["branch", "--unset-upstream"]);
+    world.git(&repo, &["remote", "rename", "origin", "elsewhere"]);
+    let fake = FakeForge::new("gh");
+
+    let error = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap_err();
+
+    assert!(format!("{error:#}").contains("no push target"), "{error:#}");
+    assert_eq!(world.git(&repo, &["log", "--format=%s"]), "init");
+}
+
+#[test]
+fn a_rules_repo_push_shows_the_pull_request_and_a_no_opens_none() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let fake = FakeForge::new("gh");
+    let shown = RefCell::new(String::new());
+    let refuse: delivery::Ask = &|preview| {
+        shown.replace(preview.to_owned());
+        Ok(false)
+    };
+
+    world
+        .deliver_asking(
+            &cluster.id,
+            Some(Target::RulesRepo),
+            Some(refuse),
+            &never,
+            &fake,
+        )
+        .unwrap();
+
+    let shown = shown.into_inner();
+    let title = "pull request into main\ntitle: chore(oncebitten): propose rule docs-with-src";
+    assert!(shown.contains(title), "{shown}");
+    assert!(shown.contains("rules.git"), "{shown}");
+    assert!(fake.calls().is_empty());
+    let remote = world.root.path().join("rules.git");
+    assert_eq!(world.git(&remote, &["log", "--all", "--format=%s"]), "init");
+
+    fake.set("reply", "https://github.com/o/rules/pull/3\n");
+    let again = world
+        .deliver(&cluster.id, Some(Target::RulesRepo), true, &never, &fake)
+        .unwrap();
+    assert!(again.pushed);
+}
+
+#[test]
+fn cli_push_without_a_terminal_needs_yes() {
+    let repo = support::Repo::new();
+    let output = repo.run(&["proposals", "deliver", "some-id", "--push"], &[]);
+    assert_eq!(support::code(&output), 2, "{}", support::both(&output));
+    assert!(
+        support::stderr(&output).contains("--yes"),
+        "{}",
+        support::both(&output)
+    );
 }

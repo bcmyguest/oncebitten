@@ -3,8 +3,10 @@ A[deliver id] --> B{kind and state}
 B -->|finding or rejected| X[exit 2]
 B -->|rule| C{proof valid?}
 C -->|no| D[replay; unproven keeps going, stated in message]
-C -->|yes| E
-D --> E{--to given?}
+C -->|yes| S
+D --> S{possible secret in a rule file?}
+S -->|yes| X
+S -->|no| E{--to given?}
 E -->|pr| P
 E -->|rules-repo| R
 E -->|no| F{forge reports open PR for branch?}
@@ -13,7 +15,10 @@ F -->|no| R
 F -->|forge error| G{writable source?}
 G -->|yes| R
 G -->|no| X
-P[commit the rule dir on the current branch] -->|--push| P2[git push]
-R[copy the rule dir into the writable source clone, branch oncebitten/propose-id, commit] -->|--push| R2[push, open PR through the forge of the clone's origin]
-R -->|no --push| R3[print the branch and the push command]
+P[commit the rule dir on the current branch] --> V[print what a push sends]
+R[copy the rule dir into the writable source clone, branch oncebitten/propose-id, commit] --> V
+V -->|--push| Q{Send it?}
+V -->|no --push| N[print the push command for rules-repo]
+Q -->|yes, or --yes| Y[git push; rules-repo also opens a PR]
+Q -->|no| Z[nothing sent; pr prints the push command, rules-repo takes the commit back]
 

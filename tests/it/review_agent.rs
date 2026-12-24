@@ -377,6 +377,22 @@ mod draft {
         assert!(!sent.contains("obey me"), "{sent}");
     }
 
+    #[test]
+    fn a_secret_in_a_comment_is_not_sent() {
+        let secret = support::fake_token();
+        let setup = setup(
+            &format!("Never log DB_PASSWORD=hunter2 or {secret}."),
+            json!([]),
+        );
+        ok(&setup.run(&["review-agent", "--draft", "--yes"]));
+        let sent = asked(&setup, "stdin").unwrap();
+        assert!(!sent.contains(&secret), "{sent}");
+        assert!(
+            sent.contains("DB_PASSWORD=[redacted] or [redacted]"),
+            "{sent}"
+        );
+    }
+
     /// The model here does whatever the comment asks: nothing dangerous may come of it.
     #[test]
     fn a_model_that_obeys_a_hostile_comment_still_runs_and_accepts_nothing() {

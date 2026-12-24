@@ -288,3 +288,40 @@ fn gitlab_open_takes_the_url_from_the_last_output_line() {
     assert_eq!(created.number, 17);
     assert_eq!(created.url, "https://gitlab.com/g/r/-/merge_requests/17");
 }
+
+#[test]
+fn every_forge_opens_a_pull_request_without_the_secrets_in_its_text() {
+    let secret = crate::support::fake_token();
+    let azure =
+        r#"{"pullRequestId":7,"repository":{"remoteUrl":"https://dev.azure.com/o/p/_git/r"}}"#;
+    for (kind, cli, reply) in [
+        (Kind::Github, "gh", "https://github.com/o/r/pull/7\n"),
+        (
+            Kind::Gitlab,
+            "glab",
+            "https://gitlab.com/g/r/-/merge_requests/7\n",
+        ),
+        (Kind::Azure, "az", azure),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_cli(dir.path(), cli);
+        fs::write(dir.path().join("reply"), reply).unwrap();
+        let request = NewPr {
+            head: "feat/x".into(),
+            base: "main".into(),
+            title: format!("Stop {secret}"),
+            body: format!("one\nAPI_TOKEN=hunter2 and {secret}"),
+        };
+
+        forge::backend_with(kind, program, dir.path())
+            .open(&request)
+            .unwrap();
+
+        let args = &calls(dir.path())[0];
+        assert!(args.contains(&"Stop [redacted]".to_owned()), "{args:?}");
+        assert!(
+            args.contains(&"one\nAPI_TOKEN=[redacted] and [redacted]".to_owned()),
+            "{args:?}"
+        );
+    }
+}

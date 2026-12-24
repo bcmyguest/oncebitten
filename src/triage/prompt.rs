@@ -1,3 +1,5 @@
+use crate::redact::redact;
+
 /// Upper bound on the prompt text sent to a host.
 pub const MAX_PROMPT_BYTES: usize = 12_000;
 /// Occurrences listed per cluster, in stored order.
@@ -154,7 +156,7 @@ pub fn turns_block(turns: &[Turn]) -> String {
             .iter()
             .map(|(tool, summary)| {
                 let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-                bound(&format!("{tool}: {summary}"), MAX_ACTION_BYTES)
+                bound(&redact(&format!("{tool}: {summary}")), MAX_ACTION_BYTES)
             })
             .collect();
         if actions.is_empty() {
@@ -181,7 +183,7 @@ pub fn failures_block(failures: &[Failure]) -> String {
     let mut out = FAILURES_HEADER.to_string();
     for failure in &known[known.len().saturating_sub(MAX_FAILURES)..] {
         out.push_str(&format!("- ts={}\n", failure.ts));
-        if let Some(error) = &failure.error {
+        if let Some(error) = failure.error.as_deref().map(redact) {
             let mut start = error.len().saturating_sub(MAX_ERROR_BYTES);
             while !error.is_char_boundary(start) {
                 start += 1;
@@ -194,7 +196,7 @@ pub fn failures_block(failures: &[Failure]) -> String {
             let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
             out.push_str(&format!(
                 "  then succeeded: {}\n",
-                bound(&command, MAX_SUMMARY_BYTES)
+                bound(&redact(&command), MAX_SUMMARY_BYTES)
             ));
         }
     }
@@ -260,7 +262,12 @@ pub fn classes_block(classes: &[KnownClass]) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         let line = bound(
-            &format!("- {} (clusters={}): {cause}", known.class, known.clusters),
+            &format!(
+                "- {} (clusters={}): {}",
+                known.class,
+                known.clusters,
+                redact(&cause)
+            ),
             MAX_ACTION_BYTES * 2,
         );
         if CLASSES_HEADER.len() + out.len() + line.len() + 1 > MAX_CLASS_BYTES {
@@ -290,7 +297,12 @@ pub fn context_block(rules: &[(String, String)], rejections: &[String]) -> Strin
         .collect();
     let rejection_lines: Vec<String> = rejections
         .iter()
-        .map(|reason| bound(&format!("- rejected: {reason}"), MAX_SUMMARY_BYTES))
+        .map(|reason| {
+            bound(
+                &format!("- rejected: {}", redact(reason)),
+                MAX_SUMMARY_BYTES,
+            )
+        })
         .collect();
     let reserved = take(
         &rejection_lines,
@@ -371,7 +383,10 @@ fn cluster_text(input: &PromptInput, context: &str, turns: &str) -> String {
     if let Some(tool) = &input.tool {
         out.push_str(&format!("tool: {tool}\n"));
     }
-    out.push_str(&format!("pattern: {}\n", bound(&input.pattern, 200)));
+    out.push_str(&format!(
+        "pattern: {}\n",
+        bound(&redact(&input.pattern), 200)
+    ));
     out.push_str(&format!("sessions: {}\n", input.sessions));
     let shown = input.occurrences.len().min(MAX_OCCURRENCES);
     out.push_str(&format!(
@@ -379,10 +394,11 @@ fn cluster_text(input: &PromptInput, context: &str, turns: &str) -> String {
         input.occurrences.len()
     ));
     for occurrence in input.occurrences.iter().take(MAX_OCCURRENCES) {
-        let cut = if occurrence.summary.len() > MAX_SUMMARY_BYTES {
+        let summary = redact(&occurrence.summary);
+        let cut = if summary.len() > MAX_SUMMARY_BYTES {
             format!(
                 " (cut for this prompt: {MAX_SUMMARY_BYTES} of {} bytes shown; the store holds the full text, so do not call the evidence truncated)",
-                occurrence.summary.len()
+                summary.len()
             )
         } else {
             String::new()
@@ -392,7 +408,7 @@ fn cluster_text(input: &PromptInput, context: &str, turns: &str) -> String {
             occurrence.host,
             occurrence.ts,
             occurrence.signals.join(","),
-            bound(&occurrence.summary, MAX_SUMMARY_BYTES)
+            bound(&summary, MAX_SUMMARY_BYTES)
         ));
     }
     if !turns.is_empty() {
