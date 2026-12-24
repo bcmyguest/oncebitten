@@ -527,6 +527,30 @@ fn a_prompt_matching_an_at_stop_rule_is_held_and_prints_nothing() {
 }
 
 #[test]
+fn a_store_error_keeps_the_messages_of_other_prompt_rules() {
+    let repo = repo_with_review_rule();
+    let now = REVIEW_RULE
+        .replace("review-comments", "review-now")
+        .replace("at = \"stop\"\n", "");
+    let dir = ".oncebitten/rules/review-now";
+    repo.write(&format!("{dir}/rule.toml"), &now);
+    for (name, text) in [("bad", "review"), ("fixed", "build")] {
+        repo.write(
+            &format!("{dir}/fixtures/{name}.json"),
+            &json!({"event": "prompt", "prompt": text}).to_string(),
+        );
+    }
+    std::fs::create_dir_all(db(&repo)).unwrap();
+
+    let output = steer(&repo, "claude", &prompt_payload(&repo, "s", "review"), &[]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let out = both(&output);
+    assert!(out.contains("oncebitten review-now: "), "{out}");
+    assert!(out.contains("stop reminder not held"), "{out}");
+}
+
+#[test]
 fn a_prompt_that_matches_no_at_stop_rule_leaves_no_store() {
     let repo = repo_with_review_rule();
 

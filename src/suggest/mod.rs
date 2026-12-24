@@ -651,7 +651,7 @@ fn checked(repo: &Path, locations: &[String]) -> (Vec<String>, Vec<String>) {
     (kept, refused)
 }
 
-fn engine_name(engine: Engine) -> String {
+pub(crate) fn engine_name(engine: Engine) -> String {
     serde_json::to_value(engine)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
@@ -711,6 +711,42 @@ pub fn queue(
     if let Some(reason) = duplicate(store, &cluster_id, candidate, rules)? {
         return Ok(Outcome::Skipped(reason));
     }
+    let entry = Entry {
+        name: &draft.id,
+        summary: format!("{}: {}", candidate.source, draft.description),
+        root_cause: root_cause(candidate),
+        draft,
+    };
+    let (cluster_id, recorded) = record_entry(store, inputs, repo, &entry, prove, now)?;
+    if candidate.kind == Kind::Convention {
+        record_cited_hits(store, &cluster_id, &candidate.violations)?;
+    }
+    Ok(Outcome::Queued {
+        cluster: cluster_id,
+        recorded,
+    })
+}
+
+/// One drafted rule on its way into the queue as `suggestion` evidence.
+pub(crate) struct Entry<'a> {
+    /// Names the evidence cluster: the same name is the same proposal.
+    pub name: &'a str,
+    pub summary: String,
+    pub root_cause: String,
+    pub draft: &'a Draft,
+}
+
+/// Records `entry` as evidence and queues its rule through the normal proposal path.
+pub(crate) fn record_entry(
+    store: &Store,
+    inputs: &Inputs,
+    repo: &Path,
+    entry: &Entry<'_>,
+    prove: &dyn Fn(&Rule) -> Replayed,
+    now: i64,
+) -> Result<(String, Recorded)> {
+    let engine = engine_name(entry.draft.engine);
+    let cluster_id = evidence::cluster_id(SUGGESTION, &engine, entry.name);
     let event = NewEvent {
         ts: now,
         host: EVENT_HOST.to_owned(),
@@ -718,15 +754,15 @@ pub fn queue(
         repo: Some(proposals::repo_key(repo)),
         kind: SUGGESTION.to_owned(),
         tool: Some(engine),
-        summary: format!("{}: {}", candidate.source, draft.description),
+        summary: entry.summary.clone(),
     };
     let capture = Capture {
         git_head: None,
-        tool_use_id: Some(format!("suggest/{}/{now}", draft.id)),
+        tool_use_id: Some(format!("suggest/{}/{now}", entry.name)),
     };
     let signal = Signal {
         kind: SUGGESTION,
-        detail: draft.id.clone(),
+        detail: entry.name.to_owned(),
     };
     store.record_captured(&event, &[signal], &capture)?;
     let clusters = evidence::load(store)?;
@@ -735,15 +771,15 @@ pub fn queue(
         verdict: Verdict {
             repeatable: true,
             user_correction: false,
-            root_cause: bound(&root_cause(candidate), 900),
-            proposed_fix_kind: match draft.engine {
+            root_cause: bound(&entry.root_cause, 900),
+            proposed_fix_kind: match entry.draft.engine {
                 Engine::Steer => FixKind::AgentWorkflow,
                 _ => FixKind::Lint,
             },
             generality: Generality::Project,
             mistake_class: None,
         },
-        draft: Some(draft.clone()),
+        draft: Some(entry.draft.clone()),
     };
     let in_repo = Inputs {
         cwd: repo.to_path_buf(),
@@ -751,13 +787,7 @@ pub fn queue(
     };
     let prove = |rule: &Rule| prove_or_wait(rule, prove);
     let recorded = proposals::record(store, &in_repo, cluster, &answer, &prove, now)?;
-    if candidate.kind == Kind::Convention {
-        record_cited_hits(store, &cluster_id, &candidate.violations)?;
-    }
-    Ok(Outcome::Queued {
-        cluster: cluster_id,
-        recorded,
-    })
+    Ok((cluster_id, recorded))
 }
 
 /// `<source>: <evidence>`, then the category and the cited locations.

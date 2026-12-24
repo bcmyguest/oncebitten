@@ -264,6 +264,7 @@ Git runs through the `git` binary.
 | Command | Does | Exit |
 |---|---|---|
 | `oncebitten init [--yes] [--personal] [--dry-run]` | Detect the repository's tools and enable the shipped presets that fit (see [Init](#init)) | 0 written, nothing to write, or declined; 2 not a git repository or an unreadable config |
+| `oncebitten draft code\|command "<sentence>" --bad <text> --fixed <text>` | Test one hand-written rule on its examples and queue it for your yes (see [proposals.md](proposals.md#write-a-rule-yourself)) | 0 drafted; 2 refused |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
 | `oncebitten rules list [--ci]` | Print `id  mode  status  origin` per rule | 0; 1 on rule errors; 2 when the check cannot run |

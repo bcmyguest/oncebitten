@@ -16,7 +16,7 @@ use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::proof;
 use crate::proposals::{Kind, ProposalRow, State};
-use crate::rule::{self, is_fixture_named, Check};
+use crate::rule::{self, is_fixture_named, Check, Trigger};
 use crate::shell;
 use crate::steer::{Decision, SteerEvent};
 use crate::store::{self, Store};
@@ -170,12 +170,22 @@ pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
         format!("bad:\n{}", example(dir, "bad")?),
         format!("fixed:\n{}", example(dir, "fixed")?),
     ];
+    if let Check::Steer(steer) = &rule.check {
+        if let Trigger::Tool {
+            command: Some(command),
+            ..
+        } = &steer.trigger
+        {
+            lines.insert(2, format!("matches: {command}"));
+        }
+    }
     if let Some(found) = &row.hits {
         lines.push(format!("already here: {}", hits::summary_text(found)));
         lines.extend(found.samples.iter().map(|sample| format!("  {sample}")));
     }
     if !row.proven {
-        lines.push("not proven: no valid replay on record".to_owned());
+        let why = row.note.as_deref().unwrap_or("no valid replay on record");
+        lines.push(format!("not proven: {why}"));
     }
     Ok(lines.join("\n"))
 }

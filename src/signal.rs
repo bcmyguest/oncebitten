@@ -177,6 +177,11 @@ fn strip_quoted(text: &str) -> String {
     out
 }
 
+/// What a person typed: `text` without host-injected blocks and pasted material.
+pub fn typed_words(text: &str) -> String {
+    strip_quoted(&strip_harness_blocks(text))
+}
+
 /// Whether `text` opens with a relayed frame: a relay tag, or one of `markers`.
 pub fn is_relayed<M: AsRef<str>>(text: &str, markers: &[M]) -> bool {
     let start = text.trim_start();
@@ -256,7 +261,7 @@ fn json_string(text: &str) -> Option<String> {
 
 /// Phrases in `lexicon` that `text` contains, lowercased, in lexicon order, once each.
 pub fn matched_phrases<P: AsRef<str>>(text: &str, lexicon: &[P]) -> Vec<String> {
-    let typed = strip_quoted(&strip_harness_blocks(text));
+    let typed = typed_words(text);
     let lowered = normalize_apostrophes(&typed.to_lowercase());
     let mut found: Vec<String> = Vec::new();
     for phrase in lexicon {

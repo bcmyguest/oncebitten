@@ -130,7 +130,7 @@ prompt = '(?i)review comments?'
 2. On the host's `Stop` event the hook reads the session's rows, deletes them all, drops each rule that is no longer active, and prints `{"decision": "block", "reason": "oncebitten <id>: <message>"}` with one line per rule. The host keeps the agent going with the reason as its instruction.
 3. The next `Stop` of that turn carries `stop_hook_active: true`. The hook then prints nothing and deletes the session's rows, so a rule holds the agent back once per turn.
 
-Rows that never meet a stop expire with the events (`evidence.ttl_days`). The hook opens the store only for a prompt that matches an `at = "stop"` rule and for a `Stop` event; a `Stop` without a store prints nothing and creates none. A store error goes to stderr and the hook prints nothing.
+Rows that never meet a stop expire with the events (`evidence.ttl_days`). The hook opens the store only for a prompt that matches an `at = "stop"` rule and for a `Stop` event; a `Stop` without a store prints nothing and creates none. A store error goes to stderr and holds nothing; other rules that match the prompt still print their messages.
 
 `at = "stop"` works on claude and codex. On cursor, copilot, opencode and pi such a rule does nothing: no message with the prompt, none at the stop.
 
@@ -163,6 +163,10 @@ oncebitten steer --host <claude|codex|cursor|copilot|opencode|pi>
 The hook reads the host's payload from stdin, maps a pre-tool or prompt event to the normalized shape, loads rules as `check` does (project, sources, examples) from the payload's working directory, matches every active steer rule and prints the host's output. On claude and codex it also answers `Stop` (see [At stop](#at-stop)) and `SessionStart` (see [Session-start notice](#session-start-notice)). It prints nothing when no rule matches or the event is of another kind. It always exits 0: a bad payload goes to stderr and the agent carries on unsteered. A rule that fails to load, or a `rules.use_examples` id this version does not ship, disables only itself: its error goes to stderr and the valid rules still match. A clash between valid rules (duplicate id, bad override) still fails the whole load and the agent carries on unsteered. With `ONCEBITTEN_TRIAGE=1` it drains stdin and exits 0.
 
 `oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
+
+## Stated rules
+
+When a prompt has a sentence that starts with "never", "always", "from now on" or "going forward", the hook tells the agent to offer `oncebitten draft`. See [Write a rule yourself](proposals.md#write-a-rule-yourself).
 
 ## Accepting a proposal
 
