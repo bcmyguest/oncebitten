@@ -704,7 +704,8 @@ impl Store {
     /// Records `decision` and deletes the evidence behind it. `occurrences`
     /// pairs each event id with the signal kinds the cluster holds on it;
     /// those signals go, and so does any event left without a signal. A
-    /// cluster decided again adds the new counts to its record.
+    /// cluster decided again adds the new counts to its record. The record has no
+    /// expiry, so secrets from events older than redaction are hidden here.
     pub fn decide(&self, decision: &Decision, occurrences: &[(i64, Vec<String>)]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for (event, kinds) in occurrences {
@@ -742,7 +743,7 @@ impl Store {
                 decision.ts,
                 decision.outcome.as_str(),
                 decision.rule,
-                decision.reason,
+                decision.reason.as_deref().map(redact),
                 decision.occurrences,
                 decision.sessions,
                 decision.first_seen,
@@ -750,7 +751,7 @@ impl Store {
                 decision.class,
                 decision.source,
                 decision.tool,
-                decision.pattern,
+                decision.pattern.as_deref().map(redact),
             ],
         )?;
         tx.commit()?;

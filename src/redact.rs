@@ -10,7 +10,7 @@ const TOKENS: &[&str] = &[
     // GitHub, GitLab
     r"\bgh[pousr]_[A-Za-z0-9]{30,}",
     r"\bgithub_pat_[A-Za-z0-9_]{22,}",
-    r"\bgl(?:pat|rt|dt|ptt|cbt|ft|soat|agent|oas)-[A-Za-z0-9_-]{20,}",
+    r"\bgl(?:pat|rt|dt|ptt|cbt|ft|soat|agent|oas|imt|ffct)-[A-Za-z0-9_-]{20,}",
     // AWS access key id, Google
     r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
     r"\bAIza[A-Za-z0-9_-]{35}",
@@ -57,6 +57,8 @@ const HINTS: &[&str] = &[
     "glsoat-",
     "glagent-",
     "gloas-",
+    "glimt-",
+    "glffct-",
     "akia",
     "asia",
     "aiza",
@@ -85,7 +87,7 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r#"(?i)\bauthorization["'\\]*\s*[:=]\s*["'\\]*(?:(?:bearer|basic|token|digest)\s+)?(?P<value>[^\s"'\\]+)"#.to_string(),
         r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})".to_string(),
-        r#"(?i)\bcookie:\s*(?P<value>[^"'\n&|]+)"#.to_string(),
+        r#"(?i)\bcookie:[ \t]*(?P<value>[^"'\n&|]+)"#.to_string(),
         r#"://[^\s/:@"']*:(?P<value>[^\s/@"']+)@"#.to_string(),
         r#"\bcurl\b[^|;&\n]*?\s(?:-u|--user)[\s=]*["']?[^\s:"']+:(?P<value>[^\s"']+)"#.to_string(),
         format!(r"(?i)--[a-z0-9-]*{NAME}\s+{FLAG_VALUE}"),

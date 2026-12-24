@@ -68,7 +68,7 @@ test_commands = ["make check", "just test"]
   - the value given to a name that ends in `token`, `secret`, `password`, `passwd`, `passphrase`, `api_key`, `access_key`, `private_key` or `secret_key`, as `NAME=value`, `--name value` or `"name": "value"`;
   - `Authorization` and `Cookie` header values, `Bearer` tokens, `user:password@` in a URL and `curl -u user:password`.
 - Not removed: a secret in no listed format, such as `mysql -phunter2` or a bare password in `echo`; a value that starts with `$` or `<`, taken as a reference such as `$TOKEN`; or personal data such as names, addresses and host names.
-- Older rows are not rewritten. A command saved before this version keeps any secret it holds until its event expires: 30 days by default (`evidence.ttl_days`), or, when a waiting proposal names the event, once you decide that proposal.
+- Older rows are not rewritten and not wiped. A command saved before this version keeps any secret it holds until its event expires: 30 days by default (`evidence.ttl_days`), or, when a waiting proposal names the event, once you decide that proposal. A decision made before this version keeps the command it was about, without an expiry; a decision made now removes secrets from it first. SQLite may keep the bytes of a deleted row in the file until it reuses the space. Doctor warns when others can read the file.
 
 ## Hosts
 

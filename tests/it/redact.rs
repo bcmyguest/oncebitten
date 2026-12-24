@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use oncebitten::capture::run;
+use oncebitten::evidence;
 use oncebitten::redact::redact;
 use oncebitten::signal::{Signal, REPEAT_FAILURE, TOOL_FAILURE};
-use oncebitten::store::{NewEvent, Store};
+use oncebitten::store::{NewEvent, Outcome, Store};
 use tempfile::TempDir;
 
 /// Made up here, so no scanner takes this file for a leak.
@@ -57,6 +58,8 @@ fn tokens_with_a_known_format_are_hidden() {
         "glsoat-",
         "glagent-",
         "gloas-",
+        "glimt-",
+        "glffct-",
         "ya29.",
         "xoxb-",
         "sk-",
@@ -182,6 +185,25 @@ fn the_store_hides_secrets_whoever_records_the_event() {
     let text = stored_text(&db);
     assert!(!text.contains("hunter2"), "{text}");
     assert_eq!(text.matches("[redacted]").count(), 2);
+}
+
+#[test]
+fn deciding_an_event_saved_before_redaction_hides_its_secret_in_the_record() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("events.db");
+    let store = Store::open(&db).unwrap();
+    run("claude", &failure("a", "make old"), &db, 1).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE events SET summary = 'API_TOKEN=hunter2 make old'",
+            [],
+        )
+        .unwrap();
+    let id = evidence::load(&store).unwrap()[0].id.clone();
+    evidence::decide(&store, &id, Outcome::Rejected, None, Some("no"), 2, 0).unwrap();
+    let pattern = store.decision(&id).unwrap().unwrap().pattern.unwrap();
+    assert_eq!(pattern, "API_TOKEN=[redacted] make old");
 }
 
 #[cfg(unix)]
