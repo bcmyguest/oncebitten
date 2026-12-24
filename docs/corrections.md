@@ -1,6 +1,6 @@
 # Corrections from commit history
 
-`oncebitten corrections` reads commits, not sessions: a line one commit added and a later commit rewrote is a correction someone already made. It runs git and, for a pull request, `gh`; it makes no model call. Themes go through the evidence store and the same threshold and proposal path as [review comments](review-comments.md).
+`oncebitten corrections` reads commits, not sessions: a line one commit added and a later commit rewrote is a correction someone already made. It runs git and, for a pull request, `gh`; it makes no model call. Themes are recorded as evidence. They draft no rule: a changed line does not say whether it was a mistake or a migration. To draft a rule from a theme by hand, run `oncebitten triage <cluster>`.
 
 ```sh
 oncebitten corrections <pr> [--dry-run]               # the commits of a GitHub pull request
@@ -50,15 +50,15 @@ Paths matching `corrections.ignore` (lockfiles, `*.min.js`, `*.snap`, `*.svg`, `
 
 ## Themes
 
-| Theme | From | Proposal |
+| Theme | From | Tool |
 | --- | --- | --- |
-| `Avoid <call>: a later commit replaced it.` | a call `before` made that none of the commit's added lines makes; method names as common as `.clone()` or `.map()`, macros such as `bail!`, calls inside comments, and functions the repo itself defines are left out | ast-grep rule, self-checked by replay |
-| `When <a> changes, also update <b>.` | a correcting commit that touches at most 4 paths, `b` touched by it and not by the introducing commit, `a` present at `HEAD`, and `b` changed in at least `corrections.min_co_change_percent` (default 50) of the commits that changed `a` | diff rule |
-| `Name <old> <new>: commits renamed it.` | a `rename` edit | ast-grep rule banning the old name |
-| `Rewrite <before shape> as <after shape>.` | other `refactor-pattern` hunks, identifiers both sides share masked as `I` and literals as `L` | ast-grep when the hunk dropped a call, else judge |
-| the correcting commit's subject | each correcting series commit | judge rule |
+| `Avoid <call>: a later commit replaced it.` | a call `before` made that none of the commit's added lines makes; method names as common as `.clone()` or `.map()`, macros such as `bail!`, calls inside comments, and functions the repo itself defines are left out | `banned-api` |
+| `When <a> changes, also update <b>.` | a correcting commit that touches at most 4 paths, `b` touched by it and not by the introducing commit, `a` present at `HEAD`, and `b` changed in at least `corrections.min_co_change_percent` (default 50) of the commits that changed `a` | `co-change` |
+| `Name <old> <new>: commits renamed it.` | a `rename` edit | `banned-api` |
+| `Rewrite <before shape> as <after shape>.` | other `refactor-pattern` hunks, identifiers both sides share masked as `I` and literals as `L` | `banned-api` when the hunk dropped a call, else `judge` |
+| the correcting commit's subject | each correcting series commit | `judge` |
 
-Judge proposals cannot be accepted until step 16's precision gate, as for review comments.
+The tool is the evidence cluster's `tool` ([evidence.md](evidence.md)).
 
 ## Sessions, provenance and dedupe
 
@@ -78,13 +78,13 @@ Measured on this repository, 2026-12-04 (`--history origin/main` and PRs 1 to 68
 - Feature evolution: a feature commit that rewrites a line the previous feature commit added is churn, not a fix. `extend` drops most; the rest is why `embedded-fix` needs 3 sessions.
 - Squash-merge bodies listing a branch's `fix:` commits give every hunk a `body:fix` cue.
 - Docs rewritten in a fix commit read as corrections of the docs.
-- A judge theme from a subject such as `send the prompt on stdin, not argv` is the commit's intent, not a rule; review drafts it as judge only.
+- A judge theme from a subject such as `send the prompt on stdin, not argv` is the commit's intent, not a rule.
 - Stacked or reopened pull requests that do not share a first commit and change other lines count as two sessions.
-- A rename that is a planned follow-up, not a fix of a bad name, still drafts a naming rule.
+- A rename that is a planned follow-up, not a fix of a bad name, still raises a naming theme.
 
 ## Calling it from a harvest
 
-`corrections::cli::run(&inputs, &Scope::Pr(n), Some(&store), prove, now)` reads one pull request and returns a `Report` (`scan`, `themes`, `learned`). The `review-comments` harvest calls it in `review_one` (`src/main.rs`) for each pull request it reads, unless `--no-corrections` is passed ([review-comments.md](review-comments.md#harvest-closed-pull-requests)). It records under host `commits`, separate from `review-comment` evidence, and stores nothing in a dry run.
+`corrections::cli::run(&inputs, &Scope::Pr(n), Some(&store), now)` reads one pull request and returns a `Report` (`scan`, `themes`, `learned`). The `review-comments` harvest calls it in `review_one` (`src/main.rs`) for each pull request it reads, unless `--no-corrections` is passed ([review-comments.md](review-comments.md#harvest-closed-pull-requests)). It records under host `commits`, separate from `review-comment` evidence, and stores nothing in a dry run.
 
 The harvest and `--history` read different commits of a merged pull request: the harvest reads the branch's own commits, `--history` the squash commit on main. A pull request is one session keyed by its first commit, so a rerun or a stacked pull request counts once. The squash commit rewrites main's lines, not the branch's, so its pairs differ from the branch's; when the branch rewrote a main line, both sides can raise the same theme from different first lines. The `(#n)` join above makes them one session. Two cases still count twice:
 

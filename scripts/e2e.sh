@@ -63,8 +63,10 @@ echo "== exception"
 expect 0 "exception add" oncebitten exception add py-utcnow --paths src/bad.py --reason "legacy module" --expires 2099-01-01
 show 3
 expect 0 "exception list" oncebitten exception list; show 3
-expect 0 "gate pr passes with exception" oncebitten gate pr --base origin/main; show 3
-rm -f .oncebitten/exceptions.toml
+git add -A && ci exception
+expect 0 "gate pre-push passes with exception" oncebitten gate pre-push --base origin/main; show 3
+expect 1 "gate pr ignores the exception its own branch adds" oncebitten gate pr --base origin/main; show 4
+git rm -q .oncebitten/exceptions.toml && ci "drop exception"
 
 echo "== baseline"
 expect 0 "baseline update" oncebitten baseline update

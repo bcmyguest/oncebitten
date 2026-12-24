@@ -192,6 +192,11 @@ pub fn report(report: &Report, stage: Stage) -> Log {
         message: text(warning),
         associated_rule: None,
     }));
+    execution.extend(report.changes.iter().map(|change| Notification {
+        level: "note",
+        message: text(&gate::change_note(change)),
+        associated_rule: None,
+    }));
     let proof_level = match stage {
         Stage::Pr => "error",
         Stage::PrePush => "warning",

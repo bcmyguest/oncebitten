@@ -1,7 +1,7 @@
 //! `oncebitten gate`: the blocking check behind the pre-push hook and CI. It
 //! runs the active block rules on the paths a push or pull request changes,
 //! requires replay proofs (for active steer rules too), and lets baselined
-//! violations through.
+//! violations through. `pr` judges with the base commit's rules (`base.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Result};
 
 use crate::attachments;
+use crate::base;
 use crate::baseline::{self, Baseline};
 use crate::check::{self, Checked};
-use crate::config::{self, Inputs, Runtime};
+use crate::config::{self, Config, Inputs, Runtime};
 use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
@@ -30,6 +31,10 @@ use crate::sources;
 pub const FROM_REF: &str = "PRE_COMMIT_FROM_REF";
 pub const TO_REF: &str = "PRE_COMMIT_TO_REF";
 
+/// The warning when the base branch has no `.oncebitten/`.
+const NO_BASE_RULES: &str =
+    "the base has no .oncebitten/, so no rule gated this pull request; rules it adds gate the next one";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     PrePush,
@@ -45,7 +50,11 @@ pub enum Range {
 
 pub struct Report {
     pub range: Range,
-    /// Rules the gate ran whose proof does not stand.
+    /// The commit whose rules judged a pull request; `None` for pre-push, which reads the checkout.
+    pub rules_from: Option<String>,
+    /// Rule changes in the pull request, which take effect after the merge.
+    pub changes: Vec<String>,
+    /// Rules in the checkout whose proof does not stand.
     pub proofs: Vec<(String, Validity)>,
     /// Outcomes with baselined findings removed.
     pub checked: Vec<Checked>,
@@ -89,18 +98,46 @@ pub fn run_with_forge(
     base: Option<&str>,
     forge_for: ForgeFor,
 ) -> Result<Report, Failure> {
-    let rules = rules::load(inputs, stage == Stage::Pr)?;
+    // The checkout's own files load and prove at both stages, so a pull request cannot merge a set that stops the gate.
+    let own_rules = rules::load(inputs, stage == Stage::Pr)?;
     let repo = config::repo_root(&inputs.cwd)
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
     let range = range(inputs, &repo, stage, base).map_err(Failure::CouldNotRun)?;
-    let changed = changed(inputs, &repo, &range).map_err(Failure::CouldNotRun)?;
-    let baseline = baseline::read_all(&repo, stage == Stage::Pr).map_err(Failure::CouldNotRun)?;
-    let exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
+    let paths = range_paths(inputs, &repo, &range).map_err(Failure::CouldNotRun)?;
+    let changed = check::without_rule_dirs(paths.clone());
+    let own_baseline =
+        baseline::read_all(&repo, stage == Stage::Pr).map_err(Failure::CouldNotRun)?;
+    let own_exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
+    let own_config = config::load(inputs).map_err(Failure::CouldNotRun)?.config;
+    let judged_by = match (stage, base) {
+        (Stage::Pr, Some(base)) => Some(base::load(inputs, &repo, base)?),
+        _ => None,
+    };
+    // What this pull request merges judges the next one, so read it the same way.
+    let merged = match (&judged_by, &range) {
+        (Some(_), Range::Diff { to, .. }) if base::touches_rules(&paths) => {
+            Some(base::load_merged(inputs, &repo, to)?)
+        }
+        _ => None,
+    };
+    let runtime = strictest(
+        own_config.sandbox.runtime,
+        judged_by.as_ref().map(|base| base.config.sandbox.runtime),
+    );
+    let (rules, config, mut baseline, exceptions) = match &judged_by {
+        Some(base) => (
+            &base.rules,
+            &base.config,
+            base.baseline.clone(),
+            base.exceptions.clone(),
+        ),
+        None => (&own_rules, &own_config, own_baseline, own_exceptions),
+    };
     let today = exceptions::today();
-    let gated = gated(&rules);
-    let loaded = config::load(inputs).map_err(Failure::CouldNotRun)?.config;
-    let (settings, runtime) = (loaded.judge, loaded.sandbox.runtime);
-    let proofs = proved(&rules)
+    let gated = gated(rules);
+    let settings = &config.judge;
+    let to_prove = merged.as_ref().map_or(&own_rules, |merged| &merged.rules);
+    let proofs = proved(to_prove)
         .into_iter()
         .filter(|resolved| needs_proof(&resolved.rule.check))
         .filter_map(|resolved| match proof_validity(&resolved.rule, runtime) {
@@ -108,6 +145,17 @@ pub fn run_with_forge(
             other => Some((resolved.id.clone(), other)),
         })
         .collect();
+    let mut changes = Vec::new();
+    let mut notices = Vec::new();
+    if let (Some(judged_by), Range::Diff { from, to }) = (&judged_by, &range) {
+        if !judged_by.set_up {
+            notices.push(NO_BASE_RULES.to_owned());
+        }
+        changes = base::changes(inputs, &repo, from, to).map_err(Failure::CouldNotRun)?;
+        notices.extend(base::edited_programs(&gated, &paths));
+        base::follow_renames(inputs, &repo, from, to, &mut baseline)
+            .map_err(Failure::CouldNotRun)?;
+    }
     let mut warnings: Vec<String> = baseline::ignored(&baseline)
         .map(|entry| {
             format!(
@@ -116,10 +164,11 @@ pub fn run_with_forge(
                 baseline::NATIVE_HINT
             )
         })
+        .chain(notices)
         .collect();
     let skipped = match stage {
         Stage::PrePush => skipped_needs(&gated),
-        Stage::Pr => inactive_judges(&gated, &settings),
+        Stage::Pr => inactive_judges(&gated, settings),
     };
     let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, stage == Stage::Pr);
     let mut waived = 0;
@@ -135,7 +184,7 @@ pub fn run_with_forge(
             &range,
             &active,
             &changed,
-            &settings,
+            settings,
             &mut warnings,
         );
         for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
@@ -148,6 +197,7 @@ pub fn run_with_forge(
         checked.extend(judged);
         accept_attachments(
             inputs,
+            config,
             &repo,
             &gated,
             &mut checked,
@@ -163,6 +213,8 @@ pub fn run_with_forge(
         .filter(|exception| !exception.is_live(today))
         .collect();
     Ok(Report {
+        rules_from: judged_by.as_ref().map(|base| base.commit.clone()),
+        changes,
         range,
         proofs,
         checked,
@@ -246,6 +298,7 @@ fn run_judges(
 /// pull request leaves the rule fired and adds one warning.
 fn accept_attachments(
     inputs: &Inputs,
+    config: &Config,
     repo: &Path,
     gated: &[&Resolved],
     checked: &mut [Checked],
@@ -266,7 +319,7 @@ fn accept_attachments(
         else {
             continue;
         };
-        let text = text.get_or_insert_with(|| match pr_text(inputs, repo, forge_for) {
+        let text = text.get_or_insert_with(|| match pr_text(inputs, config, repo, forge_for) {
             Ok(text) => Some(text),
             Err(error) => {
                 warnings.push(format!(
@@ -285,14 +338,13 @@ fn accept_attachments(
 }
 
 /// The description and comments of the open pull request for the current branch.
-fn pr_text(inputs: &Inputs, repo: &Path, forge_for: ForgeFor) -> Result<String> {
+fn pr_text(inputs: &Inputs, config: &Config, repo: &Path, forge_for: ForgeFor) -> Result<String> {
     let branch = sources::git(&inputs.vars, repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if branch == "HEAD" {
         return Err(anyhow!(
             "HEAD is detached, so the branch has no pull request"
         ));
     }
-    let config = config::load(inputs)?.config;
     let kind = forge::select(config.forge, forge::origin_url(repo)?.as_deref())?;
     let backend = forge_for(kind, repo);
     let pr = backend
@@ -394,6 +446,16 @@ pub fn proved(rules: &[Resolved]) -> Vec<&Resolved> {
         .collect()
 }
 
+/// OpenShell when either side requires it: a pull request cannot drop the
+/// requirement, and one that adds it must already meet it.
+fn strictest(own: Runtime, base: Option<Runtime>) -> Runtime {
+    if own == Runtime::Openshell || base == Some(Runtime::Openshell) {
+        Runtime::Openshell
+    } else {
+        Runtime::Local
+    }
+}
+
 /// Whether the rule's proof stands for this binary under `sandbox.runtime`.
 /// `proof.json` is text anybody can write, so this reruns the fixtures: a steer
 /// rule's with the matcher, any other's with the checker in this process.
@@ -430,6 +492,14 @@ pub fn needs_proof(check: &Check) -> bool {
 /// `<id> skipped: <reason>`, the warning for a rule the stage did not run.
 pub fn skip_warning(id: &str, reason: &str) -> String {
     format!("{id} skipped: {reason}")
+}
+
+/// The note for one rule change in the pull request.
+pub fn change_note(change: &str) -> String {
+    format!(
+        "this pull request {}; it takes effect after the merge",
+        check::terminal_safe(change)
+    )
 }
 
 pub fn describe(id: &str, validity: &Validity) -> String {
@@ -541,13 +611,16 @@ fn since_merge_base(inputs: &Inputs, repo: &Path, base: &str) -> Result<Range> {
 /// The range's paths, minus the project's rule directories: their
 /// `fixtures/bad.*` exist to violate the rule.
 fn changed(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String>> {
-    let paths = match range {
+    range_paths(inputs, repo, range).map(check::without_rule_dirs)
+}
+
+fn range_paths(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String>> {
+    match range {
         Range::Diff { from, to } => {
-            check::git_names(inputs, repo, &["diff", "-z", "--name-only", from, to])?
+            check::git_names(inputs, repo, &["diff", "-z", "--name-only", from, to])
         }
-        Range::AllTracked => check::git_names(inputs, repo, &["ls-files", "-z"])?,
-    };
-    Ok(check::without_rule_dirs(paths))
+        Range::AllTracked => check::git_names(inputs, repo, &["ls-files", "-z"]),
+    }
 }
 
 /// Removes the findings `baseline` lists. Returns the remaining outcomes and how many it matched.

@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod attachments;
+pub mod base;
 pub mod baseline;
 pub mod capture;
 pub mod check;
@@ -34,6 +35,7 @@ pub mod post_edit;
 pub mod precision;
 pub mod proof;
 pub mod proposals;
+pub mod redact;
 pub mod registry;
 pub mod replay;
 pub mod reviews;
