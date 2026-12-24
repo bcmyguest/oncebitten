@@ -1446,7 +1446,11 @@ mod cli {
         repo.commit_all("rules");
         done(&repo, &["--yes"]);
         let exe = cached_copy(&repo, "bob's cache");
-        let hook = repo.project().join(".git/hooks/pre-push");
+        let hook = repo
+            .project()
+            .canonicalize()
+            .unwrap()
+            .join(".git/hooks/pre-push");
         super::support::write_script(&hook, "set -eu\ncat >/dev/null\necho my own hook");
         let out = done(&repo, &["--yes"]);
         let line = line_to_add(&out, &hook, exe.to_str().unwrap());
