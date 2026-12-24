@@ -37,7 +37,7 @@ oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
 - `--exact` blocks only what `--bad` says. Use it when the user wants that one form and no other.
 - When the pipe is the mistake ("never pipe npm test"), give the piped command as `--bad` and the plain one as `--fixed`: the rule blocks the command piped into any command and leaves it alone otherwise. `--piped-into '^(tail|head)\b'` names the commands after the pipe (from 0.12.0; the gate of an older oncebitten refuses each push while such a rule is there).
 - `--wider` adds the known forms to a `--regex` of yours. When the output prints a command with `--wider`, run it if the user's sentence clearly means every spelling, and say so; otherwise ask.
-- `--everywhere` (from 0.12.0) makes a command rule hold in every directory, not in this repository only. Use it when the user says "in all my projects" or states a habit of their own; when you cannot tell, show the `applies:` line and ask. A code rule covers one repository.
+- `--everywhere` (from 0.12.0) makes a command rule hold in every directory, not in this repository only. Use it when the user says "in all my projects" or states a habit of their own; when you cannot tell, show the `applies:` line and ask. A code or diff rule covers one repository.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
 - `draft diff` makes its own examples. `--changed` and `--needs` take a path, a directory or a glob from the repository root, and both repeat; any one `--needs` is enough. It sees which files changed, not what changed in them: any edit of `CHANGELOG.md` passes. Say so to the user. When it says that no tracked file matches a glob, check the path.
 

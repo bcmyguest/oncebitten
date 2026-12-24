@@ -325,7 +325,7 @@ fn a_reminder_promotes_and_rolls_back() {
     let repo = Repo::new();
     let plain = plain(&repo);
     let id = draft(&repo, &plain);
-    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id]);
+    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id, "--remind"]);
     let promote = format!("rules promote {ID}");
     assert!(stdout(&accepted).contains(&promote), "{}", both(&accepted));
     assert_eq!(refused(&repo, &plain, BAD), None);
@@ -344,11 +344,13 @@ fn a_reminder_promotes_and_rolls_back() {
 fn a_waiting_one_shows_in_every_repository() {
     let repo = Repo::new();
     let id = draft(&repo, &repo.project());
-    for cwd in [untouched(&repo), plain(&repo)] {
+    // A session hears of a waiting rule once.
+    for (session, cwd) in [("one", untouched(&repo)), ("two", plain(&repo))] {
         let listed = repo.run_in(&cwd, &["proposals", "list"]);
         let line = stdout(&listed);
         assert!(line.contains(&id) && line.contains("everywhere"), "{line}");
-        let (answer, _) = hook(&repo, &cwd, "SessionStart", &json!({"source": "startup"}));
+        let start = json!({"source": "startup", "session_id": session});
+        let (answer, _) = hook(&repo, &cwd, "SessionStart", &start);
         let said = answer["hookSpecificOutput"]["additionalContext"].as_str();
         assert!(said.is_some_and(|said| said.contains(&id)), "{answer}");
     }
