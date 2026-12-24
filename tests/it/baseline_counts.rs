@@ -201,6 +201,38 @@ fn reindenting_a_match_of_several_lines_passes_and_a_copy_does_not() {
     );
 }
 
+/// An entry of 0.9.0 holds the hash of the old indentation, which `main` no longer has.
+#[test]
+fn an_old_entry_covers_a_reindented_match_after_the_merge() {
+    let call = |pad: &str| format!("{pad}print(\n{pad}    1,\n{pad})\n");
+    let repo = Repo::new();
+    repo.add_example("py-no-print", "active");
+    ok(&repo, &["replay", "py-no-print"]);
+    ok(&repo, &["rules", "sync"]);
+    repo.write(FILE, &call(""));
+    pushed(&repo, |repo| {
+        let text = json!({ "entries": [{
+            "rule": "py-no-print",
+            "path": FILE,
+            "sha256": proof::text_sha256(call("").trim_end()),
+        }]});
+        repo.write(".oncebitten/baseline.json", &text.to_string());
+    });
+    allowed(&repo, &format!("if True:\n{}", call("    ")));
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--ff-only", "feature"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["checkout", "-q", "feature"]);
+
+    allowed(&repo, &format!("if True:\n{}x = 1\n", call("    ")));
+    refused(
+        &repo,
+        &format!("if True:\n{}{}", call("    "), call("")),
+        &[5],
+        REFUSED_TWO,
+    );
+}
+
 #[test]
 fn a_renamed_file_keeps_its_count_in_a_pull_request() {
     let filler = "# a long file\n".repeat(20);

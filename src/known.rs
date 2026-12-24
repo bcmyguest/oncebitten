@@ -138,7 +138,7 @@ fn new_in_file(
         }
         let before = before.get_or_init(|| past.matches(check_file, past.from.as_deref(), path));
         let when_written = when_written.get_or_init(|| {
-            if past.own_baseline || !uncounted {
+            if !uncounted {
                 return Vec::new();
             }
             let commit = past.written_at(id.starts_with(baseline::LOCAL_PREFIX));
@@ -154,7 +154,13 @@ fn new_in_file(
             hashes.extend(same);
             count
         };
-        let earlier = like(before).max(like(when_written));
+        let (at_start, at_writing) = (like(before), like(when_written));
+        // On the base branch a match gone since the writing was fixed; the old text only names the entry.
+        let earlier = if past.own_baseline {
+            at_start
+        } else {
+            at_start.max(at_writing)
+        };
         let (allowed, no_count) = entries(&hashes);
         if allowed == 0 {
             new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
@@ -269,8 +275,16 @@ impl Past<'_> {
                 ])
             })
         } else {
+            // A pull request's own commits must not vouch for its matches.
+            let tip = self.from.as_deref().filter(|_| self.own_baseline);
             self.written_at.shared.get_or_init(|| {
-                last(&["rev-list", "-1", "HEAD", "--", ".oncebitten/baseline.json"])
+                last(&[
+                    "rev-list",
+                    "-1",
+                    tip.unwrap_or("HEAD"),
+                    "--",
+                    ".oncebitten/baseline.json",
+                ])
             })
         }
         .as_deref()
