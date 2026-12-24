@@ -14,7 +14,7 @@ A rule moves through three statuses, set by `status` in its `rule.toml`:
 
 A rule with `mode = "warn"` runs where a `block` rule runs: `check`, `gate pre-push`, `gate pr`, the `post-edit` hook and the language server. It prints its findings as warnings and never fails a push or a pull request.
 
-A code rule that triage drafted, from a session, a review comment or the commit history, starts in this mode, because it has no track record. `oncebitten suggest` drafts still block, because they come from guidance you wrote. A rule you write by hand has the mode you give it. Steer and judge rules do not change.
+A code rule that triage drafted, from a session, a review comment or the commit history, starts in this mode, because it has no track record. `oncebitten suggest` and `oncebitten draft code` drafts still block, because they come from guidance you wrote; `oncebitten suggest --fixes` drafts start as warnings. A rule you write by hand has the mode you give it. Steer and judge rules do not change.
 
 When a `warn` rule has fired 3 times, `oncebitten rules list` names it. oncebitten counts the fires and cannot know whether they were right, so you judge that:
 
