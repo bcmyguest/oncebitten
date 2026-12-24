@@ -61,6 +61,7 @@ mod proposals_cli;
 mod proposals_deny;
 mod proposals_review;
 mod proposals_workflow;
+mod redact;
 mod registry;
 mod replay;
 mod replay_host;
