@@ -16,10 +16,10 @@
     "og": "node scripts/og.mjs"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.42.6",
-    "@fontsource/dm-sans": "^5.3.0",
+    "@astrojs/starlight": "^0.43.3",
+    "@fontsource/dm-sans": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.3.1",
-    "astro": "^7.4.7"
+    "astro": "^7.5.2"
   },
   "devDependencies": {
     "@mermaid-js/mermaid-cli": "^12.2.0",
