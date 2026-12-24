@@ -62,10 +62,12 @@ pub fn here(store: &Store, inputs: &Inputs) -> Result<Vec<RuleFires>> {
         return Ok(Vec::new());
     };
     let counted = store.fires(&repo_key(&config::main_repo(&repo)))?;
-    let (rules, _) = rules::load_skipping_broken(inputs)
+    let (own, _) = rules::load_skipping_broken(inputs)
         .map_err(|failure| anyhow!("cannot load rules: {failure:?}"))?;
-    Ok(rules
+    let (everywhere, _) = rules::everywhere(&inputs.vars);
+    Ok(everywhere
         .into_iter()
+        .chain(own)
         .filter(|resolved| resolved.rule.status == Status::Active)
         .map(|resolved| {
             let counted = counted.get(&resolved.id);

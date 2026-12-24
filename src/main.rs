@@ -35,6 +35,7 @@ use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
 use oncebitten::redact;
+use oncebitten::registry::{Resolved, EVERYWHERE_PREFIX, EVERYWHERE_SOURCE};
 use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, Verdict};
@@ -42,7 +43,7 @@ use oncebitten::review_agent;
 use oncebitten::review_draft;
 use oncebitten::reviews;
 use oncebitten::rule::{self, Check, Effect, Rule, Status};
-use oncebitten::rules::{self, Failure};
+use oncebitten::rules::{self, Failure, Home};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
 use oncebitten::stats;
@@ -372,6 +373,9 @@ struct DraftExamples {
     /// An active rule to change: it is retired when a person accepts this one
     #[arg(long, value_name = "RULE")]
     replaces: Option<String>,
+    /// Apply it in every directory you work in, not in this repository only (command rules)
+    #[arg(long)]
+    everywhere: bool,
 }
 
 #[derive(Subcommand)]
@@ -1153,6 +1157,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         clean: examples.clean,
         id: examples.id,
         replaces: examples.replaces,
+        everywhere: examples.everywhere,
     };
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
@@ -1163,7 +1168,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
     println!(
         "{}",
-        approval::preview(&row, blocks_command, replaces.as_deref())?
+        approval::preview(&inputs, &row, blocks_command, replaces.as_deref())?
     );
     let flag = if blocks_command { " --deny" } else { "" };
     let mut tried = drafting::code_notes(&inputs, &request);
@@ -1189,6 +1194,9 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     }
     let name = hooks::command_name();
     println!("  {name} proposals accept {}{flag}", queued.proposal);
+    for line in drafting::offer_everywhere(&request) {
+        println!("{line}");
+    }
     // A rule without a setting is an error there and no news here.
     if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
         println!(
@@ -1319,9 +1327,8 @@ fn suggest_store(inputs: &Inputs, dry_run: bool) -> Result<Option<Store>> {
 }
 
 fn rule_summaries(inputs: &Inputs) -> Vec<suggest::RuleSummary> {
-    rules::load_skipping_broken(inputs)
-        .map(|(resolved, _)| resolved.iter().filter_map(suggest::summarize).collect())
-        .unwrap_or_default()
+    let known = rules::known_here(inputs);
+    known.iter().filter_map(suggest::summarize).collect()
 }
 
 fn rejection_reasons(store: Option<&Store>) -> Result<Vec<String>> {
@@ -1829,6 +1836,7 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
             }
         }
     }
+    let everywhere = proposals::is_everywhere(&row, inputs);
     let repo = PathBuf::from(row.repo);
     let dir = if deny {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
@@ -1841,16 +1849,28 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         cwd: repo,
         vars: inputs.vars.clone(),
     };
-    let qualified = qualified_id(&in_repo, &dir)?;
+    let rule = rule::load_rule(&dir)?;
+    let qualified = match everywhere {
+        true => format!("{EVERYWHERE_PREFIX}{}", rule.id),
+        false => qualified_id(&in_repo, &dir)?,
+    };
     let replaced = replaces.map(|old| (lifecycle::replace(&in_repo, &old, &qualified), old));
-    match gate::baseline_rule(&in_repo, &qualified) {
+    // A rule about commands has no hits in files, and here there is no repository to baseline.
+    let baselined = match everywhere {
+        true => Ok(None),
+        false => gate::baseline_rule(&in_repo, &qualified).map(Some),
+    };
+    match baselined {
         Ok(path) => {
-            let rule = rule::load_rule(&dir)?;
             let effect = approval::effect_text(&rule, false);
-            print!("accepted {id}: {} is active and {effect}", dir.display());
-            match rule.check {
-                Check::Steer(_) => println!(),
-                _ => println!("; existing hits baselined in {}", path.display()),
+            let reach = if everywhere { " everywhere" } else { "" };
+            print!(
+                "accepted {id}: {} is active{reach} and {effect}",
+                dir.display()
+            );
+            match (&rule.check, path) {
+                (Check::Steer(_), _) | (_, None) => println!(),
+                (_, Some(path)) => println!("; existing hits baselined in {}", path.display()),
             }
             if rule.may_block() || rule.effect() == Effect::Warns {
                 println!(
@@ -1884,7 +1904,7 @@ fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Resul
         Ok(None) => {}
         Ok(Some(file)) => {
             println!("retired {old}: {}", file.display());
-            if !old.starts_with(baseline::LOCAL_PREFIX) {
+            if !old.starts_with(baseline::LOCAL_PREFIX) && !old.starts_with(EVERYWHERE_PREFIX) {
                 println!("{old} is shared: commit its rule.toml, and share the new rule with oncebitten proposals deliver");
             }
         }
@@ -2043,7 +2063,9 @@ fn list_proposals(store: &Store, inputs: &Inputs, all: bool, held: bool) -> Resu
             .is_none_or(|root| proposals::queued_in(repo, root))
     };
     let rows = store.proposals()?;
-    let (here_rows, hidden): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| scoped(&row.repo));
+    let (here_rows, hidden): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|row| scoped(&row.repo) || proposals::is_everywhere(row, inputs));
     let mut shown = Vec::new();
     let mut held_back = 0;
     for row in here_rows {
@@ -2052,7 +2074,7 @@ fn list_proposals(store: &Store, inputs: &Inputs, all: bool, held: bool) -> Resu
         if reason.is_some() != held {
             continue;
         }
-        println!("{}", proposal_line(&row));
+        println!("{}", proposal_line(inputs, &row));
         if let Some(reason) = reason {
             println!("  held back: {reason}");
         }
@@ -2144,7 +2166,7 @@ fn rule_dir_missing(row: &ProposalRow) -> bool {
     row.kind == Kind::Proposal && row.dir.as_ref().is_some_and(|dir| !dir.is_dir())
 }
 
-fn proposal_line(row: &ProposalRow) -> String {
+fn proposal_line(inputs: &Inputs, row: &ProposalRow) -> String {
     let proof = match row.kind {
         Kind::Finding => "-",
         Kind::Proposal if rule_dir_missing(row) => "rule-dir-missing",
@@ -2160,7 +2182,10 @@ fn proposal_line(row: &ProposalRow) -> String {
         row.rule.as_deref().unwrap_or("-"),
         proof,
         hits,
-        row.repo
+        match proposals::is_everywhere(row, inputs) {
+            true => EVERYWHERE_SOURCE,
+            false => &row.repo,
+        }
     )
 }
 
@@ -2168,10 +2193,17 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     let Some(row) = store.proposal(id)? else {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
-    println!("{}", proposal_line(&row));
+    println!("{}", proposal_line(inputs, &row));
     if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
+        let rule = rule::load_rule(dir).ok();
+        if let Some(line) = rule
+            .as_ref()
+            .and_then(|rule| approval::reach(inputs, &row, rule))
+        {
+            println!("{line}");
+        }
         // As `draft` proposes it: with `--deny` where the rule can block.
-        let deny = rule::load_rule(dir).is_ok_and(|rule| rule.may_block());
+        let deny = rule.is_some_and(|rule| rule.may_block());
         if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
             println!("{text}");
         }
@@ -2409,29 +2441,13 @@ fn run_rules(action: RulesAction) -> Result<()> {
             }
         }
         RulesAction::Sync { frozen: false } => rules::sync(&inputs)?,
-        RulesAction::List { ci } => match rules::load(&inputs, ci) {
-            Ok(resolved) => {
-                for entry in &resolved {
-                    println!(
-                        "{}  {}  {}  {}  {}",
-                        entry.id,
-                        entry.rule.mode.as_str(),
-                        entry.rule.status.as_str(),
-                        entry.layer.label(),
-                        match entry.rule.status {
-                            Status::Active => entry.rule.effect().as_str(),
-                            _ => "off",
-                        }
-                    );
-                }
-                if !ci {
-                    suggest_promotions(&inputs);
-                }
-            }
-            Err(failure) => exit_with(failure),
-        },
+        RulesAction::List { ci } => list_rules(&inputs, ci),
         RulesAction::Validate { ci } => {
-            if let Err(failure) = rules::load(&inputs, ci) {
+            let loaded = match ci {
+                true => rules::load(&inputs, true),
+                false => rules::load_here(&inputs),
+            };
+            if let Err(failure) = loaded {
                 exit_with(failure);
             }
         }
@@ -2482,6 +2498,41 @@ fn run_rules(action: RulesAction) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `rules list`: the rules for every directory first; they hold when the repository's do not load.
+fn list_rules(inputs: &Inputs, ci: bool) {
+    let (everywhere, broken) = match ci {
+        true => Default::default(),
+        false => rules::everywhere(&inputs.vars),
+    };
+    everywhere.iter().for_each(print_rule);
+    if everywhere.is_empty() || config::repo_root(&inputs.cwd).is_some() {
+        match rules::load(inputs, ci) {
+            Ok(own) => own.iter().for_each(print_rule),
+            Err(failure) => exit_with(failure),
+        }
+    }
+    if !broken.is_empty() {
+        exit_with(Failure::Invalid(broken));
+    }
+    if !ci {
+        suggest_promotions(inputs);
+    }
+}
+
+fn print_rule(entry: &Resolved) {
+    println!(
+        "{}  {}  {}  {}  {}",
+        entry.id,
+        entry.rule.mode.as_str(),
+        entry.rule.status.as_str(),
+        entry.layer.label(),
+        match entry.rule.status {
+            Status::Active => entry.rule.effect().as_str(),
+            _ => "off",
+        }
+    );
 }
 
 /// Exits 2 unless a person says yes to turning the active rule `id` off. What
@@ -2748,6 +2799,11 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
             reason,
             expires,
         } => {
+            if rule.starts_with(EVERYWHERE_PREFIX) {
+                exit_could_not_run(Failure::CouldNotRun(anyhow::anyhow!(
+                    "`{rule}` judges commands, not files, so an exception does not change it; change it with oncebitten draft command --everywhere --replaces, or turn it off with oncebitten rules retire"
+                )));
+            }
             let resolved = match rules::load(&inputs, false) {
                 Ok(resolved) => resolved,
                 Err(failure) => exit_could_not_run(failure),
@@ -2856,10 +2912,6 @@ fn run_replay(
     local: bool,
 ) -> Result<()> {
     let inputs = Inputs::from_process()?;
-    let rules = match rules::load(&inputs, false) {
-        Ok(rules) => rules,
-        Err(failure) => exit_could_not_run(failure),
-    };
     let runtime = config::load(&inputs)?.config.sandbox.runtime;
     let run = ReplayRun {
         checker,
@@ -2868,11 +2920,15 @@ fn run_replay(
         runtime,
     };
     if stale {
+        let rules = match rules::load_here(&inputs) {
+            Ok(rules) => rules,
+            Err(failure) => exit_could_not_run(failure),
+        };
         let code = replay_stale(&rules, &run)?;
         std::process::exit(code)
     }
     let id = id.context("replay needs a rule id or --stale")?;
-    let resolved = match rules::named(&rules, id) {
+    let resolved = match rules::find(&inputs, id) {
         Ok(resolved) => resolved,
         Err(failure) => exit_could_not_run(failure),
     };
@@ -2914,7 +2970,7 @@ fn replay_resolved(rule: &Rule, run: &ReplayRun) -> Result<(proof::Replayed, &'s
 
 /// Exit code of `replay --stale`: 2 if any rule could not run, else 1 if any
 /// was rejected, else 0.
-fn replay_stale(rules: &[oncebitten::registry::Resolved], run: &ReplayRun) -> Result<i32> {
+fn replay_stale(rules: &[Resolved], run: &ReplayRun) -> Result<i32> {
     let mut code = 0;
     for resolved in proof::needing_replay(rules, run.runtime) {
         let (replayed, _) = replay_resolved(&resolved.rule, run)?;
@@ -3312,6 +3368,7 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
     if config.exists() {
         println!("still there: {}", config.display());
     }
+    print_everywhere_left(&inputs)?;
     print_left(&inputs, others)?;
     Ok(i32::from(failed || !plan.by_hand.is_empty()))
 }
@@ -3328,6 +3385,22 @@ fn print_project_left(inputs: &Inputs, root: &Path) -> Result<()> {
     } else {
         let command = setup::left::delete(&[dir], true, Platform::current());
         println!("  your rules, drafts and baseline of this repository; to delete it: {command}");
+    }
+    Ok(())
+}
+
+/// The person's own rules for every directory: they belong to no repository, so they stay.
+fn print_everywhere_left(inputs: &Inputs) -> Result<()> {
+    let folder = Home::everywhere(&inputs.vars)?.rules_dir();
+    if !folder.exists() {
+        return Ok(());
+    }
+    println!(
+        "still there: {} (your rules for every directory; they act through the agent hooks)",
+        folder.display()
+    );
+    for entry in rules::everywhere(&inputs.vars).0 {
+        println!("  {}: {}", entry.id, entry.rule.description);
     }
     Ok(())
 }
@@ -3354,6 +3427,12 @@ fn print_left(inputs: &Inputs, others: Result<Vec<PathBuf>>) -> Result<()> {
     println!("  in any other repository you set up: {name} setup --remove");
     if !records.is_empty() {
         println!("  the records, of every repository: {name} setup --remove --purge");
+    }
+    let settings = Home::everywhere(&inputs.vars)?;
+    if settings.path().exists() {
+        let command =
+            setup::left::delete(&[settings.path().to_path_buf()], true, Platform::current());
+        println!("  your settings and your rules for every directory: {command}");
     }
     let exe = hooks::current_exe()?;
     for command in setup::left::program_commands(inputs, &exe, Platform::current()) {

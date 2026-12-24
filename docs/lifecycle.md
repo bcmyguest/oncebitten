@@ -89,6 +89,7 @@ Until a person accepts, the old rule stays on. [Who can accept](proposals.md#who
 
 - Only an active project or local rule can be replaced. A source rule or shipped example exits 2, as in [retire](#retire).
 - Without `--id`, a name that is taken gets `-2`, `-3` and so on.
+- The new rule covers what the old one covered: with `--everywhere`, name a rule `everywhere/<id>`; without it, a rule of this repository.
 - Nothing carries over from the old rule: repeat its examples, and add keys you wrote by hand, such as `checkout`, to the new `rule.toml` and run `oncebitten replay local/<id>` before you accept it. Exceptions name the old id; add them again for the new one.
 - For a project rule, commit the changed `rule.toml` of the old rule and share the new one with `oncebitten proposals deliver`. The CI gate runs the old rule until that merges.
 
@@ -100,7 +101,7 @@ oncebitten rules retire <id> --reason "Python 3.12 removed datetime.utcnow"
 
 Sets `status = "retired"` and `retired_reason` in the rule's `rule.toml`, keeping its comments and layout. A retired rule never runs in `check` or `gate` and needs no proof. The next `baseline update` drops its entries from `baseline.json`.
 
-- Only a project rule (`.oncebitten/rules/<id>/`) or a local rule (`.oncebitten/rules.local/<id>/`, id `local/<id>`) retires here. A source rule exits 2: retire it in its rules repo, or override it with a project rule that sets `overrides = "<source>/<id>"`. A shipped example exits 2: remove it from `rules.use_examples`.
+- Only a project rule (`.oncebitten/rules/<id>/`), a local rule (`.oncebitten/rules.local/<id>/`, id `local/<id>`) or, from 0.12.0, a [rule for every directory](rules.md#rules-for-every-directory) (id `everywhere/<id>`) retires here. A source rule exits 2: retire it in its rules repo, or override it with a project rule that sets `overrides = "<source>/<id>"`. A shipped example exits 2: remove it from `rules.use_examples`.
 - An active rule retires only on a person's yes, as [accepting one](proposals.md#who-can-accept) does. In your own terminal, the command shows what the rule stops and asks once. When Claude Code's agent runs it, the permission prompt shows the same; on other hosts, and in a script, it exits 2 and names the command for your terminal. A rule that is not on retires without a question.
 - `--reason` must be non-empty. A rule already retired exits 2.
 - In CI a retired rule gates until the pull request that retires it merges. The same holds for a rollback.

@@ -32,10 +32,10 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 
 - `src/config.rs`: layered configuration loader, validation, origin rendering.
 - `src/rule.rs`: rule directory schema and loader (`rule.toml`, check file, fixtures).
-- `src/registry.rs`: resolves local, project, source and example rules into qualified ids; precedence and overrides.
+- `src/registry.rs`: resolves local, project, source and example rules into qualified ids; precedence and overrides. The rules for every directory resolve apart from them.
 - `src/sources.rs`: source clone location and `git` invocations.
 - `src/lockfile.rs`: `.oncebitten/rules.lock` read and write.
-- `src/rules.rs`: `rules sync`, `rules list` and `rules validate` logic, including `--ci` checks.
+- `src/rules.rs`: `rules sync`, `rules list` and `rules validate` logic, including `--ci` checks; `Home`, the repository or the config folder a draft is for. `tests/it/everywhere.rs` covers the rules for every directory and a source that is missing.
 - `src/proof.rs`: `proof.json` in a rule directory: directory hash, validity, writing a proof after a local, OpenShell or matcher replay.
 - `src/checker.rs`: what `oncebitten-checker` checks and prints; the gate calls it in process.
 - `src/replay.rs`: verdicts from a rule's fixtures and corpus. `src/replay/host.rs`: the backends that run on this machine, with their limits (`Bounded`: one checker process per file; `InProcess`: the gate's rerun). `src/replay/openshell.rs`: the sandbox. `tests/it/replay_host.rs` covers the host backends and the gate's rerun.

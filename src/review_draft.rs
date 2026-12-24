@@ -75,9 +75,8 @@ pub fn plan(inputs: &Inputs, root: &Path) -> Result<Plan> {
         );
     }
     let comments = review_agent::recent(root, settings.forge)?;
-    let rules: Vec<RuleSummary> = rules::load_skipping_broken(inputs)
-        .map(|(resolved, _)| resolved.iter().filter_map(suggest::summarize).collect())
-        .unwrap_or_default();
+    let known = rules::known_here(inputs);
+    let rules: Vec<RuleSummary> = known.iter().filter_map(suggest::summarize).collect();
     let max = settings.suggest.max_candidates;
     let (lines, prs) = findings(&comments, agents);
     if prs.len() < MIN_PRS {

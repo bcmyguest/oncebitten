@@ -177,7 +177,7 @@ pub fn repair(repo: &Path, resolved: &Resolved) -> String {
 pub fn turn_off(inputs: &Inputs, resolved: &Resolved) -> String {
     let id = &resolved.id;
     match &resolved.layer {
-        Layer::Local | Layer::Project => {
+        Layer::Local | Layer::Project | Layer::Everywhere => {
             format!(
                 "{} rules retire {id} --reason \"<why>\"",
                 hooks::command_name()

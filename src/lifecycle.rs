@@ -1,5 +1,6 @@
 //! `rules retire`, `rules rollback` and `rules promote`: status and mode
-//! changes to a project or local rule's `rule.toml`, made in place so its comments and layout survive.
+//! changes to the `rule.toml` of a project, local or everywhere rule, made in place so
+//! its comments and layout survive.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -8,7 +9,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use crate::config::{self, Inputs};
 use crate::proof::{self, Replayed};
 use crate::proposals;
-use crate::registry::{Layer, Resolved};
+use crate::registry::{Layer, Resolved, EVERYWHERE_PREFIX};
 use crate::rule::{self, Action, Mode, Rule, Status};
 use crate::rules::{self, Failure};
 
@@ -42,9 +43,29 @@ pub fn retire(inputs: &Inputs, id: &str, reason: &str) -> Result<PathBuf, Failur
     Ok(resolved.rule.file)
 }
 
-/// The qualified id of `name`, an active project or local rule that a draft can replace.
-pub fn replaceable(inputs: &Inputs, name: &str) -> Result<String, Failure> {
-    let resolved = editable_rule(inputs, name, "change it")?;
+/// The qualified id of `name`, an active rule that a draft with the same reach can replace.
+pub fn replaceable(inputs: &Inputs, name: &str, everywhere: bool) -> Result<String, Failure> {
+    let of_everywhere = format!("{EVERYWHERE_PREFIX}{name}");
+    let named = match everywhere && !name.contains('/') {
+        true => &of_everywhere,
+        false => name,
+    };
+    let resolved = editable_rule(inputs, named, "change it")?;
+    match (everywhere, resolved.layer == Layer::Everywhere) {
+        (false, true) => {
+            return Err(Failure::CouldNotRun(anyhow!(
+                "`{}` applies everywhere; add --everywhere to change it",
+                resolved.id
+            )))
+        }
+        (true, false) => {
+            return Err(Failure::CouldNotRun(anyhow!(
+                "`{}` covers one repository; draft the new rule without --replaces, then retire the old one there",
+                resolved.id
+            )))
+        }
+        _ => {}
+    }
     if resolved.rule.status != Status::Active {
         return Err(Failure::CouldNotRun(anyhow!(
             "`{name}` is {}; only an active rule can be replaced",
@@ -63,7 +84,7 @@ pub fn turns_off(inputs: &Inputs, id: &str) -> Option<Resolved> {
 
 /// Retires `old` because `new` took its place; `None` when it is not on any more.
 pub fn replace(inputs: &Inputs, old: &str, new: &str) -> Result<Option<PathBuf>, Failure> {
-    let on = rules::load(inputs, false)?
+    let on = rules::beside(inputs, old)?
         .iter()
         .any(|entry| entry.id == old && entry.rule.status == Status::Active);
     if !on {
@@ -85,8 +106,8 @@ pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
         document[STATUS] = toml_edit::value(Status::Proposed.as_str());
     })
     .map_err(Failure::CouldNotRun)?;
-    // A gitignored local rule has no history to restore from.
-    if resolved.layer == Layer::Local {
+    // Neither a gitignored local rule nor one's own has a history to restore from.
+    if matches!(resolved.layer, Layer::Local | Layer::Everywhere) {
         return Ok(RolledBack {
             file: resolved.rule.file,
             restore: Vec::new(),
@@ -184,10 +205,9 @@ where
 
 /// `action` reads as an instruction, such as "retire it".
 fn editable_rule(inputs: &Inputs, id: &str, action: &str) -> Result<Resolved, Failure> {
-    let resolved = rules::load(inputs, false)?;
-    let found = rules::named(&resolved, id)?.clone();
+    let found = rules::find(inputs, id)?;
     match &found.layer {
-        Layer::Local | Layer::Project => Ok(found),
+        Layer::Local | Layer::Project | Layer::Everywhere => Ok(found),
         Layer::Source(name) => Err(Failure::CouldNotRun(anyhow!(
             "`{id}` comes from rules source `{name}`; {action} in that rules repo, \
              or override it with a project rule that sets overrides = \"{id}\""

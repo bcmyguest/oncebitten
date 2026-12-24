@@ -255,7 +255,7 @@ Run it in each repository you set up, then remove the package, then for npm the 
 | Project files | Takes the line that `setup` wrote out of `info/exclude`. Deletes `.oncebitten/config.toml` when `setup` created it and nobody changed it, and `.oncebitten/` when nothing else is in it. Files that git tracks stay. |
 | Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. Deletes a settings file of Claude Code, Codex or Cursor when `setup` created it (0.10.0 and older did not record that) and nothing else is in it. |
 | Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
-| Stays | Your rules and every other setting in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
+| Stays | Your rules and every other setting in `.oncebitten/`, your user config with your [rules for every directory](rules.md#rules-for-every-directory), and the recorded prompts and tool outcomes. It prints where they are. |
 | Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine. |
 
 It ends with what is left and the command for each part. When git tracks files in `.oncebitten/`, it says that the folder belongs to the team and prints no command for it:
@@ -269,8 +269,11 @@ to remove the rest, in this order:
   in /home/you/api, whose pushes still run oncebitten: oncebitten setup --remove
   in any other repository you set up: oncebitten setup --remove
   the records, of every repository: oncebitten setup --remove --purge
+  your settings and your rules for every directory: rm -r '/home/you/.config/oncebitten'
   the programs: rm '/home/you/.local/bin/oncebitten' '/home/you/.local/bin/oncebitten-checker'
 ```
+
+The line about your settings is new in 0.12.0. Your rules for every directory belong to no repository, so removal in one names them and leaves them, also with `--purge`. They act through the agent hooks, so they stop nothing until `setup` brings those back.
 
 It names the repositories that its records mention, and does not search the disk. `--purge` deletes those records, so use it last.
 
