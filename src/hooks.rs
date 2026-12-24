@@ -37,10 +37,18 @@ const CURSOR_STEER_EVENTS: &[&str] = &["preToolUse"];
 const COPILOT_STEER_EVENTS: &[&str] = &["preToolUse"];
 const STEER_JSON_FILE: &str = "oncebitten-steer.json";
 const STEER_SCRIPT_FILE: &str = "oncebitten-steer.js";
-// The post-edit hook runs after a file-writing tool; matchers keep other tools from spawning it.
-const CLAUDE_POST_EDIT_MATCHER: &str = "Edit|Write|MultiEdit";
-const CODEX_POST_EDIT_MATCHER: &str = "apply_patch|Edit|Write";
-const POST_TOOL_EVENT: &str = "PostToolUse";
+// The post-edit hook runs after a tool that can write files; matchers keep other tools from spawning it.
+const CLAUDE_POST_EDIT_MATCHER: &str = "Edit|Write|MultiEdit|Bash|PowerShell";
+// Claude Code reports a command with a non-zero exit status as a failed tool; it may still have written files.
+const CLAUDE_POST_FAILURE_MATCHER: &str = "Bash|PowerShell";
+const CODEX_POST_EDIT_MATCHER: &str = "apply_patch|Edit|Write|Bash";
+const CLAUDE_POST_EDIT: &[(&str, &str)] = &[
+    ("PostToolUse", CLAUDE_POST_EDIT_MATCHER),
+    ("PostToolUseFailure", CLAUDE_POST_FAILURE_MATCHER),
+];
+const CODEX_POST_EDIT: &[(&str, &str)] = &[("PostToolUse", CODEX_POST_EDIT_MATCHER)];
+// The pi extensions written since 0.12.0 pass the call id, which ties a shell command to its start.
+const PI_CALL_ID: &str = "tool_use_id";
 const COPILOT_POST_EDIT_EVENTS: &[&str] = &["postToolUse"];
 const POST_EDIT_JSON_FILE: &str = "oncebitten-post-edit.json";
 const POST_EDIT_SCRIPT_FILE: &str = "oncebitten-post-edit.js";
@@ -868,20 +876,8 @@ pub fn install_post_edit_exe(
 
 pub fn install_post_edit_with(host: Host, path: &Path, command: &str) -> Result<bool> {
     match host {
-        Host::Claude => install_nested_with(
-            path,
-            command,
-            &[POST_TOOL_EVENT],
-            is_post_edit,
-            Some(CLAUDE_POST_EDIT_MATCHER),
-        ),
-        Host::Codex => install_nested_with(
-            path,
-            command,
-            &[POST_TOOL_EVENT],
-            is_post_edit,
-            Some(CODEX_POST_EDIT_MATCHER),
-        ),
+        Host::Claude => install_post_edit_events(path, command, CLAUDE_POST_EDIT),
+        Host::Codex => install_post_edit_events(path, command, CODEX_POST_EDIT),
         Host::Copilot => install_copilot_events(
             path,
             command,
@@ -894,6 +890,74 @@ pub fn install_post_edit_with(host: Host, path: &Path, command: &str) -> Result<
             bail!("{} has no post-edit hook", host.name())
         }
     }
+}
+
+fn install_post_edit_events(path: &Path, command: &str, events: &[(&str, &str)]) -> Result<bool> {
+    let mut changed = false;
+    for (event, matcher) in events {
+        changed |= drop_narrow(path, event, matcher)?;
+        changed |= install_nested_with(path, command, &[*event], is_post_edit, Some(matcher))?;
+    }
+    Ok(changed)
+}
+
+/// Takes the post-edit hook out of the groups of `event` whose matcher misses
+/// a tool of `wanted`, as an older version wrote them. A hook that shares the group stays.
+fn drop_narrow(path: &Path, event: &str, wanted: &str) -> Result<bool> {
+    let mut value = load(path)?;
+    let Some(groups) = value["hooks"][event].as_array_mut() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    for group in groups.iter_mut() {
+        if holds(group, is_post_edit) && !covers(group, wanted) {
+            if let Some(hooks) = group["hooks"].as_array_mut() {
+                hooks.retain(|hook| !is_post_edit(hook));
+                changed = true;
+            }
+        }
+    }
+    groups.retain(|group| {
+        group["hooks"]
+            .as_array()
+            .is_none_or(|hooks| !hooks.is_empty())
+    });
+    if changed {
+        save(path, &value)?;
+    }
+    Ok(changed)
+}
+
+fn covers(group: &Value, wanted: &str) -> bool {
+    match group["matcher"].as_str() {
+        None | Some("" | "*") => true,
+        Some(matcher) => wanted
+            .split('|')
+            .all(|tool| matcher.split('|').any(|name| name == tool)),
+    }
+}
+
+/// Whether the post-edit hook in `path` runs after shell commands too; one an
+/// older version installed does not.
+pub fn sees_shell(host: Host, path: &Path) -> Result<bool> {
+    let events = match host {
+        Host::Claude => CLAUDE_POST_EDIT,
+        Host::Codex => CODEX_POST_EDIT,
+        Host::Pi => {
+            let text = fs::read_to_string(path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            return Ok(text.contains(PI_CALL_ID));
+        }
+        Host::Copilot | Host::Cursor | Host::OpenCode => return Ok(true),
+    };
+    let value = load(path)?;
+    Ok(events.iter().all(|(event, matcher)| {
+        value["hooks"][*event].as_array().is_some_and(|groups| {
+            groups
+                .iter()
+                .any(|group| holds(group, is_post_edit) && covers(group, matcher))
+        })
+    }))
 }
 
 pub fn uninstall_post_edit(host: Host, path: &Path) -> Result<bool> {

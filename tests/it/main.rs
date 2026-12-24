@@ -83,6 +83,7 @@ mod rule_fires;
 mod rules_cli;
 mod setup;
 mod setup_left;
+mod shell_edits;
 mod signal;
 mod signal_harness;
 mod sources;
