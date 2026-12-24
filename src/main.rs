@@ -314,10 +314,10 @@ enum DraftRule {
         /// A full ast-grep rule file, when one pattern is not enough
         #[arg(long)]
         check: Option<PathBuf>,
-        /// Where the rule looks: a directory or a glob such as `lib/**`; repeatable (default: every file)
+        /// Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable (default: every file)
         #[arg(long, conflicts_with = "check")]
         paths: Vec<String>,
-        /// Where the rule does not look: a directory or a glob; repeatable
+        /// Where the rule does not look: a directory or a glob from the repository root; repeatable
         #[arg(long, conflicts_with = "check")]
         ignore: Vec<String>,
     },

@@ -1,6 +1,7 @@
 use crate::support;
 
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 
 use oncebitten::store::{DeliveryRow, Store};
 use serde_json::{json, Value};
@@ -504,6 +505,12 @@ fn a_python_draft_names_the_imports_it_misses_and_the_ruff_setting() {
     let shown = stdout(&drafted);
     assert!(shown.contains("`from time import time`"), "{shown}");
     assert!(shown.contains("TID251"), "{shown}");
+
+    repo.write("other.py", "from datetime import time\n");
+    repo.git(&["add", "other.py"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(shown.contains("not caught: `time.time`"), "{shown}");
+    assert!(!shown.contains("TID251"), "{shown}");
 }
 
 #[test]
@@ -517,9 +524,9 @@ fn paths_and_ignore_say_where_a_code_rule_looks() {
         "--pattern",
         "process.exit($$$)",
         "--paths",
-        "lib/",
+        &format!("lib{MAIN_SEPARATOR}"),
         "--ignore",
-        "./lib/cli",
+        &format!(".{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}cli"),
     ];
     let drafted = repo.run(&[&EXIT[..], &more].concat(), &[]);
     assert_eq!(code(&drafted), 0, "{}", both(&drafted));

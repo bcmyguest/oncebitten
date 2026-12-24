@@ -293,10 +293,16 @@ pub fn queue(
 /// `--paths lib` means everything under the directory `lib`.
 fn scoped(repo: &Path, request: &Request) -> Request {
     let glob = |given: &String| {
-        let path = given.trim_start_matches("./").trim_end_matches('/');
+        // Elsewhere a backslash escapes a glob character.
+        let given = match cfg!(windows) {
+            true => astgrep::slashed(given),
+            false => given.clone(),
+        };
+        let given = given.trim_start_matches("./");
+        let path = given.trim_end_matches('/');
         match !path.is_empty() && repo.join(path).is_dir() {
             true => format!("{path}/**"),
-            false => given.trim_start_matches("./").to_owned(),
+            false => given.to_owned(),
         }
     };
     let mut request = request.clone();
@@ -413,10 +419,13 @@ fn import_of(inputs: &Inputs, request: &Request, root: &str) -> Option<Import> {
     let args = ["grep", "-lzwF", "-e", root, "--", "*.py"];
     // `git grep` exits 1 when no file matches.
     let files = check::git_names(inputs, &repo, &args).unwrap_or_default();
-    files.iter().find_map(|file| {
+    let mut imports = files.iter().filter_map(|file| {
         let source = std::fs::read_to_string(repo.join(file)).ok()?;
         pattern_advice::import_of(root, &source)
-    })
+    });
+    let first = imports.next()?;
+    // `import time` in one file and `from datetime import time` in another name two things.
+    imports.all(|import| import == first).then_some(first)
 }
 
 /// The rule `request` describes, still untested.

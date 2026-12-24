@@ -24,7 +24,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
-| `code --paths <glob>` | Where the rule looks: a directory or a glob such as `lib/**`; repeatable. Default: every file |
+| `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone |
 | `command --wider` | Also block the same tool's other spellings, which a draft without it lists as not blocked |
