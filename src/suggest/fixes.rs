@@ -15,6 +15,7 @@ use super::{
 use crate::config;
 use crate::corrections::{self, git, learn, Kind, ScanContext, Scope};
 use crate::forge::{Forge, MergedPr};
+use crate::redact::{redact, tokens};
 use crate::review_agent;
 use crate::reviews::{self, Shape};
 use crate::rule::Mode;
@@ -69,8 +70,8 @@ pub struct Batch {
 /// What the main line did since the oldest pull request read.
 #[derive(Default)]
 struct History {
-    /// Later fixes of a commit's lines, by that commit.
-    later: BTreeMap<String, Vec<String>>,
+    /// Later fixes of a commit's lines, as the fixing commit and its prompt line, by that commit.
+    later: BTreeMap<String, Vec<(String, String)>>,
     signals: Vec<String>,
 }
 
@@ -113,13 +114,15 @@ pub fn gather(
             String::new()
         });
         let diff = without_ignored(&diff, |path| ignored.is_match(path));
-        let again = pr
-            .commit
-            .as_ref()
-            .and_then(|sha| later.get(sha))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let entry = render(&pr, &diff, again);
+        let own = pr.commit.as_deref().map(|sha| merged_commits(repo, sha));
+        let own = own.unwrap_or_default();
+        let mut again: Vec<String> = Vec::new();
+        for (fixer, line) in own.iter().filter_map(|sha| later.get(sha)).flatten() {
+            if !own.contains(fixer) && !again.contains(line) {
+                again.push(line.clone());
+            }
+        }
+        let entry = render(&pr, &diff, &again);
         if batch.text.len() + entry.len() > MAX_INPUT_BYTES {
             break;
         }
@@ -128,6 +131,13 @@ pub fn gather(
     }
     batch.left = total - batch.read.len();
     Ok(batch)
+}
+
+/// The commits `sha` brought to the main line: itself, and a merge commit's branch.
+fn merged_commits(repo: &Path, sha: &str) -> Vec<String> {
+    git::run(repo, &["rev-list", &format!("{sha}^..{sha}")])
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 fn history(repo: &Path, first: &MergedPr, settings: &config::Corrections) -> Result<History> {
@@ -160,8 +170,9 @@ fn history(repo: &Path, first: &MergedPr, settings: &config::Corrections) -> Res
             found.path
         );
         let lines = history.later.entry(found.introduced.clone()).or_default();
-        if !lines.contains(&line) {
-            lines.push(line);
+        let entry = (sha.clone(), line);
+        if !lines.contains(&entry) {
+            lines.push(entry);
         }
     }
     let themes = learn::themes(
@@ -199,14 +210,15 @@ fn without_ignored(diff: &str, ignored: impl Fn(&str) -> bool) -> String {
 }
 
 fn render(pr: &MergedPr, diff: &str, later: &[String]) -> String {
-    let mut out = format!("== #{} {} ==\n", pr.number, pr.title.trim());
-    let body = bound(pr.body.trim(), MAX_BODY_BYTES);
+    let mut out = format!("== #{} {} ==\n", pr.number, redact(pr.title.trim()));
+    let body = bound(&redact(pr.body.trim()), MAX_BODY_BYTES);
     if !body.is_empty() {
         out.push_str(&format!("{body}\n"));
     }
     for line in later.iter().take(MAX_LATER_FIXES) {
-        out.push_str(&format!("{line}\n"));
+        out.push_str(&format!("{}\n", redact(line)));
     }
+    let diff = tokens(diff);
     let mut shown = diff.len().min(MAX_DIFF_BYTES);
     while !diff.is_char_boundary(shown) {
         shown -= 1;

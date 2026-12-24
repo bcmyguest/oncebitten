@@ -235,6 +235,11 @@ pub fn copy_dir(src: &Path, dest: &Path) {
     }
 }
 
+/// A made-up GitHub token, put together here so no scanner takes a file for a leak.
+pub fn fake_token() -> String {
+    format!("ghp_{}", "Hunter2".repeat(6))
+}
+
 pub fn code(output: &Output) -> i32 {
     output.status.code().unwrap()
 }

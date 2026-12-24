@@ -628,3 +628,23 @@ fn file_lines_fails_a_file_over_its_cap_and_allows_listed_ones_at_their_size() {
     repo.write("lib/big.ts", &"x;\n".repeat(251));
     assert_eq!(code(&args(&["lib/big.ts"])), 1);
 }
+
+#[test]
+fn a_secret_in_the_repository_text_is_neither_sent_nor_printed() {
+    let repo = repo();
+    let secret = support::fake_token();
+    repo.write("AGENTS.md", &format!("{AGENTS}Deploy with {secret}.\n"));
+    repo.commit_all(&format!("fix: drop DB_PASSWORD=hunter2 {secret}"));
+    let host = FakeHost::new();
+    host.reply_with(json!([]));
+
+    let dry = run(&repo, &host, &["suggest", "--dry-run"]);
+    let output = run(&repo, &host, &["suggest"]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    for text in [stdout(&dry), host.stdin_of(0)] {
+        assert!(!text.contains(&secret), "{text}");
+        assert!(text.contains("Deploy with [redacted]"), "{text}");
+        assert!(text.contains("DB_PASSWORD=[redacted] [redacted]"), "{text}");
+    }
+}

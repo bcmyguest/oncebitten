@@ -105,8 +105,7 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// `text` with every known secret format replaced by `[redacted]`. Running it
 /// twice changes nothing more. docs/capture.md lists what it finds.
 pub fn redact(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    if !HINTS.iter().any(|hint| lower.contains(hint)) {
+    if !hinted(text) {
         return text.to_string();
     }
     let mut out = TOKEN.replace_all(text, REDACTED).into_owned();
@@ -114,6 +113,39 @@ pub fn redact(text: &str) -> String {
         out = pattern.replace_all(&out, hide_value).into_owned();
     }
     out
+}
+
+/// `text` without the secrets their own format gives away. It keeps the line
+/// count, and code such as `token = next()`, which `redact` would hide.
+pub fn tokens(text: &str) -> String {
+    if !hinted(text) {
+        return text.to_string();
+    }
+    TOKEN
+        .replace_all(text, |found: &Captures| {
+            format!("{REDACTED}{}", "\n".repeat(found[0].matches('\n').count()))
+        })
+        .into_owned()
+}
+
+/// The 1-based line where `redact` first finds something to hide.
+pub fn first_line(text: &str) -> Option<usize> {
+    let hidden = redact(text);
+    if hidden == text {
+        return None;
+    }
+    let same = text
+        .bytes()
+        .zip(hidden.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let before = &text.as_bytes()[..same];
+    Some(before.iter().filter(|byte| **byte == b'\n').count() + 1)
+}
+
+fn hinted(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    HINTS.iter().any(|hint| lower.contains(hint))
 }
 
 fn compile(pattern: &str) -> Regex {

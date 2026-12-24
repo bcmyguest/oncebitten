@@ -25,6 +25,7 @@ use crate::duplicates::{jaccard, SIMILARITY_THRESHOLD};
 use crate::evidence;
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
+use crate::redact::redact;
 use crate::registry::Resolved;
 use crate::review_agent;
 use crate::reviews::prove_or_wait;
@@ -345,7 +346,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
 
 pub(crate) fn one_line(text: &str) -> String {
     bound(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        &redact(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
         MAX_LINE_BYTES,
     )
 }

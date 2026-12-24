@@ -13,6 +13,7 @@ use crate::check;
 use crate::config::{self, Inputs};
 use crate::engine::{decide, diff, Finding, Outcome};
 use crate::needs;
+use crate::redact::tokens;
 use crate::registry::Resolved;
 use crate::rule::{Check, Rule};
 use crate::sources;
@@ -103,6 +104,7 @@ pub fn judge_sources(
     if sources.is_empty() {
         return judged(Outcome::Clean, 0);
     }
+    let sources = &without_tokens(sources);
     let input = render(sources);
     if input.len() > MAX_INPUT_BYTES {
         return could_not_run(format!(
@@ -111,7 +113,7 @@ pub fn judge_sources(
         ));
     }
     let answer = match model {
-        needs::HS_DECIDE => decide::ask(&settings.decide_url, rubric, sources),
+        needs::HS_DECIDE => decide::ask(&settings.decide_url, &tokens(rubric), sources),
         _ => ask(rubric, &input),
     };
     match answer {
@@ -248,6 +250,26 @@ fn new_start(header: &str) -> Option<usize> {
         .next()?
         .parse()
         .ok()
+}
+
+/// `sources` as they may leave the machine. The findings quote these lines too.
+fn without_tokens(sources: &[Source]) -> Vec<Source> {
+    let clean = |source: &Source| {
+        let texts: Vec<&str> = source.lines.iter().map(|line| line.text.as_str()).collect();
+        let text = tokens(&texts.join("\n"));
+        let lines = source.lines.iter().zip(text.split('\n'));
+        Source {
+            path: source.path.clone(),
+            lines: lines
+                .map(|(line, text)| NewLine {
+                    number: line.number,
+                    text: text.to_owned(),
+                    added: line.added,
+                })
+                .collect(),
+        }
+    };
+    sources.iter().map(clean).collect()
 }
 
 pub fn render(sources: &[Source]) -> String {

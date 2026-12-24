@@ -7,7 +7,8 @@ use std::thread;
 
 use oncebitten::config::Judge;
 use oncebitten::engine::decide::{self, FIRE_PROBABILITY};
-use oncebitten::engine::judge::{NewLine, Source};
+use oncebitten::engine::judge::{judge_sources, NewLine, Source};
+use oncebitten::engine::Outcome;
 use oncebitten::precision::{self, Answered, Case, Scores};
 use oncebitten::proof::dir_hash;
 use oncebitten::rule::{load_rule, Rule};
@@ -402,4 +403,44 @@ fn evaluate_scores_every_case_on_the_decide_backend() {
     assert_eq!(scores.precision, Some(0.25));
     assert_eq!(scores.recall, Some(1.0));
     assert_eq!(scores.line_accuracy, Some(0.5));
+}
+
+#[test]
+fn a_changed_line_goes_to_the_server_without_its_token_and_keeps_its_number() {
+    let (_root, dir) = rule_dir();
+    let rule = load(&dir);
+    let (url, requests) = fake_decide(0.9);
+    let settings = Judge {
+        decide_url: url,
+        ..Judge::default()
+    };
+    let key = [
+        concat!("-----BEGIN ", "PRIVATE KEY-----"),
+        "Hunter2",
+        concat!("-----END ", "PRIVATE KEY-----"),
+    ];
+    let mut source = source();
+    source.lines = vec![
+        line(
+            1,
+            &format!("KEY = '{}'", crate::support::fake_token()),
+            true,
+        ),
+        line(2, key[0], true),
+        line(3, key[1], true),
+        line(4, key[2], true),
+        line(5, "LIMIT = 3", true),
+    ];
+
+    let judged = judge_sources(&rule, "hs-decide", &[source], &settings);
+
+    let (_, body) = requests.recv().unwrap();
+    let body = body.to_string();
+    assert!(!body.contains("Hunter2"), "{body}");
+    assert!(body.contains("1: KEY = '[redacted]'"), "{body}");
+    assert!(body.contains("5: LIMIT = 3"), "{body}");
+    let Outcome::Fired(findings) = judged.outcome else {
+        panic!("{judged:?}")
+    };
+    assert!(findings.iter().any(|f| f.line == Some(5)), "{findings:?}");
 }

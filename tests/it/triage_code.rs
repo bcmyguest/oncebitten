@@ -458,3 +458,15 @@ fn patch_tool_edits_contribute_every_file_the_patch_names() {
         assert!(code.diff.contains("y.unwrap"), "{payload}: {}", code.diff);
     }
 }
+
+#[test]
+fn collected_code_holds_no_token_and_can_still_be_quoted() {
+    let (_root, repo, store, cluster) = edited_session();
+    let secret = crate::support::fake_token();
+    fs::write(repo.join("lib.rs"), format!("let key = \"{secret}\";\n")).unwrap();
+
+    let code = collect(&store, &cluster.occurrences, 16 * 1024).unwrap();
+
+    assert!(!code.diff.contains(&secret), "{}", code.diff);
+    assert!(code.quoted_by("let key = \"[redacted]\";"), "{}", code.diff);
+}

@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::harvest::search_bound;
+use crate::redact::redact;
 
 const CONFIG_KEY: &str = "forge";
 const GITHUB_HOST: &str = "github.com";
@@ -79,6 +80,17 @@ pub struct NewPr {
     pub base: String,
     pub title: String,
     pub body: String,
+}
+
+impl NewPr {
+    /// The same request with known secret formats removed from its text.
+    fn redacted(&self) -> NewPr {
+        NewPr {
+            title: redact(&self.title),
+            body: redact(&self.body),
+            ..self.clone()
+        }
+    }
 }
 
 /// A pull request's description and the text of its comments, in forge order.
@@ -377,6 +389,7 @@ impl Forge for GitHub {
     }
 
     fn open(&self, pr: &NewPr) -> Result<Pr> {
+        let pr = pr.redacted();
         let text = self.0.run(&[
             "pr", "create", "--head", &pr.head, "--base", &pr.base, "--title", &pr.title, "--body",
             &pr.body,
@@ -561,6 +574,7 @@ impl Forge for GitLab {
     }
 
     fn open(&self, pr: &NewPr) -> Result<Pr> {
+        let pr = pr.redacted();
         let text = self.0.run(&[
             "mr",
             "create",
@@ -670,6 +684,7 @@ impl Forge for Azure {
     }
 
     fn open(&self, pr: &NewPr) -> Result<Pr> {
+        let pr = pr.redacted();
         let text = self.0.run(&[
             "repos",
             "pr",

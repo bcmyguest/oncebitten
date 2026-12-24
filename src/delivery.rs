@@ -14,12 +14,15 @@ use crate::forge::{self, Forge, NewPr};
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::proposals;
+use crate::redact::{self, redact};
 use crate::registry::Layer;
+use crate::review_agent::plain;
 use crate::rule::{self, Rule};
 use crate::sources;
 use crate::store::{DeliveryRow, HitsRow, Kind, State, Store};
 
 const BRANCH_PREFIX: &str = "oncebitten/propose-";
+const REMEDY: &str = "replace it with a placeholder such as `<token>` and deliver again";
 const WRITABLE_KEY: &str = "rules.sources[].writable";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +43,9 @@ impl Target {
 /// Builds the forge backend for a kind, running its CLI from a directory.
 pub type ForgeFor<'a> = &'a dyn Fn(forge::Kind, &Path) -> Box<dyn Forge>;
 
+/// Shows the person what the push sends; the answer says whether to send it.
+pub type Ask<'a> = &'a dyn Fn(&str) -> Result<bool>;
+
 /// What one delivery did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivered {
@@ -49,9 +55,11 @@ pub struct Delivered {
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     pub pushed: bool,
-    /// The command that publishes a `rules-repo` branch that was not pushed.
+    /// The command that sends a `rules-repo` branch, or a commit the person did not send.
     pub push_hint: Option<String>,
     pub proof: Proof,
+    /// What a push of this delivery sends.
+    pub preview: String,
 }
 
 /// The proof state a delivery states in its commit message and PR body.
@@ -75,7 +83,7 @@ pub fn deliver(
     inputs: &Inputs,
     id: &str,
     to: Option<Target>,
-    push: bool,
+    push: Option<Ask>,
     prove: &dyn Fn(&Rule) -> Replayed,
     forge_for: ForgeFor,
 ) -> Result<Delivered> {
@@ -95,6 +103,7 @@ pub fn deliver(
         rule::load_rule(&dir).with_context(|| format!("loading the rule at {}", dir.display()))?;
     let runtime = config::runtime_at(&inputs.vars, &repo)?;
     let proof = settle_proof(store, id, &mut rule, prove, runtime)?;
+    refuse_secrets(&dir)?;
     let config = config::load(inputs)?.config;
     let chosen = choose(inputs, to, &repo, &config, forge_for)?;
     let marks = store.proposal_marks(&row.cluster)?.unwrap_or_default();
@@ -150,21 +159,72 @@ pub fn deliver(
         pushed: false,
         push_hint: None,
         proof,
+        preview: String::new(),
     };
     record(store, id, &delivered)?;
-    if push {
-        let opened = publish(inputs, &config, &committed, &message, forge_for)?;
+    let request = match committed.target {
+        Target::RulesRepo if push.is_some() => Some(new_pr(inputs, &committed, &message)?),
+        _ => None,
+    };
+    delivered.preview = preview(inputs, &committed, request.as_ref())?;
+    let send = match push {
+        Some(ask) => ask(&delivered.preview)?,
+        None => false,
+    };
+    let workdir = committed.workdir.display();
+    if send {
+        let opened = publish(inputs, &config, &committed, request.as_ref(), forge_for)?;
         delivered.pushed = true;
         delivered.pr_url = opened.or(delivered.pr_url);
         record(store, id, &delivered)?;
     } else if committed.target == Target::RulesRepo {
         delivered.push_hint = Some(format!(
-            "git -C {} push -u origin {}",
-            committed.workdir.display(),
+            "git -C {workdir} push -u origin {}",
             committed.branch
         ));
+    } else if push.is_some() {
+        delivered.push_hint = Some(format!("git -C {workdir} push"));
     }
     Ok(delivered)
+}
+
+/// Fails when a file of the rule may hold a secret. The proof covers these
+/// files, so the person changes them; the error never quotes the secret.
+fn refuse_secrets(dir: &Path) -> Result<()> {
+    let mut found = Vec::new();
+    find_secrets(dir, &mut found)?;
+    if !found.is_empty() {
+        bail!(
+            "possible secret in {}; nothing was committed or sent; {REMEDY}",
+            found.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// Adds `file:line` for each file under `dir` that may hold a secret, and each
+/// file whose name may be one.
+fn find_secrets(dir: &Path, found: &mut Vec<String>) -> Result<()> {
+    let entries = fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        paths.push(entry?.path());
+    }
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if redact(&name) != name {
+            found.push(format!("the name of {}", dir.join(redact(&name)).display()));
+        } else if path.is_dir() {
+            find_secrets(&path, found)?;
+        } else {
+            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            if let Some(line) = redact::first_line(&String::from_utf8_lossy(&bytes)) {
+                found.push(format!("{}:{line}", path.display()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn record(store: &Store, id: &str, delivered: &Delivered) -> Result<()> {
@@ -215,6 +275,19 @@ fn commit_promoted(
     promoted: &Promoted,
     message: &Message,
 ) -> Result<String> {
+    for changed in &promoted.changed {
+        let head = head_text(inputs, repo, &changed.path)?.unwrap_or_default();
+        let new = |line: &&str| !head.lines().any(|old| old == *line);
+        let mut added = changed.committed.lines().filter(new);
+        if let Some(secret) = added.find(|line| redact(line) != *line) {
+            let at = changed.full.lines().position(|line| line == secret);
+            bail!(
+                "possible secret in {}:{}; nothing was committed or sent; {REMEDY}",
+                changed.path.display(),
+                at.map_or(1, |at| at + 1)
+            );
+        }
+    }
     for changed in &promoted.changed {
         fs::write(&changed.path, &changed.committed)
             .with_context(|| format!("writing {}", changed.path.display()))?;
@@ -433,7 +506,7 @@ struct Message {
 
 impl Message {
     fn subject(&self) -> String {
-        format!("chore(oncebitten): propose rule {}", self.rule)
+        redact(&format!("chore(oncebitten): propose rule {}", self.rule))
     }
 
     fn body(&self) -> String {
@@ -456,7 +529,7 @@ impl Message {
         for line in &self.marks {
             body.push_str(&format!("{line}\n"));
         }
-        body
+        redact(&body)
     }
 }
 
@@ -559,28 +632,82 @@ fn publish(
     inputs: &Inputs,
     config: &config::Config,
     committed: &Committed,
-    message: &Message,
+    request: Option<&NewPr>,
     forge_for: ForgeFor,
 ) -> Result<Option<String>> {
     let dir = &committed.workdir;
-    if committed.target == Target::Pr {
+    let Some(request) = request else {
         sources::git(&inputs.vars, dir, &["push"])?;
         return Ok(None);
-    }
+    };
     sources::git(
         &inputs.vars,
         dir,
         &["push", "--set-upstream", "origin", &committed.branch],
     )?;
     let kind = forge::select(config.forge, forge::origin_url(dir)?.as_deref())?;
-    let base = default_branch(inputs, dir, committed.source_rev.as_deref())?;
-    let pr = forge_for(kind, dir).open(&NewPr {
+    Ok(Some(forge_for(kind, dir).open(request)?.url))
+}
+
+/// The pull request a `rules-repo` push opens.
+fn new_pr(inputs: &Inputs, committed: &Committed, message: &Message) -> Result<NewPr> {
+    let rev = committed.source_rev.as_deref();
+    Ok(NewPr {
         head: committed.branch.clone(),
-        base,
+        base: default_branch(inputs, &committed.workdir, rev)?,
         title: message.subject(),
         body: message.body(),
-    })?;
-    Ok(Some(pr.url))
+    })
+}
+
+/// What a push sends: the pull request, the commit with its author and patch,
+/// and the earlier commits that go with it. Terminal control characters are removed.
+fn preview(inputs: &Inputs, committed: &Committed, request: Option<&NewPr>) -> Result<String> {
+    let git = |args: &[&str]| sources::git(&inputs.vars, &committed.workdir, args);
+    let commit = committed.commit.as_str();
+    // A rules-repo push names origin and its branch; a plain `git push` follows git's settings.
+    let configured = |field: &str| {
+        let format = format!("--format=%({field})");
+        let branch = format!("refs/heads/{}", committed.branch);
+        git(&["for-each-ref", &format, &branch])
+            .ok()
+            .filter(|value| request.is_none() && !value.is_empty())
+    };
+    let remote = configured("push:remotename").unwrap_or_else(|| "origin".to_owned());
+    let target = configured("push:remoteref").unwrap_or_else(|| committed.branch.clone());
+    let url = git(&["remote", "get-url", "--push", &remote]).unwrap_or(remote);
+    let mut out = format!(
+        "a push from {} sends this to {} (branch {}):\n",
+        committed.workdir.display(),
+        redact(&url),
+        target.strip_prefix("refs/heads/").unwrap_or(&target)
+    );
+    if let Some(pr) = request {
+        out.push_str(&format!(
+            "\npull request into {}\ntitle: {}\n{}",
+            pr.base, pr.title, pr.body
+        ));
+    }
+    let shown = git(&[
+        "show",
+        "--format=fuller",
+        "--text",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        commit,
+    ])?;
+    out.push_str(&format!("\n{shown}\n"));
+    let parent = format!("{commit}^");
+    let earlier = git(&["log", "--format=%h %s", &format!("@{{push}}..{parent}")])
+        .or_else(|_| git(&["log", "--format=%h %s", &parent, "--not", "--remotes"]))
+        .unwrap_or_default();
+    if !earlier.is_empty() {
+        out.push_str(&format!(
+            "\nearlier commits of this branch that go with it, not checked for secrets:\n{earlier}\n"
+        ));
+    }
+    Ok(plain(&out))
 }
 
 /// The branch a rules-repo PR targets: the source's `rev`, else origin's HEAD.

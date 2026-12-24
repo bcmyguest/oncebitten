@@ -31,6 +31,7 @@ use oncebitten::pipe;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
+use oncebitten::redact;
 use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, Verdict};
@@ -433,9 +434,12 @@ enum ProposalsAction {
         /// Default: `pr` when the forge reports an open PR for the branch, else `rules-repo`
         #[arg(long, value_enum)]
         to: Option<DeliverTarget>,
-        /// Push the commit; a rules-repo push also opens a PR
+        /// Push the commit after showing it and asking; a rules-repo push also opens a PR
         #[arg(long)]
         push: bool,
+        /// Push without asking; needed when no terminal can answer
+        #[arg(long, requires = "push")]
+        yes: bool,
     },
 }
 
@@ -1235,7 +1239,7 @@ fn print_call(repo: &Path, inv: &triage::host::Invocation, prompt: &str) -> Resu
                 .collect::<Vec<_>>()
         )?
     );
-    println!("prompt:\n{prompt}");
+    println!("prompt:\n{}", redact::tokens(prompt));
     Ok(())
 }
 
@@ -1752,7 +1756,9 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
         ProposalsAction::Show { id } => show_proposal(&store, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
-        ProposalsAction::Deliver { id, to, push } => run_deliver(&store, &inputs, &id, to, push),
+        ProposalsAction::Deliver { id, to, push, yes } => {
+            run_deliver(&store, &inputs, &id, to, push, yes)
+        }
         ProposalsAction::Reject {
             id,
             reason,
@@ -1778,14 +1784,32 @@ fn run_deliver(
     id: &str,
     to: Option<DeliverTarget>,
     push: bool,
+    yes: bool,
 ) -> Result<()> {
+    use std::io::IsTerminal;
+
+    if push && !yes && !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "no terminal to ask before the push; run without --push to see what it sends, or add --yes"
+        );
+    }
     let checker = default_checker()?;
     let prove = |rule: &Rule| prove_rule(inputs, &checker, rule);
     let to = to.map(|target| match target {
         DeliverTarget::Pr => delivery::Target::Pr,
         DeliverTarget::RulesRepo => delivery::Target::RulesRepo,
     });
-    let delivered = delivery::deliver(store, inputs, id, to, push, &prove, &forge::backend)?;
+    let ask = |preview: &str| {
+        println!("{preview}");
+        Ok(yes || confirm("Send it?")?)
+    };
+    let push_with: Option<delivery::Ask> = if push { Some(&ask) } else { None };
+    let delivered = delivery::deliver(store, inputs, id, to, push_with, &prove, &forge::backend)?;
+    if !push {
+        println!("{}", delivered.preview);
+    } else if !delivered.pushed {
+        println!("nothing sent; the commit stays on this machine");
+    }
     println!(
         "delivered {id} to {}: commit {}",
         delivered.target.as_str(),
