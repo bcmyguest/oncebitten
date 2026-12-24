@@ -44,6 +44,8 @@ export default function oncebittenSteer(pi) {
   pi.on("tool_call", async (event, ctx) => {
     const answer = await ask({
       hook_event_name: "tool_call",
+      session_id: ctx.sessionManager.getSessionId(),
+      tool_use_id: event.toolCallId,
       cwd: ctx.cwd,
       toolName: event.toolName,
       input: event.input,

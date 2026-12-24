@@ -49,7 +49,7 @@ Triggers:
 
 | Trigger | Matches |
 |---|---|
-| `tool = "<glob>"`, optional `command = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, one of whose simple commands matches the regex (see [Command lines](#command-lines)), and with `input`, whose tool-input fields equal the given values |
+| `tool = "<glob>"`, optional `command = "<regex>"`, with it optional `piped_into = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, one of whose simple commands matches the regex (see [Command lines](#command-lines)), with `piped_into`, only when that command's output goes [down a pipe](#pipes), and with `input`, whose tool-input fields equal the given values |
 | `paths = ["<glob>", ...]` | an edit or write tool call touching a file that matches a glob. Paths are repo-relative with `/` separators; `*` stays within one directory, `**` crosses directories. Read tools never match. |
 | `prompt = "<regex>"` | a prompt the user submits |
 
@@ -93,13 +93,39 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | `git -C dir push`, `git -c k=v --no-pager push` | also matched as `git push` |
 | `command -v npm`, `command -V npm` | nothing: the program is looked up, not run |
 
-Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper text is opaque. Words are matched re-quoted (a commit message stays one quoted argument), so text inside a quoted argument never starts a command. A command whose quotes do not close is matched as written. A script piped into a shell (`echo 'npm i' | sh`) is not read.
+Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper text is opaque. Words are matched re-quoted (a commit message stays one quoted argument), so text inside a quoted argument never starts a command. A command whose quotes do not close is matched as written. A script piped into a shell (`echo 'npm i' | sh`) is not read; a rule can refuse [the pipe](#pipes) itself.
 
 Known gaps:
 
 - A relative path after `cd` keeps its relative form (a `git` command under `checkout = "main"` excepted): `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
-- A pattern never spans two commands of a pipeline: `pgrep -f x | xargs kill` is matched as `pgrep -f x`, `xargs kill` and `kill`, so `kill\b.*pgrep` misses it. To cover it, match the `pgrep` alone (`^pgrep\b.*temmo`).
+- A pattern never spans two commands of a pipeline: `pgrep -f x | xargs kill` is matched as `pgrep -f x`, `xargs kill` and `kill`, so `kill\b.*pgrep` misses it. To cover it, match the `pgrep` alone (`^pgrep\b.*temmo`), or from 0.12.0 say what it is [piped into](#pipes).
 - A redirection written inside a word without a space before it (`echo x>out`) stays part of that word, quoted: `'x>out'`.
+
+### Pipes
+
+From 0.12.0, `piped_into` makes the pipe the mistake. This rule refuses `npm test | tail -5` and leaves `npm test` alone:
+
+```toml
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '^npm\s+test(\s|$)'
+piped_into = '.'
+```
+
+The rule matches when a command that matches `command` sends its output down a pipe to a command that matches `piped_into`, in the next stage or a later one. `.` is any command; `'^(tail|head)\b'` names two. Both regexes see the simple commands of the table above.
+
+| Command line | `npm test` piped into `^tail\b` |
+|---|---|
+| `npm test 2>&1 \| tail`, `npm test \|& tail`, `npm test \| grep x \| tail` | yes |
+| `bash -c 'npm test \| tail'`, `bash -c 'npm test' \| tail`, `cd web && npm test \| tail` | yes |
+| `(cd web && npm test) \| tail`, `{ npm test; } \| tail`, `for d in a b; do npm test; done \| tail` | yes |
+| `npm test`, `npm test \| cat`, `npm test && tail log` | no |
+| `npm test > out.txt; tail out.txt` | no: a file, not a pipe |
+| `echo $(npm test) \| tail`, `npm test > >(tail)` | no: a substitution, not a pipe |
+| `ssh host 'npm test \| tail'` | `on_opaque` decides |
+
+- A rule without `piped_into` matches as it did before: `^npm test` finds `npm test` with and without a pipe.
+- oncebitten 0.11.0 and older do not know the key. They do not load a rule file that has it (``unknown field `piped_into` ``). In the agent the rule then stops nothing and the others still run; `rules validate` fails, and `gate` refuses each push until oncebitten is upgraded. Upgrade everyone who shares the rules, and CI, before you commit such a rule.
 
 ### Opaque commands
 
@@ -200,7 +226,7 @@ oncebitten steer --host <claude|codex|cursor|copilot|opencode|pi>
 
 The hook reads the host's payload from stdin, maps a pre-tool or prompt event to the normalized shape, loads rules as `check` does (project, sources, examples) from the payload's working directory, matches every active steer rule and prints the host's output. On claude and codex it also answers `Stop` (see [At stop](#at-stop)) and `SessionStart` (see [Session-start notice](#session-start-notice)). It prints nothing when no rule matches or the event is of another kind. It always exits 0: a bad payload goes to stderr and the agent carries on unsteered. A rule that fails to load, or a `rules.use_examples` id this version does not ship, disables only itself: its error goes to stderr and the valid rules still match. A clash between valid rules (duplicate id, bad override) still fails the whole load and the agent carries on unsteered. With `ONCEBITTEN_TRIAGE=1` it drains stdin and exits 0.
 
-`oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
+`oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write or a shell command; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
 
 ## Stated rules
 
@@ -212,13 +238,13 @@ When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Clau
 
 ## Session-start notice
 
-On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`. When any wait, it prints:
+On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`, or, from 0.12.0, for [every directory](rules.md#rules-for-every-directory). When any wait, it prints:
 
 ```json
 {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: accept makes the host ask them, or names the command for their own terminal. Ids: <id>, <id>"}}
 ```
 
-When a rule or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
+When a rule, a source or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
 
 ```json
 {"systemMessage": "oncebitten 0.8.3: no rule runs in this repository: parsing <path>/.oncebitten/config.toml: TOML parse error at line 1, column 7. Run `oncebitten doctor`."}

@@ -21,6 +21,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
 | `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
+| `command --everywhere` | Apply the rule in every directory you work in, not in this repository only (from 0.12.0); see [Rules for every directory](rules.md#rules-for-every-directory). A draft without it says how to add it, and prints the whole command when your sentence sounds like all your projects |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake |
@@ -29,6 +30,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone, and from 0.11.0 also the forms in [the table](#forms-a-draft-knows) that do the same |
 | `command --exact` | Block only the program, subcommand and first flag of `--bad` (from 0.11.0) |
+| `command --piped-into <regex>` | Block the command only when its output is piped into a command the regex matches; `.` is any command (from 0.12.0). See [Pipes](#pipes) |
 | `command --wider` | Add the forms to a `--regex` of your own, and the forms that do less than `--bad` where the draft lists them as not blocked |
 
 The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued; its example files end in `.txt`, so your linters and tests skip them ([rules.md](rules.md)). The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
@@ -68,6 +70,51 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 | `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes`; from `-a`, only the forms with `-a` or `--all`; from `--volumes` or `--filter`, only what you typed |
 
 `git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that. For a command that is not in the table, `draft` says that it tried no other form.
+
+### Pipes
+
+From 0.12.0, `draft command` can block a pipe and leave the command itself alone:
+
+```text
+$ oncebitten draft command "Never pipe npm test" --bad 'npm test | tail -5' --fixed 'npm test'
+never-pipe-npm-test: Never pipe npm test
+effect: blocks the agent's command
+matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+test(?:\s|$)
+  piped into: any command
+bad:
+  npm test | tail -5
+fixed:
+  npm test
+tested: blocks your bad example, lets your fixed example through
+also tried, blocked:
+  npm test 2>&1 | tail -5
+  npm test |& tail -5
+  bash -c 'npm test | tail -5'
+  cd web && npm test | tail -5
+  npm test | cat
+  npm test | tee out.txt
+also tried, NOT blocked:
+  npm test
+  npm test > out.txt
+  npm test > >(tail -5)
+not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; think of your own and add a --regex
+to block only the form you typed, draft it again with --exact
+not active yet; show it to the user, and when they agree run:
+  oncebitten proposals accept a5213d2b44df --deny
+```
+
+A draft is about the pipe when the sentence says "pipe", "piped" or "piping", when a rule about the command alone would also block the fixed or a `--clean` example, or with `--piped-into`. The rule then blocks the program and subcommand before the pipe, whatever their flags. After the pipe it blocks:
+
+| Given | Blocked after the pipe |
+|---|---|
+| nothing more | any command |
+| a sentence with "into tail or head", when `--bad` pipes into one of them | those commands |
+| a `--bad` that pipes into a shell | `sh`, `bash`, `dash`, `zsh`, `ksh` and `fish` |
+| a fixed or `--clean` example with another pipe, such as `npm test \| tee log` | only the program in `--bad` |
+| `--piped-into <regex>` | what the regex matches |
+| `--exact` | the program, subcommand and first flag in `--bad` |
+
+[steer.md](steer.md#pipes) has the rule format and what counts as a pipe.
 
 `draft code` says what a pattern misses and which linter setting does the same job:
 

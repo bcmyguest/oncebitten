@@ -442,6 +442,20 @@ fn a_steer_draft_trigger_without_flags_keys_on_the_subcommand() {
 }
 
 #[test]
+fn a_steer_draft_about_a_pipe_leaves_the_plain_command_alone() {
+    let mut draft = steer_draft("steer", "steer", &steer_event("Bash", "npm test | tail -5"));
+    draft["fixed"]["content"] = steer_event("Bash", "npm test").into();
+    let draft: Draft = serde_json::from_value(draft).unwrap();
+    let parent = TempDir::new().unwrap();
+    let dir = draft.write(parent.path()).unwrap();
+    let Check::Steer(steer) = rule::load_rule(&dir).unwrap().check else {
+        panic!("expected a steer rule");
+    };
+    assert!(fires(&steer, "npm test 2>&1 | grep x"));
+    assert!(!fires(&steer, "npm test"));
+}
+
+#[test]
 fn the_prompt_documents_the_steer_engine_and_its_fixture_events() {
     let prompt = oncebitten::triage::prompt::INSTRUCTIONS;
     assert!(prompt.contains("steer"), "{prompt}");

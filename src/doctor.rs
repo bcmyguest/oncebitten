@@ -228,6 +228,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
             "run oncebitten doctor from a git checkout",
         )),
     }
+    lines.extend(everywhere(inputs, runtime));
     let project = repo.as_deref().unwrap_or(&inputs.cwd);
     lines.extend(capture_hooks(inputs, project));
     lines.push(evidence_store(inputs));
@@ -566,6 +567,46 @@ fn rules_and_proofs(
     }
     if replay_needed && runtime == Runtime::Openshell {
         lines.push(tool(DOCKER, "replay builds its sandbox image with it"));
+    }
+    lines
+}
+
+/// The person's own rules for every directory; no line when there are none.
+fn everywhere(inputs: &Inputs, runtime: Runtime) -> Vec<Line> {
+    let check = "rules everywhere";
+    let (rules, errors) = rules::everywhere(&inputs.vars);
+    let mut lines: Vec<Line> = errors
+        .iter()
+        .map(|error| fail(check, format!("{error:#}"), "correct or delete that rule"))
+        .collect();
+    let folder = rules
+        .first()
+        .and_then(|entry| entry.rule.file.ancestors().nth(2));
+    let Some(folder) = folder else {
+        return lines;
+    };
+    let active: Vec<_> = rules
+        .iter()
+        .filter(|entry| entry.rule.status == Status::Active)
+        .collect();
+    lines.push(ok(
+        check,
+        format!(
+            "{} active{}; in {}",
+            active.len(),
+            effects(&active),
+            folder.display()
+        ),
+    ));
+    for entry in active {
+        match gate::proof_validity(entry, runtime) {
+            Validity::Valid => {}
+            invalid => lines.push(warn(
+                format!("proof {}", entry.id),
+                gate::describe(&entry.id, &invalid),
+                format!("run oncebitten replay {}", entry.id),
+            )),
+        }
     }
     lines
 }
@@ -937,7 +978,27 @@ fn host_hook(
                 return ok(check, format!("unsupported: {why}"));
             }
             Ok(Some(path)) => match hooks::has_hook(kind, host, &path) {
-                Ok(true) => return ok(check, format!("hook in {}", path.display())),
+                Ok(true) => {
+                    if kind == HookKind::PostEdit && !hooks::sees_shell(host, &path).unwrap_or(true)
+                    {
+                        let scope = match scope {
+                            Scope::User => "user",
+                            Scope::Project => "project",
+                        };
+                        return warn(
+                            check,
+                            format!(
+                                "the hook in {} is from an older version and does not run after a shell command",
+                                path.display()
+                            ),
+                            format!(
+                                "oncebitten hooks install --host {} --scope {scope}",
+                                host.name()
+                            ),
+                        );
+                    }
+                    return ok(check, format!("hook in {}", path.display()));
+                }
                 Ok(false) => {}
                 Err(error) => errors.push(format!("{error:#}")),
             },

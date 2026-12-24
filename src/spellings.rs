@@ -701,7 +701,7 @@ fn wrapped(command: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Whether `regex` matches a simple command of `line`, as a steer rule reads it.
-fn hits(regex: &str, line: &str) -> bool {
+pub fn hits(regex: &str, line: &str) -> bool {
     let Ok(regex) = Regex::new(regex) else {
         return false;
     };

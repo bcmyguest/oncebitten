@@ -94,7 +94,7 @@ pub fn scan_file(
             Failure::CouldNotRun(error) => error,
         })?;
     for error in dropped {
-        eprintln!("oncebitten: skipped rule: {error:#}");
+        eprintln!("oncebitten: skipped: {error:#}");
     }
     rules.retain(|resolved| check::runs(resolved, false));
     rules.sort_by_key(|resolved| cost(&resolved.rule.check));

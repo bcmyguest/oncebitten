@@ -133,10 +133,12 @@ pub fn here(store: &Store, inputs: &Inputs, since: Option<u32>) -> Result<Vec<Ru
     let days = since.map_or(ttl, |since| since.min(ttl));
     let cutoff = Timestamp::now().as_millisecond() - i64::from(days) * DAY_MS;
     let refused = store.refused_calls(&key, cutoff)?;
-    let (rules, _) = rules::load_skipping_broken(inputs)
+    let (own, _) = rules::load_skipping_broken(inputs)
         .map_err(|failure| anyhow!("cannot load rules: {failure:?}"))?;
-    Ok(rules
+    let (everywhere, _) = rules::everywhere(&inputs.vars);
+    Ok(everywhere
         .into_iter()
+        .chain(own)
         .filter(|resolved| resolved.rule.status == Status::Active)
         .map(|resolved| {
             let counted = counted.get(&resolved.id);
@@ -220,7 +222,7 @@ fn narrow(resolved: &Resolved) -> Option<String> {
 /// `PROMOTE_FIRES` times. No store means none; it is never created here.
 pub fn promotable(inputs: &Inputs) -> Result<Vec<RuleFires>> {
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    if store::probe(&path)? != Probe::Current {
+    if config::repo_root(&inputs.cwd).is_none() || store::probe(&path)? != Probe::Current {
         return Ok(Vec::new());
     }
     let warns = warn_rules(inputs)?;

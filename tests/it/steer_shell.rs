@@ -252,6 +252,76 @@ const KILL_OTHER: &[&str] = &[
     "kill $(pgrep -f vite # temmo\n)",
 ];
 
+/// `{into}` is where the rule's `piped_into` goes.
+const PIPE_RULE: &str =
+    "id = \"no-piped-tests\"\ndescription = \"Never pipe npm test.\"\nmode = \"steer\"\n\
+status = \"active\"\nengine = \"steer\"\n[steer]\naction = \"deny\"\nmessage = \"Run it plain.\"\n\
+[steer.trigger]\ntool = \"Bash\"\ncommand = '^npm\\s+test\\b'\npiped_into = '{into}'\n";
+
+const PIPED_TO_TAIL: &[&str] = &[
+    "npm test | tail -5",
+    "npm test|tail",
+    "npm test 2>&1 | tail -5",
+    "npm test |& tail -5",
+    "npm test | grep -v warn | tail -5",
+    "npm test |\n  tail -5",
+    "npm test | # the end is enough\n\n  tail -5",
+    "cd web && npm test | tail -5",
+    "npm ci; CI=1 timeout 60 npm test | tail -5",
+    "npm test -- --ci | sudo tail -5",
+    "bash -c 'npm test | tail -5'",
+    "bash -lc 'cd web && npm test' | tail -5",
+    "bash <<'EOF'\nnpm test | tail -5\nEOF",
+    "eval 'npm test' | tail",
+    "(cd web && npm test) | tail -5",
+    "{ npm test; } 2>&1 | tail -5",
+    "npm test | (sleep 1; tail -5)",
+    "npm test | { read -r first; tail -5; }",
+    "for d in a b; do npm test; done | tail -5",
+    "if true; then npm test; fi | tail",
+    "case $x in a) npm test;; esac | tail",
+    "npm test | while read -r line; do tail -1 log; done",
+    "if npm test | tail; then echo ok; fi",
+    "out=$(npm test | tail -5)",
+    "echo \"`npm test | tail -5`\"",
+    "npm test | tail -5 > last.txt",
+    "npm test | tail -5 || true",
+];
+
+const NOT_PIPED_TO_TAIL: &[&str] = &[
+    "npm test",
+    "npm test > out.txt; tail -5 out.txt",
+    "npm test > out.txt && tail -5 out.txt",
+    "npm test || tail -5 npm-debug.log",
+    "npm test & tail -f log",
+    "cat log | tail -5; npm test",
+    "npm test\ncat log | tail -5",
+    "tail -5 log | npm test",
+    "npm run test-all | tail",
+    "echo 'npm test | tail -5'",
+    "echo $(npm test) | tail -5",
+    "npm test | echo $(tail -5 log)",
+    "npm test >| tail",
+    "{ cat log | tail; npm test; }",
+    "if tail log; then npm test; fi",
+    "cat log | { tail -1; npm test; }",
+];
+
+const HIDDEN_PIPES: &[&str] = &[
+    "ssh host 'npm test | tail -5'",
+    "ssh host 'cd web && npm test 2>&1 | cat | tail -5'",
+    "docker exec web npm test | tail -5",
+    "python3 -c \"import os; os.system('npm test | tail')\"",
+    "npm test | ssh host tail",
+];
+
+const NO_HIDDEN_PIPES: &[&str] = &[
+    "ssh host 'npm test'",
+    "ssh host 'npm test; ls | tail'",
+    "ssh host 'npm test || tail log'",
+    "ssh host npm test | cat",
+];
+
 const WRAPPED_REDIRECT: &[&str] = &[
     "echo x > out.json",
     "echo x >out.json 2>&1",
@@ -515,4 +585,72 @@ fn a_misplaced_on_opaque_names_the_steer_table() {
         error.contains("on_opaque belongs in the rule's [steer] table"),
         "{error}"
     );
+}
+
+fn pipe_rule(into: &str) -> Steer {
+    steer_of(&PIPE_RULE.replace("{into}", into))
+}
+
+#[test]
+fn piped_into_matches_a_command_only_when_its_output_goes_down_a_pipe() {
+    let tail = pipe_rule(r"^tail\b");
+    let any = pipe_rule(".");
+    for (steer, name) in [(&tail, "tail"), (&any, "anything")] {
+        let slipped = wrong(steer, PIPED_TO_TAIL, true);
+        assert!(slipped.is_empty(), "slipped past {name}: {slipped:#?}");
+    }
+    let caught = wrong(&tail, NOT_PIPED_TO_TAIL, false);
+    assert!(caught.is_empty(), "caught: {caught:#?}");
+    for (command, want) in [
+        ("npm test | cat", true),
+        ("npm test", false),
+        ("npm test > log", false),
+        ("cat x | npm test", false),
+        ("npm test > >(tail -5)", false),
+    ] {
+        assert!(wrong(&any, &[command], want).is_empty(), "{command}");
+        assert!(wrong(&tail, &[command], false).is_empty(), "{command}");
+    }
+}
+
+#[test]
+fn a_pipe_behind_a_program_that_hides_it_is_left_to_on_opaque() {
+    let mut steer = pipe_rule(r"^tail\b");
+    assert!(wrong(&steer, HIDDEN_PIPES, false).is_empty());
+    steer.on_opaque = oncebitten::rule::OnOpaque::Deny;
+    let slipped = wrong(&steer, HIDDEN_PIPES, true);
+    assert!(slipped.is_empty(), "slipped past: {slipped:#?}");
+    let caught = wrong(&steer, NO_HIDDEN_PIPES, false);
+    assert!(caught.is_empty(), "caught: {caught:#?}");
+}
+
+#[test]
+fn a_rule_without_piped_into_matches_piped_and_plain_commands_as_before() {
+    let steer = steer_of(&PIPE_RULE.replace("piped_into = '{into}'\n", ""));
+    let slipped = wrong(&steer, PIPED_TO_TAIL, true);
+    assert!(slipped.is_empty(), "{slipped:#?}");
+    assert!(wrong(&steer, &["npm test", "cat x | npm test"], true).is_empty());
+}
+
+#[test]
+fn piped_into_needs_a_command_and_a_valid_regex() {
+    let error = |toml: &str| {
+        let root = tempfile::TempDir::new().unwrap();
+        let dir = root.path().join("no-piped-tests");
+        std::fs::create_dir_all(dir.join("fixtures")).unwrap();
+        std::fs::write(dir.join("rule.toml"), toml).unwrap();
+        format!("{:#}", load_rule(&dir).unwrap_err())
+    };
+    let rule = PIPE_RULE.replace("{into}", ".");
+    let without = error(&rule.replace("command = '^npm\\s+test\\b'\n", ""));
+    assert!(without.contains("piped_into needs command"), "{without}");
+    let invalid = error(&PIPE_RULE.replace("{into}", "("));
+    assert!(invalid.contains("regex `(`"), "{invalid}");
+}
+
+#[test]
+fn many_nested_pipes_are_all_read() {
+    let line = "{ npm test; ".repeat(500) + &"} | cat; ".repeat(500);
+    assert!(wrong(&pipe_rule(r"^tail\b"), &[&line], false).is_empty());
+    assert!(wrong(&pipe_rule("^cat$"), &[&line], true).is_empty());
 }

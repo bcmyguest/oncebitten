@@ -72,7 +72,7 @@ $ oncebitten rules list
 local/never-use-git-push-force  steer  active  local  blocks
 ```
 
-The rule works on your machine. To share it, see [docs/proposals.md](docs/proposals.md#delivery).
+The rule works on your machine, in this repository. From 0.12.0, `oncebitten draft command … --everywhere` makes it hold in [every directory you work in](docs/rules.md#rules-for-every-directory). To share it, see [docs/proposals.md](docs/proposals.md#delivery).
 
 | Command | What it does |
 |---|---|
@@ -107,7 +107,7 @@ ruff covers this too, under any imported name: select TID251 and set lint.flake8
 
 From 0.11.0 `oncebitten proposals linter <id>` writes that setting into your Ruff or ESLint configuration. It shows the change, asks you first, and [puts the file back](docs/proposals.md#write-the-linters-own-setting) if your linter then misses the bad example or flags the fixed one.
 
-Once you accept it, the agent is told right after the edit (not in Cursor and opencode), and the push is refused:
+Once you accept it, the agent is told right after the edit (not in Cursor and opencode), from 0.12.0 also when it [writes the file through the shell](docs/lsp.md#shell-commands), and the push is refused:
 
 ```text
 $ git push

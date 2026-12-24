@@ -20,6 +20,7 @@ use crate::drafting;
 use crate::fires::{self, Refusal};
 use crate::hooks;
 use crate::host::{self, Boundary, Host};
+use crate::post_edit;
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
@@ -27,7 +28,8 @@ use crate::rule::{
     example_name, stored_file, Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger,
 };
 use crate::rules::{self, Failure};
-use crate::shell;
+use crate::shell::{self, Act};
+use crate::shell_edits;
 use crate::store::{self, Store};
 use crate::workdir::Here;
 
@@ -74,6 +76,7 @@ enum Kind {
     Tool {
         name: GlobMatcher,
         command: Option<Regex>,
+        piped_into: Option<Regex>,
         input: BTreeMap<String, Value>,
     },
     Path(GlobSet),
@@ -86,6 +89,7 @@ impl Matcher {
             Trigger::Tool {
                 name,
                 command,
+                piped_into,
                 input,
             } => Kind::Tool {
                 input: input.clone(),
@@ -95,6 +99,7 @@ impl Matcher {
                     .map_err(|error| format!("tool glob `{name}`: {error}"))?
                     .compile_matcher(),
                 command: command.as_deref().map(regex).transpose()?,
+                piped_into: piped_into.as_deref().map(regex).transpose()?,
             },
             Trigger::Path { globs } => {
                 let mut builder = GlobSetBuilder::new();
@@ -159,6 +164,7 @@ impl Matcher {
                 Kind::Tool {
                     name,
                     command,
+                    piped_into,
                     input,
                 },
                 SteerEvent::Tool {
@@ -175,9 +181,10 @@ impl Matcher {
                     && match command {
                         None => true,
                         Some(pattern) => {
-                            return given
-                                .as_deref()
-                                .and_then(|text| command_hit(pattern, text, main));
+                            return given.as_deref().and_then(|text| match piped_into {
+                                None => command_hit(pattern, text, main),
+                                Some(into) => pipe_hit(pattern, into, text, main),
+                            });
                         }
                     }
             }
@@ -191,9 +198,50 @@ impl Matcher {
     }
 }
 
+fn in_opaque(pattern: &Regex, text: &str) -> bool {
+    shell::word_starts(text).any(|suffix| pattern.is_match(suffix))
+}
+
+/// How a command that matches `pattern` is piped into one that matches `into`.
+fn pipe_hit(pattern: &Regex, into: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
+    let line = shell::parse(command);
+    let here = |act: &Act| main.is_none_or(|main| act.places.iter().any(|at| main.is_main(at)));
+    if line.piped(
+        |act| !act.opaque && pattern.is_match(&act.text) && here(act),
+        |act| !act.opaque && into.is_match(&act.text),
+    ) {
+        return Some(Hit::Plain);
+    }
+    let found = |pattern: &Regex, act: &Act| match act.opaque {
+        true => in_opaque(pattern, &act.text),
+        false => pattern.is_match(&act.text),
+    };
+    let hidden = line.piped(
+        |act| found(pattern, act) && here(act),
+        |act| found(into, act),
+    ) || line
+        .acts
+        .iter()
+        .any(|act| act.opaque && here(act) && pipes_in_opaque(pattern, into, &act.text));
+    hidden.then_some(Hit::Opaque)
+}
+
+/// Whether text oncebitten cannot parse names such a pipe between two `;`, `&&` or `||`.
+fn pipes_in_opaque(pattern: &Regex, into: &Regex, text: &str) -> bool {
+    let parts = text.split([';', '\n']).flat_map(|text| text.split("&&"));
+    parts.flat_map(|text| text.split("||")).any(|part| {
+        let last = part.match_indices('|').rev().find(|(at, _)| {
+            let after = part[at + 1..]
+                .trim_start_matches(|c: char| c.is_whitespace() || "&'\"".contains(c));
+            into.is_match(after)
+        });
+        last.is_some_and(|(at, _)| in_opaque(pattern, &part[..at]))
+    })
+}
+
 fn command_hit(pattern: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
     let line = shell::parse(command);
-    let in_opaque = |text: &str| shell::word_starts(text).any(|suffix| pattern.is_match(suffix));
+    let in_opaque = |text: &str| in_opaque(pattern, text);
     let (plain, opaque) = match main {
         None => (
             line.commands.iter().any(|simple| pattern.is_match(simple)),
@@ -659,8 +707,14 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
 
 fn session_start(inputs: &Inputs) -> Result<Option<String>> {
     let mut output = Map::new();
-    if let Some(problem) = load_problem(inputs) {
-        output.insert("systemMessage".into(), json!(problem));
+    let (_, broken) = rules::everywhere(&inputs.vars);
+    let skipped = format!("skipped {} rule(s) that apply everywhere", broken.len());
+    let problems: Vec<String> = [problem_line(&skipped, &broken), load_problem(inputs)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !problems.is_empty() {
+        output.insert("systemMessage".into(), json!(problems.join("\n")));
     }
     match proposals::waiting_here(inputs) {
         Ok(waiting) if waiting.is_empty() => {}
@@ -683,13 +737,21 @@ fn load_problem(inputs: &Inputs) -> Option<String> {
     config::repo_root(&inputs.cwd)?;
     let (state, errors) = match rules::load_skipping_broken(inputs) {
         Ok((_, skipped)) if skipped.is_empty() => return None,
-        Ok((_, skipped)) => (format!("skipped {} rule(s)", skipped.len()), skipped),
+        Ok((_, skipped)) => (
+            format!("skipped {} rule(s) or source(s)", skipped.len()),
+            skipped,
+        ),
         Err(Failure::Invalid(errors)) => ("no rule runs".to_owned(), errors),
         Err(Failure::CouldNotRun(error)) => ("no rule runs".to_owned(), vec![error]),
     };
+    problem_line(&format!("{state} in this repository"), &errors)
+}
+
+/// What is wrong, with the first of `errors`; `None` when there is none.
+fn problem_line(what: &str, errors: &[anyhow::Error]) -> Option<String> {
     let first = format!("{:#}", errors.first()?);
     Some(format!(
-        "oncebitten {}: {state} in this repository: {}. Run `oncebitten doctor`.",
+        "oncebitten {}: {what}: {}. Run `oncebitten doctor`.",
         env!("CARGO_PKG_VERSION"),
         first
             .lines()
@@ -723,11 +785,28 @@ fn at_cwd(inputs: &Inputs, cwd: Option<&str>) -> Inputs {
     inputs
 }
 
+/// The rules that apply everywhere hold whatever is wrong with the repository's.
 fn load(inputs: &Inputs) -> Result<Vec<Resolved>> {
+    let (mut rules, skipped) = rules::everywhere(&inputs.vars);
+    for error in skipped {
+        eprintln!("oncebitten steer: skipped: {error:#}");
+    }
+    if config::repo_root(&inputs.cwd).is_none() {
+        return Ok(rules);
+    }
+    match load_repo(inputs) {
+        Ok(own) => rules.extend(own),
+        Err(error) if rules.is_empty() => return Err(error),
+        Err(error) => eprintln!("oncebitten steer: no rule of this repository runs: {error:#}"),
+    }
+    Ok(rules)
+}
+
+fn load_repo(inputs: &Inputs) -> Result<Vec<Resolved>> {
     match rules::load_skipping_broken(inputs) {
         Ok((rules, skipped)) => {
             for error in skipped {
-                eprintln!("oncebitten steer: skipped rule: {error:#}");
+                eprintln!("oncebitten steer: skipped: {error:#}");
             }
             Ok(rules)
         }
@@ -779,7 +858,15 @@ pub fn run_from_process(host: &str) -> Result<()> {
     }
     read.context("cannot read hook payload from stdin")?;
     let host = Host::parse(host)?;
-    if let Some(output) = run(host, &payload, &Inputs::from_process()?)? {
+    let inputs = Inputs::from_process()?;
+    if post_edit::supported(host) {
+        if let Err(error) = shell_edits::begin(&inputs.vars, &payload) {
+            eprintln!(
+                "oncebitten steer: the files this command changes will not be checked: {error:#}"
+            );
+        }
+    }
+    if let Some(output) = run(host, &payload, &inputs)? {
         println!("{output}");
     }
     Ok(())

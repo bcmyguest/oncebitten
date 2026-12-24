@@ -26,7 +26,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 | [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
 | [Proposals](proposals.md) | oncebitten replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
 | [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |
-| [Live rule checks](lsp.md) | The agent reads the findings right after an edit.<br>`oncebitten post-edit` |
+| [Live rule checks](lsp.md) | The agent reads the findings right after an edit or a shell command.<br>`oncebitten post-edit` |
 | [Gate](gate.md) | Accepted block rules check each push and pull request.<br>`oncebitten gate pre-push` |
 
 ## Learn from other sources
@@ -52,7 +52,7 @@ oncebitten config path            # configuration files it reads
 oncebitten draft code|command ...  # turn one sentence into a tested rule that waits for your yes
 oncebitten proposals list         # rules that wait; then show, accept, reject or deliver <id>
 oncebitten check                  # run active rules on your uncommitted changes (a push is judged by its commits)
-oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
+oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit or shell command (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
 oncebitten rules promote <id>     # make a rule that only warns or reminds block; a person runs it
 oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json

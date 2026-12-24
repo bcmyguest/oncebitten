@@ -118,10 +118,11 @@ fn json(path: &str) -> Value {
 }
 
 #[test]
-fn claude_and_codex_plugins_run_post_edit_after_file_writes_and_register_no_language_server() {
+fn claude_and_codex_plugins_run_post_edit_after_writes_and_commands_and_register_no_language_server(
+) {
     for (host, matcher) in [
-        ("claude", "Edit|Write|MultiEdit"),
-        ("codex", "apply_patch|Edit|Write"),
+        ("claude", "Edit|Write|MultiEdit|Bash|PowerShell"),
+        ("codex", "apply_patch|Edit|Write|Bash"),
     ] {
         let value = json(&format!("packaging/{host}/hooks/hooks.json"));
         let groups: Vec<&Value> = value["hooks"]["PostToolUse"]
