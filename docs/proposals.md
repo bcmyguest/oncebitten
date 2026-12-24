@@ -56,13 +56,13 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 | `pip`, `npm`, `npx`, `yarn`, `pnpm` | other names of the program and the subcommand (`pip3`, `npm i`); not the short or long form of a flag such as `-g`, and it says so |
 | `git push --force` | `-f`, `-f` in a cluster such as `-uf`, the flag last, `+ref` |
 | `git reset --hard` | the flag before and after the commit; it has no short form |
-| `git clean -f`, `git clean -fd` | `--force`, any order and cluster, `-fdx`; not a dry run |
+| `git clean -f`, `git clean -fd` | `--force`, any order and cluster, `-fdx`; a dry run in one cluster, `-nfd`, stays, and `-f -n` does not |
 | `git commit --no-verify` | `-n`, `-nm`, `-anm`, the flag last |
 | `rm -rf` | `-fr`, `-r -f`, `-f -r`, `-Rf`, more letters, `--recursive --force` |
 | `git checkout .`, `git restore .` | each other, `git checkout -- .`, `git checkout HEAD -- .` |
 | `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes` |
 
-`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it and the `--wider` command leaves it alone. For a command that is not in the table, `draft` says that it tried no other form.
+`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it and the `--wider` command leaves it alone, unless you wrote the `--regex`. For a command that is not in the table, `draft` says that it tried no other form.
 
 `draft code` says what a pattern misses and which linter setting does the same job:
 
