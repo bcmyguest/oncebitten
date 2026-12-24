@@ -924,17 +924,22 @@ mod cli {
     }
 
     #[test]
-    fn a_missing_native_rule_program_warns_with_its_installer() {
+    fn a_missing_program_of_a_block_rule_fails_with_its_installer() {
         let repo = healthy();
         repo.add_example("rust-no-unwrap", "active");
 
         let output = doctor(&repo);
 
-        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert_eq!(code(&output), 1, "{}", both(&output));
         let out = stdout(&output);
         let cargo = line(&out, "cargo");
         assert!(
-            cargo.starts_with("warn  cargo: not on PATH; rule rust-no-unwrap runs it"),
+            cargo.starts_with("fail  cargo: not on PATH, in")
+                && cargo.contains("rule rust-no-unwrap runs it, and refuses the push"),
+            "{out}"
+        );
+        assert!(
+            cargo.contains("oncebitten rules retire rust-no-unwrap"),
             "{out}"
         );
         assert!(cargo.contains("https://rustup.rs"), "{out}");
@@ -952,7 +957,7 @@ mod cli {
     }
 
     #[test]
-    fn an_unknown_native_rule_program_still_warns() {
+    fn a_missing_program_of_a_warn_rule_warns() {
         let repo = healthy();
         let file = repo
             .add_example("rust-no-unwrap", "active")
@@ -960,7 +965,8 @@ mod cli {
         let text = fs::read_to_string(&file).unwrap();
         fs::write(
             &file,
-            text.replace("[\"cargo\", \"clippy\"", "[\"mytool\", \"clippy\""),
+            text.replace("[\"cargo\", \"clippy\"", "[\"mytool\", \"clippy\"")
+                .replace("mode = \"block\"", "mode = \"warn\""),
         )
         .unwrap();
 

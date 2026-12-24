@@ -4,6 +4,7 @@ mod support;
 
 mod approval;
 mod baseline_cli;
+mod baseline_counts;
 mod capture;
 mod capture_provenance;
 mod check_cli;
@@ -52,6 +53,7 @@ mod lsp;
 mod native_files;
 mod native_resolve;
 mod packaging;
+mod pattern_advice;
 mod pi_agent_dir;
 mod pipe;
 mod post_edit;

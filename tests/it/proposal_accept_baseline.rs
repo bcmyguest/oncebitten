@@ -108,6 +108,7 @@ fn accept_baselines_existing_hits_so_the_gate_passes_but_a_new_hit_fails() {
         .find(|entry| entry["rule"] == "py-utcnow")
         .unwrap();
     assert_eq!(ours["path"], "src/old.py", "{entries}");
+    assert_eq!(ours["count"], 1, "{entries}");
     assert!(
         entries
             .as_array()

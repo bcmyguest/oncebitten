@@ -66,8 +66,8 @@ fn update_records_each_distinct_match_sorted() {
     assert_eq!(
         read_baseline(&repo),
         json!({ "entries": [
-            { "rule": "py-utcnow", "path": "src/a.py", "sha256": hash },
-            { "rule": "py-utcnow", "path": "src/b.py", "sha256": hash },
+            { "rule": "py-utcnow", "path": "src/a.py", "sha256": hash, "count": 1 },
+            { "rule": "py-utcnow", "path": "src/b.py", "sha256": hash, "count": 2 },
         ]})
     );
 }
@@ -213,7 +213,7 @@ fn update_splits_local_rule_entries_into_the_local_file() {
     let hash = proof::text_sha256(CALL);
     assert_eq!(
         read_baseline(&repo),
-        json!({ "entries": [{ "rule": "py-utcnow", "path": "src/a.py", "sha256": hash }] })
+        json!({ "entries": [{ "rule": "py-utcnow", "path": "src/a.py", "sha256": hash, "count": 1 }] })
     );
     let local: Value =
         serde_json::from_str(&fs::read_to_string(local_baseline_path(&repo)).unwrap()).unwrap();
@@ -223,6 +223,7 @@ fn update_splits_local_rule_entries_into_the_local_file() {
             "rule": "local/py-no-print",
             "path": "src/a.py",
             "sha256": proof::text_sha256(PRINT),
+            "count": 1,
         }] })
     );
 }

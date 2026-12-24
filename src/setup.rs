@@ -14,10 +14,13 @@ use serde_json::Value;
 use crate::check;
 use crate::config::{Inputs, Platform};
 use crate::doctor;
-use crate::engine::native::find_on_path;
+use crate::engine::native::{self, find_on_path};
+use crate::engine::Outcome;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
 use crate::host::Host;
 use crate::init;
+use crate::rule::Check;
+use crate::rules;
 
 const PLUGIN_ID_PREFIX: &str = "oncebitten@";
 const PLUGIN_NAME: &str = "oncebitten";
@@ -52,6 +55,18 @@ const OWN_HOOK_EXE: &str = "exe='";
 const INSTALLER: &str = "https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install";
 /// What a refused push says when the binary is gone.
 const GONE: &str = "push refused: oncebitten is no longer installed, so nothing checked this push. Install it again: https://oncebitten.dev/docs/install/";
+
+/// Presets whose check runs code of the repository, so setup never tries them, and why.
+const UNTRIED_PRESETS: [(&str, &str); 2] = [
+    (
+        "rust-no-unwrap",
+        "checking it builds this crate, which setup does not do",
+    ),
+    (
+        "py-acyclic-siblings",
+        "import-linter can load this repository's code, which setup does not do",
+    ),
+];
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -90,6 +105,15 @@ pub struct Target<'a> {
     pub platform: Platform,
 }
 
+/// A preset that fits the repository and would refuse pushes as things are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub id: &'static str,
+    pub why: String,
+    /// How to turn it on, or to get it to pass.
+    pub next: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigStep {
     Present {
@@ -112,7 +136,7 @@ pub enum ConfigStep {
 pub enum PushStep {
     Present(PathBuf),
     Run(Vec<String>),
-    /// No hook runner on PATH and no hook yet: setup writes one that runs the gate.
+    /// No hook of anybody's at this path yet: setup writes one that runs the gate.
     Write {
         path: PathBuf,
         text: String,
@@ -541,28 +565,86 @@ fn prek_registered(inputs: &Inputs, root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// The pre-push hook step: present when git's pre-push hook runs prek,
-/// pre-commit or the gate, else the install command of whichever is on `PATH`,
-/// else a hook of our own when there is none to lose.
-pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
-    let (own, hook) = push_paths(inputs, root)?;
-    if is_executable(&hook) && runs_any(&hook, &RUNNER_MARKERS) {
-        return Ok(PushStep::Present(hook));
-    }
-    let mut registered = prek_registered(inputs, root).into_iter();
-    if let Some((file, _)) = registered.find(|(_, event)| event == PUSH_EVENT) {
-        return Ok(PushStep::Present(file));
-    }
-    if let Some(program) = [PREK, PRE_COMMIT]
+/// Whether the pre-commit or prek config holds the gate, or `share` will add it.
+fn gate_in_config(root: &Path, share: bool) -> Result<bool> {
+    Ok(match plan_config(root, "", "")? {
+        ConfigStep::Present { .. } => true,
+        ConfigStep::Write { .. } => share,
+        ConfigStep::Manual { .. } => false,
+    })
+}
+
+fn runner_on_path() -> Option<&'static str> {
+    [PREK, PRE_COMMIT]
         .into_iter()
         .find(|program| find_on_path(program).is_some())
-    {
-        return Ok(PushStep::Run(
+}
+
+/// Whether the file at `hook` is the script setup writes, unedited.
+fn is_ours(hook: &Path) -> bool {
+    fs::read_to_string(hook).is_ok_and(|text| is_push_script(&text))
+}
+
+/// Setup's own scripts that would run the gate a second time beside the config's.
+pub fn replaced_by_config(inputs: &Inputs, root: &Path, share: bool) -> Result<Vec<PathBuf>> {
+    if !gate_in_config(root, share)? {
+        return Ok(Vec::new());
+    }
+    let (own, hook) = push_paths(inputs, root)?;
+    let mut scripts = vec![own.with_extension(remove::LEGACY_SUFFIX)];
+    if share && hook == own && runner_on_path().is_some() {
+        scripts.push(own);
+    }
+    scripts.retain(|script| is_ours(script));
+    Ok(scripts)
+}
+
+/// The pre-push hook step. With the gate in a pre-commit config, or `share`
+/// about to put it there: the hook runner's own hook, installed if need be.
+/// Otherwise a script of ours, in the place the runner keeps for an earlier
+/// hook when it has one. A hook somebody else wrote is left alone.
+pub fn plan_push(inputs: &Inputs, root: &Path, share: bool) -> Result<PushStep> {
+    let (own, hook) = push_paths(inputs, root)?;
+    let configured = gate_in_config(root, share)?;
+    let runner = runner_on_path();
+    let run = |program: &str| {
+        PushStep::Run(
             std::iter::once(program)
                 .chain(HOOK_TYPE_ARGS)
                 .map(str::to_owned)
                 .collect(),
-        ));
+        )
+    };
+    if is_executable(&hook) && calls_gate(&hook) {
+        return Ok(match runner {
+            Some(program) if share && configured && hook == own && is_ours(&hook) => run(program),
+            _ => PushStep::Present(hook),
+        });
+    }
+    let runs = is_executable(&hook) && runs_any(&hook, &RUNNER_MARKERS);
+    if configured {
+        if runs {
+            return Ok(PushStep::Present(hook));
+        }
+        let mut registered = prek_registered(inputs, root).into_iter();
+        if let Some((file, _)) = registered.find(|(_, event)| event == PUSH_EVENT) {
+            return Ok(PushStep::Present(file));
+        }
+        if let Some(program) = runner {
+            return Ok(run(program));
+        }
+    } else if runs && hook == own && remove::is_runner_hook(&hook) {
+        let legacy = hook.with_extension(remove::LEGACY_SUFFIX);
+        if is_executable(&legacy) && calls_gate(&legacy) {
+            return Ok(PushStep::Present(legacy));
+        }
+        if fs::symlink_metadata(&legacy).is_ok() {
+            return Ok(PushStep::Manual(legacy));
+        }
+        return Ok(PushStep::Write {
+            path: legacy,
+            text: push_script(&hooks::current_exe()?),
+        });
     }
     // `core.hooksPath` may be a directory every repository shares.
     if hook != own || fs::symlink_metadata(&hook).is_ok() {
@@ -574,7 +656,8 @@ pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
     })
 }
 
-/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it.
+/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it:
+/// setup through `npx` leaves no command on `PATH`, only the launcher's cached binary.
 /// It refuses the push when that binary does not know `--git-hook`.
 fn push_script(exe: &Path) -> String {
     let exe = exe.display().to_string().replace('\\', "/");
@@ -603,27 +686,34 @@ fn push_script(exe: &Path) -> String {
          \x20   exit 1\n\
          fi\n\
          say '{GONE}'\n\
-         say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/pre-push'\"\n\
+         say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/$(basename \"$0\")'\"\n\
          exit 1\n"
     )
 }
 
-/// Whether `text` is the hook setup writes, for any binary path, and nothing more.
+/// Whether `text` is the hook this setup or the one of 0.9.0 writes, for any
+/// binary path, and nothing more.
 fn is_push_script(text: &str) -> bool {
+    let text = text.replace("/pre-push'\"", "/$(basename \"$0\")'\"");
     let rest = |text: &str| -> Vec<String> {
         text.lines()
             .filter(|line| !line.starts_with(OWN_HOOK_EXE))
             .map(str::to_owned)
             .collect()
     };
-    rest(text) == rest(&push_script(Path::new(BIN_NAME)))
+    rest(&text) == rest(&push_script(Path::new(BIN_NAME)))
 }
 
-/// How a person adds the gate to a hook setup leaves alone.
+/// How a person adds the gate to a hook setup leaves alone: one line that finds
+/// the binary the way `push_script` does.
 pub fn push_by_hand(hook: &Path) -> String {
+    let exe = hooks::current_exe().unwrap_or_else(|_| PathBuf::from(BIN_NAME));
+    let quoted = |path: String| path.replace('\'', r"'\''");
     format!(
-        "add this line to {0}: command -v oncebitten >/dev/null || echo 'oncebitten is no longer installed: install it again, or delete this line from {0}' >&2; oncebitten {GATE_ARGS} || exit 1",
-        hook.display()
+        "add this line to {}: ob=$(command -v oncebitten) || ob='{}'; [ -x \"$ob\" ] || echo 'oncebitten is no longer installed: install it again, or delete this line from {}' >&2; \"$ob\" {GATE_ARGS} || exit 1",
+        hook.display(),
+        quoted(exe.display().to_string().replace('\\', "/")),
+        quoted(hook.display().to_string())
     )
 }
 
@@ -660,6 +750,74 @@ pub fn run_push(command: &[String], root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Why the preset `id` would refuse pushes as things are: its tool is missing,
+/// or the tracked files break it. `None` when it passes.
+pub fn try_preset(
+    inputs: &Inputs,
+    root: &Path,
+    id: &'static str,
+    listed: bool,
+) -> Result<Option<Held>> {
+    let held = |why: String, next: String| Ok(Some(Held { id, why, next }));
+    let rule = rules::example(id)?.rule;
+    let Check::Native { command } = &rule.check else {
+        return Ok(None);
+    };
+    let program = command.first().context("empty command")?;
+    if let Err(why) = native::find_program(program, root) {
+        return held(
+            format!("{program}: {why}"),
+            format!(
+                "get {program}: {}, then run oncebitten setup",
+                doctor::install_hint(program)
+            ),
+        );
+    }
+    if let Some((_, why)) = UNTRIED_PRESETS.iter().find(|(preset, _)| *preset == id) {
+        return match listed {
+            true => Ok(None),
+            false => held(
+                (*why).to_owned(),
+                format!("run oncebitten init --preset {id}"),
+            ),
+        };
+    }
+    let files: Vec<String> = check::git_names(inputs, root, &["ls-files", "-z"])?
+        .into_iter()
+        .filter(|name| root.join(name).is_file())
+        .collect();
+    let mut command = command.clone();
+    // A dry run writes nothing, so ruff keeps no cache.
+    command.push("--no-cache".to_owned());
+    let outcome = native::run_scoped(
+        &command,
+        rule.files.as_deref(),
+        &rule.fired_exit_codes,
+        rule.fired_output_contains.as_deref(),
+        &files,
+        root,
+    );
+    match outcome {
+        Outcome::Clean => Ok(None),
+        Outcome::CouldNotRun(why) => held(why, "repair that, then run oncebitten setup".to_owned()),
+        Outcome::Fired(findings) => {
+            let first = findings
+                .first()
+                .and_then(|found| found.message.lines().next());
+            held(
+                format!("today's code breaks it: {}", first.unwrap_or_default()),
+                "fix every hit, then run oncebitten setup".to_owned(),
+            )
+        }
+    }
+}
+
+/// Whether the project config already lists the example `id`.
+pub fn lists_preset(root: &Path, id: &str) -> bool {
+    fs::read_to_string(init::config_path(root))
+        .is_ok_and(|text| text.contains(&format!("\"{id}\"")))
+}
+
 /// The presets `init` would enable and the project config with them added;
 /// `None` for the config when every preset is already listed. Presets in
 /// `leave_off` are dropped unless the config already lists them.
@@ -674,13 +832,8 @@ pub fn plan_presets(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error).context(format!("reading {}", path.display())),
     };
-    let listed = |id: &str| {
-        existing
-            .as_deref()
-            .is_some_and(|text| text.contains(&format!("\"{id}\"")))
-    };
     plan.presets
-        .retain(|preset| !leave_off.contains(&preset.id) || listed(preset.id));
+        .retain(|preset| !leave_off.contains(&preset.id) || lists_preset(root, preset.id));
     let ids: Vec<&str> = plan.presets.iter().map(|preset| preset.id).collect();
     let config = init::merged_config(existing.as_deref(), &ids)?;
     Ok((plan, path, config))

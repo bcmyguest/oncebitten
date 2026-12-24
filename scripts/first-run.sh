@@ -80,6 +80,7 @@ git push -q origin main
 started="$(now_ms)"
 step "install" 0 env ONCEBITTEN_RELEASE_URL="file://$work/releases" sh "$root/install.sh"
 step "setup" 0 oncebitten setup --yes
+[ -z "$(git status --porcelain)" ] || fail "setup shows in git status"
 shows "app.py:3: datetime.utcnow()"
 shows "next: tell your agent one rule in one sentence: \"$sentence\""
 grep -q "post-edit" "$HOME/.claude/settings.json" || fail "setup installed no post-edit hook"
@@ -141,7 +142,10 @@ printf '#!/bin/sh\ncat >/dev/null\necho my own hook\n' >.git/hooks/pre-push
 chmod +x .git/hooks/pre-push
 cp .git/hooks/pre-push "$work/own-hook"
 echo a >a && save init
-step "setup beside your own hook" 0 oncebitten setup --yes
+step "setup beside your own hook: left alone" 0 oncebitten setup --yes
+shows "add this line to"
+[ -z "$(git status --porcelain)" ] || fail "setup shows in git status"
+step "share the gate beside your own hook" 0 oncebitten setup --yes --share
 save "add the gate"
 step "push: both run" 0 git push origin main
 shows "my own hook"

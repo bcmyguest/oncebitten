@@ -161,13 +161,14 @@ fn load_commit(inputs: &Inputs, repo: &Path, rev: &str, problem: &str) -> Result
 
 /// Adds, for each file the range renames, its known violations under the new
 /// name, so moving a file does not turn a baselined violation into a new one.
+/// Returns the old path of each renamed file by its new one.
 pub fn follow_renames(
     inputs: &Inputs,
     repo: &Path,
     from: &str,
     to: &str,
     baseline: &mut Baseline,
-) -> Result<()> {
+) -> Result<BTreeMap<String, String>> {
     let names = check::git_names(
         inputs,
         repo,
@@ -199,7 +200,10 @@ pub fn follow_renames(
         })
         .collect();
     baseline.entries.extend(moved);
-    Ok(())
+    Ok(renames
+        .into_iter()
+        .map(|(old, new)| (new.to_owned(), old.to_owned()))
+        .collect())
 }
 
 /// One line per rule and gate file the range `from..to` changes.

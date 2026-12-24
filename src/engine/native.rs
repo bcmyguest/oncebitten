@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -7,12 +8,23 @@ use serde_json::Value;
 
 use super::diff::glob_set;
 use super::{Finding, Outcome};
+use crate::sources::git_bytes;
 
 /// The whole argument that stands for the changed files a rule's scope selects.
 pub const FILES_PLACEHOLDER: &str = "{files}";
 
 /// Byte budget for one command line; cmd.exe, which runs `.cmd` shims, caps a line at 8,191 characters.
 pub const MAX_COMMAND_BYTES: usize = 6_000;
+
+/// Where a project keeps its own tools, tried after `PATH`.
+const PROJECT_BINS: [&str; 2] = [
+    if cfg!(windows) {
+        ".venv/Scripts"
+    } else {
+        ".venv/bin"
+    },
+    "node_modules/.bin",
+];
 
 // Bytes an argument adds to a command line beyond its own: a space and two quotes.
 const ARG_OVERHEAD: usize = 3;
@@ -116,11 +128,11 @@ pub fn run_matching(
     let Some((program, args)) = command.split_first() else {
         return Outcome::CouldNotRun("native command is empty".to_owned());
     };
-    let output = match Command::new(spawn_path(program))
-        .args(args)
-        .current_dir(cwd)
-        .output()
-    {
+    let found = match find_program(program, cwd) {
+        Ok(found) => found,
+        Err(why) => return Outcome::CouldNotRun(format!("{program}: {why}")),
+    };
+    let output = match Command::new(found).args(args).current_dir(cwd).output() {
         Ok(output) => output,
         Err(error) => return Outcome::CouldNotRun(format!("{program}: {error}")),
     };
@@ -176,24 +188,71 @@ pub fn spawn_path(program: &str) -> OsString {
     find_on_path(program).map_or_else(|| OsString::from(program), PathBuf::into_os_string)
 }
 
+/// What to spawn for `program` in the repository `repo`: a path as written, else
+/// the one on `PATH`, else the project's own in `.venv` or `node_modules`, unless a
+/// commit put it there. The error says why there is none.
+pub fn find_program(program: &str, repo: &Path) -> Result<PathBuf, String> {
+    if program.contains(['/', '\\']) || find_on_path(program).is_some() {
+        return Ok(PathBuf::from(spawn_path(program)));
+    }
+    let mut committed = None;
+    for dir in PROJECT_BINS {
+        match resolve_in(program, &[repo.join(dir)], &pathext()) {
+            Some(found) if comes_with_repository(repo, &found) => committed = Some(dir),
+            Some(found) => return Ok(found),
+            None => {}
+        }
+    }
+    Err(committed.map_or_else(
+        || {
+            format!(
+                "not on PATH, in {} or in {}",
+                PROJECT_BINS[0], PROJECT_BINS[1]
+            )
+        },
+        |dir| {
+            format!("not on PATH, and the one in {dir} is not run because git tracks files there")
+        },
+    ))
+}
+
+/// Whether git tracks anything in the top directory of `repo` that holds `program`,
+/// or cannot tell.
+fn comes_with_repository(repo: &Path, program: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    [
+        (repo.to_owned(), program.to_owned()),
+        (real(repo), real(program)),
+    ]
+    .iter()
+    .filter_map(|(base, path)| path.strip_prefix(base).ok()?.components().next())
+    .any(|top| {
+        let spec = format!(":(icase,literal){}", top.as_os_str().to_string_lossy());
+        git_bytes(&BTreeMap::new(), repo, &["ls-files", "-z", "--", &spec])
+            .map_or(true, |tracked| !tracked.is_empty())
+    })
+}
+
 /// Where `program` lives on `PATH`, trying each PATHEXT extension on Windows.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
-    let pathext: Vec<String> = if !cfg!(windows) {
-        vec![String::new()]
-    } else {
-        match env::var("PATHEXT") {
-            Ok(value) => value
-                .split(';')
-                .filter(|ext| !ext.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            Err(_) => [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec(),
-        }
-    };
-    resolve_in(program, &dirs, &pathext)
+    resolve_in(program, &dirs, &pathext())
+}
+
+fn pathext() -> Vec<String> {
+    if !cfg!(windows) {
+        return vec![String::new()];
+    }
+    match env::var("PATHEXT") {
+        Ok(value) => value
+            .split(';')
+            .filter(|ext| !ext.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Err(_) => [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec(),
+    }
 }
 
 fn finding(message: String) -> Finding {

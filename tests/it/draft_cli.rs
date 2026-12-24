@@ -1,6 +1,7 @@
 use crate::support;
 
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 
 use oncebitten::store::{DeliveryRow, Store};
 use serde_json::{json, Value};
@@ -585,4 +586,157 @@ fn replacing_a_shared_rule_says_what_to_commit() {
     );
     let text = fs::read_to_string(repo.rule_dir("no-sudo").join("rule.toml")).unwrap();
     assert!(text.contains("status = \"retired\""), "{text}");
+}
+
+const BARE_EXCEPT: [&str; 7] = [
+    "draft",
+    "code",
+    "Never use bare except",
+    "--bad",
+    "try:\n    f()\nexcept:\n    pass",
+    "--fixed",
+    "try:\n    f()\nexcept ValueError:\n    pass",
+];
+const EXIT: [&str; 11] = [
+    "draft",
+    "code",
+    "Never call process.exit",
+    "--lang",
+    "javascript",
+    "--bad",
+    "process.exit(1)",
+    "--fixed",
+    "throw new Error(\"x\")",
+    "--id",
+    "no-exit",
+];
+
+fn draft_error(repo: &Repo, args: &[&str]) -> String {
+    let refused = repo.run(args, &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    stderr(&refused)
+}
+
+#[test]
+fn a_fragment_is_answered_with_a_pattern_that_works() {
+    let repo = Repo::new();
+    let draft = |pattern: &str| {
+        let more = ["--lang", "python", "--pattern", pattern];
+        repo.run(&[&BARE_EXCEPT[..], &more].concat(), &[])
+    };
+    let refused = draft("except:");
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    let error = stderr(&refused);
+    assert!(error.contains("only part of a statement"), "{error}");
+    let (_, printed) = error.split_once("--pattern ").expect("a pattern");
+    let pattern = &shlex::split(printed).unwrap()[0];
+    let drafted = draft(pattern);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    assert!(stdout(&drafted).contains("select E722"));
+
+    let more = ["--lang", "python", "--pattern", "\"a\": 1"];
+    let error = draft_error(&repo, &[&BARE_EXCEPT[..], &more].concat());
+    assert!(error.contains("is not one whole piece"), "{error}");
+    assert!(!error.contains("AST"), "{error}");
+}
+
+#[test]
+fn a_python_draft_names_the_imports_it_misses_and_the_ruff_setting() {
+    let repo = Repo::new();
+    repo.write("clock.py", "import time\n");
+    repo.git(&["add", "clock.py"]);
+    let args = [
+        "draft",
+        "code",
+        "Never call time.time",
+        "--lang",
+        "python",
+        "--pattern",
+        "time.time()",
+        "--bad",
+        "x = time.time()",
+        "--fixed",
+        "x = now()",
+    ];
+    let drafted = repo.run(&args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    assert!(shown.contains("`from time import time`"), "{shown}");
+    assert!(shown.contains("TID251"), "{shown}");
+
+    repo.write("other.py", "from datetime import time\n");
+    repo.git(&["add", "other.py"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(shown.contains("not caught: `time.time`"), "{shown}");
+    assert!(!shown.contains("TID251"), "{shown}");
+}
+
+#[test]
+fn paths_and_ignore_say_where_a_code_rule_looks() {
+    let repo = Repo::new();
+    for path in ["lib/a.js", "lib/cli/b.js", "tests/c.js"] {
+        repo.write(path, "process.exit(1);\n");
+    }
+    repo.commit_all("feat: files");
+    let more = [
+        "--pattern",
+        "process.exit($$$)",
+        "--paths",
+        &format!("lib{MAIN_SEPARATOR}"),
+        "--ignore",
+        &format!(".{MAIN_SEPARATOR}lib{MAIN_SEPARATOR}cli"),
+    ];
+    let drafted = repo.run(&[&EXIT[..], &more].concat(), &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    for part in [
+        "tested: blocks",
+        "looks only in: lib/**\nleaves out: lib/cli/**\n",
+        "already here: 1 hit in 1 file\n  lib/a.js:1",
+        "no-restricted-properties",
+    ] {
+        assert!(shown.contains(part), "no {part}: {shown}");
+    }
+    assert!(!shown.contains("check the path"), "{shown}");
+
+    let more = ["--pattern", "process.exit($$$)", "--paths", "."];
+    let shown = stdout(&repo.run(&[&EXIT[..], &more].concat(), &[]));
+    assert!(shown.contains("already here: 3 hits"), "{shown}");
+
+    let more = ["--pattern", "process.exit($$$)", "--paths", "libb/**"];
+    let shown = stdout(&repo.run(&[&EXIT[..], &more].concat(), &[]));
+    assert!(
+        shown.contains("no tracked javascript file is there now"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_error_names_the_path_filter_that_hides_the_example() {
+    let repo = Repo::new();
+    let more = ["--pattern", "process.exit($$$)", "--ignore", "**/*.js"];
+    let error = draft_error(&repo, &[&EXIT[..], &more].concat());
+    assert!(error.contains("path filter"), "{error}");
+    assert!(error.contains("make --ignore"), "{error}");
+
+    let more = ["--pattern", "process.exit($$$)", "--paths", "["];
+    let error = draft_error(&repo, &[&EXIT[..], &more].concat());
+    assert!(error.contains("--paths or --ignore"), "{error}");
+
+    let check = repo.project().join("check.yml");
+    let check_arg = check.to_str().unwrap();
+    let args = [&EXIT[..], &["--check", check_arg]].concat();
+    let rule = |files: &str| {
+        let text = format!(
+            "id: no-exit\nlanguage: javascript\nseverity: error\nmessage: m\nfiles: [{files}]\n\
+             rule:\n  pattern: process.exit($$$)\n"
+        );
+        fs::write(&check, text).unwrap();
+    };
+    rule("\"lib/**\"");
+    let error = draft_error(&repo, &args);
+    assert!(error.contains("add \"/corpus/*\" to `files:`"), "{error}");
+    rule("\"lib/**\", \"/corpus/*\"");
+    let drafted = repo.run(&args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
 }

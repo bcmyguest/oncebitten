@@ -5,6 +5,7 @@ use include_dir::{include_dir, Dir};
 
 use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Config, Inputs, Platform, Source};
+use crate::hooks;
 use crate::lockfile::{self, LockedSource, Lockfile};
 use crate::registry::{resolve_with, Layer, Layers, Resolved};
 use crate::rule::Status;
@@ -72,6 +73,12 @@ pub fn ensure_local_ignored(repo: &Path) -> Result<()> {
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Whether the file holds only the lines `ensure_local_ignored` writes.
+pub fn is_local_ignore(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .is_ok_and(|text| text.lines().all(|line| LOCAL_IGNORE_LINES.contains(&line)))
+}
+
 /// Checks out each source at its `rules.lock` commit. Never fetches, never writes the lock.
 pub fn sync_frozen(inputs: &Inputs) -> Result<(), Failure> {
     let loaded = config::load(inputs).map_err(Failure::CouldNotRun)?;
@@ -137,6 +144,19 @@ pub fn example_text(id: &str, name: &str) -> Option<&'static str> {
     EXAMPLES
         .get_file(std::path::Path::new(id).join(name))?
         .contents_utf8()
+}
+
+/// The shipped example `id` as an active rule, whether or not a config lists it.
+pub fn example(id: &str) -> Result<Resolved> {
+    let scratch = tempfile::tempdir().context("creating a scratch directory")?;
+    let dir = examples_dir(scratch.path(), &[id.to_owned()])?.context("no example")?;
+    let mut rule = crate::rule::load_rule(&dir.join(id))?;
+    rule.status = Status::Active;
+    Ok(Resolved {
+        id: rule.id.clone(),
+        layer: Layer::Example,
+        rule,
+    })
 }
 
 pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
@@ -217,8 +237,9 @@ fn load_with(
                 .map_err(Failure::CouldNotRun)?,
             None if !is_cloned(&dir) => {
                 return Err(Failure::CouldNotRun(anyhow!(
-                    "source `{}` is not cloned; run oncebitten rules sync",
-                    source.name
+                    "source `{}` is not cloned; run {} rules sync",
+                    source.name,
+                    hooks::command_name()
                 )));
             }
             None => {}
