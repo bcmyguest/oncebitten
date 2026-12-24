@@ -49,7 +49,7 @@ fn retire_sets_status_and_reason_and_keeps_comments() {
     let before = fs::read_to_string(&file).unwrap();
     fs::write(&file, format!("# owned by the data team\n{before}")).unwrap();
 
-    let output = repo.turn_off(&[
+    let output = repo.run_with_yes(&[
         "rules",
         "retire",
         "py-utcnow",
@@ -120,7 +120,7 @@ fn a_retired_rule_never_runs_in_check() {
     repo.write("src/app.py", "x = 1\n");
     repo.commit_all("base");
     repo.write("src/app.py", BAD);
-    let retire = repo.turn_off(&["rules", "retire", "py-utcnow", "--reason", "r"]);
+    let retire = repo.run_with_yes(&["rules", "retire", "py-utcnow", "--reason", "r"]);
     assert_eq!(code(&retire), 0, "{}", both(&retire));
 
     let output = repo.run(&["check"], &[]);
@@ -132,7 +132,7 @@ fn a_retired_rule_never_runs_in_check() {
 fn a_retired_rule_needs_no_proof_and_never_gates() {
     let repo = violating_branch();
     fs::remove_file(repo.rule_dir("py-utcnow").join("proof.json")).unwrap();
-    let retire = repo.turn_off(&["rules", "retire", "py-utcnow", "--reason", "r"]);
+    let retire = repo.run_with_yes(&["rules", "retire", "py-utcnow", "--reason", "r"]);
     assert_eq!(code(&retire), 0, "{}", both(&retire));
     repo.land_on_main("retire");
 
@@ -148,7 +148,7 @@ fn baseline_update_prunes_a_retired_rule() {
     assert_eq!(code(&update), 0, "{}", both(&update));
     let baseline = repo.project().join(".oncebitten/baseline.json");
     assert!(fs::read_to_string(&baseline).unwrap().contains("py-utcnow"));
-    let retire = repo.turn_off(&["rules", "retire", "py-utcnow", "--reason", "r"]);
+    let retire = repo.run_with_yes(&["rules", "retire", "py-utcnow", "--reason", "r"]);
     assert_eq!(code(&retire), 0, "{}", both(&retire));
 
     let update = repo.run(&["baseline", "update"], &[]);
@@ -164,7 +164,7 @@ fn rollback_returns_the_rule_to_proposed_and_stops_it_blocking() {
     let gate = repo.run(&["gate", "pr", "--base", "main"], &[]);
     assert_eq!(code(&gate), 1, "{}", both(&gate));
 
-    let output = repo.turn_off(&["rules", "rollback", "py-utcnow"]);
+    let output = repo.run_with_yes(&["rules", "rollback", "py-utcnow"]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     assert!(rule_toml(&repo).contains("status = \"proposed\""));
@@ -182,7 +182,7 @@ fn rollback_returns_the_rule_to_proposed_and_stops_it_blocking() {
 #[test]
 fn rollback_keeps_the_proof_valid_for_reapproval() {
     let repo = violating_branch();
-    let rollback = repo.turn_off(&["rules", "rollback", "py-utcnow"]);
+    let rollback = repo.run_with_yes(&["rules", "rollback", "py-utcnow"]);
     assert_eq!(code(&rollback), 0, "{}", both(&rollback));
     repo.commit_all("rollback");
     let file = repo.rule_dir("py-utcnow").join("rule.toml");
@@ -216,7 +216,7 @@ fn retire_works_on_a_local_rule() {
     let repo = Repo::new();
     repo.add_local_example("py-utcnow", "active");
 
-    let output = repo.turn_off(&[
+    let output = repo.run_with_yes(&[
         "rules",
         "retire",
         "local/py-utcnow",
@@ -234,7 +234,7 @@ fn rollback_works_on_a_local_rule_and_prints_no_git_hints() {
     let repo = Repo::new();
     repo.add_local_example("py-utcnow", "active");
 
-    let output = repo.turn_off(&["rules", "rollback", "local/py-utcnow"]);
+    let output = repo.run_with_yes(&["rules", "rollback", "local/py-utcnow"]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     let rule = load_rule(&repo.local_rule_dir("py-utcnow")).unwrap();

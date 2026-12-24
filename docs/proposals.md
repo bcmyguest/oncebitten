@@ -163,7 +163,7 @@ Exit 0 on success, 2 on any error.
 
 ## Who can accept
 
-An agent cannot turn on a rule by itself, or turn one off with `rules retire` or `rules rollback` ([lifecycle.md](lifecycle.md#retire)). `accept` exits 2 unless one of these holds:
+An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, or add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)). `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
 - Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use oncebitten::approval::{self, Off};
+use oncebitten::approval::{self, Change, Off};
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -2420,17 +2420,22 @@ fn ask_before_off(inputs: &Inputs, off: Off, id: &str) {
 }
 
 fn person_turns_off(inputs: &Inputs, off: Off, id: &str) -> Result<()> {
-    use std::io::IsTerminal;
-
     let Some(rule) = lifecycle::turns_off(inputs, id) else {
         return Ok(());
     };
+    person_agrees(inputs, &Change::off(off, &rule)?, "Turn it off?")
+}
+
+/// Fails unless a person says yes to `change`, here or at the host's prompt.
+fn person_agrees(inputs: &Inputs, change: &Change, question: &str) -> Result<()> {
+    use std::io::IsTerminal;
+
     let terminal = std::io::stdin().is_terminal();
-    approval::require_off(inputs, off, &rule, terminal, now_millis()?)?;
+    approval::require_change(inputs, change, terminal, now_millis()?)?;
     if approval::no_person(inputs, terminal).is_none() {
-        println!("{}", approval::off_text(off, &rule)?);
-        if !confirm("Turn it off?")? {
-            anyhow::bail!("nothing changed: {id} is still on");
+        println!("{}", change.shown);
+        if !confirm(question)? {
+            anyhow::bail!("nothing changed");
         }
     }
     Ok(())
@@ -2661,10 +2666,15 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
                 Err(failure) => exit_could_not_run(failure),
             };
             let rule = match rules::named(&resolved, &rule) {
-                Ok(found) => &found.id,
+                Ok(found) => found,
                 Err(failure) => exit_could_not_run(failure),
             };
-            let exception = Exception::new(rule, &paths, &reason, &expires)
+            let exception = Exception::new(&rule.id, &paths, &reason, &expires)
+                .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
+            // An unreadable file refuses the entry, so nobody is asked about one.
+            exceptions::read(&repo)
+                .and_then(|_| Change::exempt(&repo, rule, &exception))
+                .and_then(|change| person_agrees(&inputs, &change, "Let them through?"))
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
             let path = exceptions::add(&repo, &exception)
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
@@ -2705,6 +2715,8 @@ fn run_baseline_update() -> Result<()> {
         Ok(found) => found,
         Err(failure) => exit_could_not_run(failure),
     };
+    // A file that does not parse knows nothing; the update replaces it.
+    let known = baseline::read_all(&repo, false).unwrap_or_default();
     let (path, local) = match baseline::write_split(&repo, &current) {
         Ok(paths) => paths,
         Err(error) => exit_could_not_run(Failure::CouldNotRun(error)),
@@ -2722,6 +2734,7 @@ fn run_baseline_update() -> Result<()> {
     if let Some(local) = local {
         println!("wrote {local_count} entries to {}", local.display());
     }
+    print!("{}", baseline::allowed_text(&known, &current));
     Ok(())
 }
 

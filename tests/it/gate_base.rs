@@ -140,7 +140,7 @@ fn switching_a_rule_off_does_not_let_a_violation_through() {
         blocked(&repo);
     }
     let repo = gated_repo();
-    let retired = repo.turn_off(&["rules", "retire", RULE, "--reason", "in my way"]);
+    let retired = repo.run_with_yes(&["rules", "retire", RULE, "--reason", "in my way"]);
     assert_eq!(code(&retired), 0, "{}", both(&retired));
     blocked(&repo);
 }

@@ -51,10 +51,12 @@ expires = "2027-03-31"           # required, YYYY-MM-DD, last day it applies (UT
 
 | Command | Does | Exit |
 |---|---|---|
-| `oncebitten exception add <rule> --paths <glob>... --reason <text> --expires <YYYY-MM-DD>` | Append an `[[exception]]` entry; comments and layout above it stay | 0 added; 2 unknown rule, invalid entry or invalid file |
+| `oncebitten exception add <rule> --paths <glob>... --reason <text> --expires <YYYY-MM-DD>` | Append an `[[exception]]` entry, after a person's yes; comments and layout above it stay | 0 added; 2 no person said yes, unknown rule, invalid entry or invalid file |
 | `oncebitten exception list` | Print `rule  paths  expires  live\|expired  reason` per entry | 0; 2 invalid file |
 
 `exception add` takes several globs as `--paths a/** b/**`. The rule must load: `exception add` refuses an id `rules list` does not print.
+
+Every exception, for one file or for `**`, needs a person's yes, as [accepting a rule](proposals.md#who-can-accept) does. The question shows the rule, the paths, the last day, the reason and what stops being blocked; a yes covers exactly those. In your own terminal, the command asks once. On hosts that cannot ask, and in a script, it exits 2 and names the command for your terminal.
 
 ## Change a rule
 
@@ -123,14 +125,15 @@ A local rule is gitignored and has no history: rollback prints no git commands f
 
 ## What an agent can still turn off
 
-An agent needs your yes to run `rules retire`, `rules rollback` or `draft --replaces` with `proposals accept`. These stay open to it:
+An agent needs your yes to run `rules retire`, `rules rollback`, `exception add`, or `proposals accept` on a draft made with `--replaces`. These stay open to it:
 
 | What the agent does | What stops |
 | --- | --- |
-| `oncebitten exception add <rule> --paths '**' ...` | findings of that code rule, until the date; not a command rule |
-| `oncebitten baseline update` | today's findings of each blocking code rule; a new one still blocks |
+| `oncebitten baseline update` | today's findings of each code pattern rule, not of a linter's or a `diff` rule; a new one still blocks. The command prints how many findings it allowed, and in which files |
+| `oncebitten rules sync` | a rule that a source changed or dropped since the last sync, when the config pins no `rev` |
 | `oncebitten hooks uninstall`, `oncebitten setup --remove --yes` | the rules in the agent; `setup --remove` also takes the push hook out |
 | `git push --no-verify`, or `core.hooksPath` set elsewhere | the check before that push |
+| starts another agent, or itself, with `ONCEBITTEN_TRIAGE=1` set | the rules in that agent; the push hook still checks |
 | edits or deletes files in `.oncebitten/`, `.git/hooks/` or the agent's settings | whatever those files turned on |
 | runs a script in a terminal of its own, without the variables that mark an agent | the question itself |
 

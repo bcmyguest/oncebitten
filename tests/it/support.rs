@@ -159,12 +159,12 @@ impl Repo {
         approval_secret(&answer)
     }
 
-    /// Runs `rules retire` or `rules rollback` after a person's yes to the hook's question.
-    pub fn turn_off(&self, args: &[&str]) -> Output {
-        self.turn_off_in(&self.project(), args)
+    /// Runs a command that needs a person's yes, after a yes to the hook's question.
+    pub fn run_with_yes(&self, args: &[&str]) -> Output {
+        self.run_with_yes_in(&self.project(), args)
     }
 
-    pub fn turn_off_in(&self, cwd: &Path, args: &[&str]) -> Output {
+    pub fn run_with_yes_in(&self, cwd: &Path, args: &[&str]) -> Output {
         let command = shlex::try_join([&["oncebitten"], args].concat()).unwrap();
         let payload = serde_json::json!({
             "session_id": "s",

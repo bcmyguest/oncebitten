@@ -7,7 +7,7 @@ use oncebitten::proof::{self, BackendKind};
 use oncebitten::replay::{LocalRunner, Verdict};
 use oncebitten::rule::load_rule;
 use serde_json::{json, Value};
-use support::{both, code, Repo};
+use support::{both, code, stdout, Repo};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_oncebitten-checker");
 const CALL: &str = "datetime.datetime.utcnow()";
@@ -70,6 +70,37 @@ fn update_records_each_distinct_match_sorted() {
             { "rule": "py-utcnow", "path": "src/b.py", "sha256": hash, "count": 2 },
         ]})
     );
+}
+
+#[test]
+fn update_says_how_many_findings_it_allowed_and_where() {
+    let repo = utcnow_repo();
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    repo.commit_all("one");
+    update(&repo);
+    repo.write(
+        "src/b.py",
+        &format!("import datetime\nx = {CALL}\ny = {CALL}\n"),
+    );
+    repo.commit_all("two more");
+
+    let second = stdout(&repo.run(&["baseline", "update"], &[]));
+    let third = stdout(&repo.run(&["baseline", "update"], &[]));
+
+    assert!(
+        second.ends_with(
+            "allowed 2 finding(s) in 1 file(s) that no longer fail the gate:\n  src/b.py: 2 (py-utcnow)\n"
+        ),
+        "{second}"
+    );
+    assert!(third.contains("allowed no finding"), "{third}");
+
+    repo.write(
+        "src/b.py",
+        &format!("import datetime\nx = {CALL}\ny = {CALL}\nz = {CALL}\n"),
+    );
+    let one_more = stdout(&repo.run(&["baseline", "update"], &[]));
+    assert!(one_more.contains("allowed 1 finding(s)"), "{one_more}");
 }
 
 #[test]

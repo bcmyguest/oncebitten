@@ -273,20 +273,17 @@ fn baselined_finding_is_suppressed_and_a_new_one_is_not() {
 #[test]
 fn excepted_and_rule_fixture_files_get_no_diagnostics() {
     let repo = utcnow_repo();
-    let add = repo.run(
-        &[
-            "exception",
-            "add",
-            "py-utcnow",
-            "--paths",
-            "legacy/**",
-            "--reason",
-            "vendored",
-            "--expires",
-            "2999-01-01",
-        ],
-        &[],
-    );
+    let add = repo.run_with_yes(&[
+        "exception",
+        "add",
+        "py-utcnow",
+        "--paths",
+        "legacy/**",
+        "--reason",
+        "vendored",
+        "--expires",
+        "2999-01-01",
+    ]);
     assert_eq!(code(&add), 0, "{}", both(&add));
     repo.write("legacy/app.py", BAD);
     let mut server = Server::start(&repo);

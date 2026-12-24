@@ -1,7 +1,7 @@
 //! Who may turn a rule on or off: a person, never the agent on its own. A
 //! person does it in their own terminal, or answers the host's permission
 //! prompt that the steer hook raises when an agent runs `proposals accept`,
-//! `rules retire` or `rules rollback`.
+//! `rules retire`, `rules rollback` or `exception add`.
 //! The hook puts a one-use secret into the very command it asks about, so a
 //! "no" releases nothing and no other process can use the question.
 
@@ -12,8 +12,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::{Inputs, Platform};
+use crate::config::{self, Inputs, Platform};
 use crate::engine::astgrep::Scanner;
+use crate::exceptions::{self, Exception};
 use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::lifecycle;
@@ -42,18 +43,22 @@ const PREVIEW_LINES: usize = 6;
 /// A check is shown longer than an example, since two of them are compared.
 const CHECK_LINES: usize = 20;
 /// Characters that show nothing or reorder a line, next to the control characters.
-const HIDDEN: [std::ops::RangeInclusive<char>; 4] = [
+const HIDDEN: [std::ops::RangeInclusive<char>; 7] = [
+    '\u{00AD}'..='\u{00AD}',
+    '\u{061C}'..='\u{061C}',
     '\u{200B}'..='\u{200F}',
     '\u{2028}'..='\u{202E}',
     '\u{2060}'..='\u{2069}',
     '\u{FEFF}'..='\u{FEFF}',
+    '\u{E0000}'..='\u{E007F}',
 ];
 const FIXTURES_DIR: &str = "fixtures";
-const ACCEPT_PATTERN: &str = r"(?:^|[\s/\\])oncebitten(?:\.exe)?\s+proposals\s+accept(\s.*)?$";
-const OFF_PATTERN: &str =
-    r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?\s+rules\s+(retire|rollback)(\s.*)?$";
-/// The option of `rules retire` that takes a value.
+const ACCEPT_PATTERN: &str =
+    r"(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+proposals\s+accept(\s.*)?$";
+const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add)(\s.*)?$";
 const REASON_FLAG: &str = "--reason";
+const PATHS_FLAG: &str = "--paths";
+const EXPIRES_FLAG: &str = "--expires";
 
 /// What the hook showed the person: this rule, in these bytes, with or without
 /// `--deny`. Only the hash of the secret is stored.
@@ -63,9 +68,21 @@ struct Grant {
     deny: bool,
     ts: i64,
     secret_sha256: String,
-    /// What the question said about the rule that a yes turns off.
+    /// What the question said about the rule that a yes turns off or excepts.
     #[serde(default)]
     replaces: Option<String>,
+}
+
+/// A change that lets something through that a rule stops today, for a person to judge.
+#[derive(Debug)]
+pub struct Change {
+    /// What a yes to it is recorded under.
+    key: String,
+    /// The rule's directory; a yes covers these bytes only.
+    dir: PathBuf,
+    /// The question, with what the person needs to answer it.
+    pub shown: String,
+    refusal: String,
 }
 
 /// The two commands that turn an active rule off.
@@ -94,7 +111,7 @@ impl Off {
 
 /// Adds to `decision` what an agent's `proposals accept` needs: a question to
 /// the person where the host can ask one, else a refusal that names the command
-/// for the person's own terminal. Turning an active rule off needs the same.
+/// for the person's own terminal. A [`Change`] needs the same.
 /// Any other command adds nothing. With a
 /// question it returns the tool input to run on a yes, which carries the secret.
 pub fn review(
@@ -117,8 +134,8 @@ pub fn review(
         true => accepts(command),
         false => Vec::new(),
     };
-    let going = turned_off(command, inputs);
-    if wanted.is_empty() && going.is_empty() {
+    let changes = changes(command, inputs)?;
+    if wanted.is_empty() && changes.is_empty() {
         return Ok(None);
     }
     let store = Store::open(&path)?;
@@ -157,22 +174,21 @@ pub fn review(
         asked = true;
         decision.ask.push(format!("Turn this rule on?\n{shown}"));
     }
-    for (off, rule) in going {
+    for change in changes {
         if !asks {
-            decision.deny.push(off_refusal(off, &rule.id));
+            decision.deny.push(change.refusal);
             continue;
         }
-        let shown = off_text(off, &rule)?;
         let grant = Grant {
-            dir_sha256: proof::dir_hash(dir_of(&rule.rule)?)?,
+            dir_sha256: proof::dir_hash(&change.dir)?,
             deny: false,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
-            replaces: Some(shown.clone()),
+            replaces: Some(change.shown.clone()),
         };
-        write_grant(&path, &off_key(off, &rule.rule)?, &grant)?;
+        write_grant(&path, &change.key, &grant)?;
         asked = true;
-        decision.ask.push(shown);
+        decision.ask.push(change.shown);
     }
     if !asked {
         return Ok(None);
@@ -203,22 +219,16 @@ pub fn require(
     bail!("{why}. {}", refusal(&row.cluster, deny))
 }
 
-/// [`require`] for turning the active `rule` off.
-pub fn require_off(
-    inputs: &Inputs,
-    off: Off,
-    rule: &Resolved,
-    terminal: bool,
-    now: i64,
-) -> Result<()> {
+/// [`require`] for a [`Change`].
+pub fn require_change(inputs: &Inputs, change: &Change, terminal: bool, now: i64) -> Result<()> {
     let Some(why) = no_person(inputs, terminal) else {
         return Ok(());
     };
-    let (key, shown) = (off_key(off, &rule.rule)?, off_text(off, rule)?);
-    if granted(inputs, &key, dir_of(&rule.rule)?, false, Some(&shown), now)? {
+    let shown = Some(change.shown.as_str());
+    if granted(inputs, &change.key, &change.dir, false, shown, now)? {
         return Ok(());
     }
-    bail!("{why}. {}", off_refusal(off, &rule.id))
+    bail!("{why}. {}", change.refusal)
 }
 
 /// Uses up the yes recorded under `key`; false when there is none for these exact files.
@@ -246,69 +256,155 @@ fn granted(
     Ok(fresh && same && grant.dir_sha256 == proof::dir_hash(dir)?)
 }
 
-/// What a person needs to judge turning `rule` off: what it stops today.
-pub fn off_text(off: Off, rule: &Resolved) -> Result<String> {
-    let mut lines = vec![
-        format!("Turn this rule off ({})?", off.verb()),
-        format!("{}: {}", rule.id, one_line(&rule.rule.description)),
-        format!("it now {}", effect_text(&rule.rule, false)),
-        looks_for(&rule.rule)?,
-    ];
-    // A native or diff rule may have no example.
-    if let Ok(bad) = example(dir_of(&rule.rule)?, "bad") {
-        lines.push(format!("no longer caught:\n{bad}"));
+impl Change {
+    /// Turning the active `rule` off; shows what it stops today.
+    pub fn off(off: Off, rule: &Resolved) -> Result<Change> {
+        let mut lines = vec![
+            format!("Turn this rule off ({})?", off.verb()),
+            format!("{}: {}", rule.id, one_line(&rule.rule.description)),
+            format!("it now {}", effect_text(&rule.rule, false)),
+            looks_for(&rule.rule)?,
+        ];
+        lines.extend(no_longer_caught(&rule.rule)?);
+        let dir = dir_of(&rule.rule)?;
+        Ok(Change {
+            key: format!("{} {}", off.verb(), canonical(dir)?.display()),
+            dir: dir.to_owned(),
+            shown: visible(&lines.join("\n")),
+            refusal: format!(
+                "Only a person can turn a rule off. Tell the user why it should go and ask them \
+                 to run this in their own terminal: {}",
+                off.command(&rule.id)
+            ),
+        })
     }
-    Ok(visible(&lines.join("\n")))
+
+    /// Letting the findings of `rule` through in `repo` where `exception` says.
+    pub fn exempt(repo: &Path, rule: &Resolved, exception: &Exception) -> Result<Change> {
+        let effect = effect_text(&rule.rule, false);
+        let mut lines = vec![
+            "Let this rule's findings through (exception)?".to_owned(),
+            format!("{}: {}", rule.id, one_line(&rule.rule.description)),
+            match rule.rule.status {
+                Status::Active => format!("it now {effect}"),
+                _ => format!("it is not on; once on, it {effect}"),
+            },
+            format!("in: {}", repo.display()),
+        ];
+        lines.extend(exception.paths.iter().map(|glob| {
+            let all = match glob.as_str() {
+                exceptions::EVERY_PATH | "**/*" => " (every file: the rule stops nothing here)",
+                _ => "",
+            };
+            format!("no longer checked: {}{all}", one_line(glob))
+        }));
+        lines.push(format!("until: {}", exception.expires));
+        lines.push(format!("reason given: {}", one_line(&exception.reason)));
+        if matches!(rule.rule.check, Check::Steer(_)) {
+            lines.push("note: an exception does not change what the agent's hook stops".to_owned());
+        }
+        lines.push(looks_for(&rule.rule)?);
+        lines.extend(no_longer_caught(&rule.rule)?);
+        let expires = exception.expires.to_string();
+        let mut command = vec!["oncebitten", "exception", "add", &rule.id, PATHS_FLAG];
+        command.extend(exception.paths.iter().map(String::as_str));
+        command.extend([REASON_FLAG, &exception.reason, EXPIRES_FLAG, &expires]);
+        let command = shlex::try_join(command).context("quoting the command")?;
+        let dir = dir_of(&rule.rule)?;
+        Ok(Change {
+            key: format!(
+                "except {} {} {command}",
+                canonical(repo)?.display(),
+                canonical(dir)?.display()
+            ),
+            dir: dir.to_owned(),
+            shown: visible(&lines.join("\n")),
+            refusal: format!(
+                "Only a person can except a file from a rule. Fix the code, or tell the user why \
+                 the rule is wrong there and ask them to run this in their own terminal: {}",
+                visible(&command)
+            ),
+        })
+    }
 }
 
-fn off_refusal(off: Off, id: &str) -> String {
-    format!(
-        "Only a person can turn a rule off. Tell the user why it should go and ask them to run \
-         this in their own terminal: {}",
-        off.command(id)
-    )
+/// The bad example; a native or diff rule may have none.
+fn no_longer_caught(rule: &Rule) -> Result<Option<String>> {
+    let bad = example(dir_of(rule)?, "bad").ok();
+    Ok(bad.map(|bad| format!("no longer caught:\n{bad}")))
 }
 
-/// The directory, not the id: the command may run in another repository than the hook saw.
-fn off_key(off: Off, rule: &Rule) -> Result<String> {
-    let dir = dir_of(rule)?;
-    let dir = dunce::canonicalize(dir).with_context(|| format!("resolving {}", dir.display()))?;
-    Ok(format!("{} {}", off.verb(), dir.display()))
+/// Part of a grant's key: the command may run in another repository than the hook saw.
+fn canonical(dir: &Path) -> Result<PathBuf> {
+    dunce::canonicalize(dir).with_context(|| format!("resolving {}", dir.display()))
 }
 
 fn dir_of(rule: &Rule) -> Result<&Path> {
     rule.file.parent().context("a rule file has a directory")
 }
 
-/// The active rules that `command` turns off. A name that does not resolve
-/// here is left to the command, which refuses without a yes.
-fn turned_off(command: &str, inputs: &Inputs) -> Vec<(Off, Resolved)> {
-    let pattern = Regex::new(OFF_PATTERN).expect("the pattern is a constant");
+/// What `command` turns off or excepts. An argument that does not resolve here
+/// is left to the command, which refuses without a yes.
+fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
+    let pattern = Regex::new(CHANGE_PATTERN).expect("the pattern is a constant");
     let line = shell::parse(command);
-    let mut found: Vec<(Off, Resolved)> = Vec::new();
+    let mut found: Vec<Change> = Vec::new();
     for text in line.commands.iter().chain(&line.opaque) {
         let Some(matched) = pattern.captures(text) else {
             continue;
         };
-        let off = match &matched[1] {
-            "retire" => Off::Retire,
-            _ => Off::Rollback,
-        };
         let args = matched.get(2).map_or("", |args| args.as_str());
-        let Some(id) = first_name(args) else {
-            continue;
+        let off = |off| {
+            first_name(args)
+                .and_then(|id| lifecycle::turns_off(inputs, &id))
+                .map(|rule| Change::off(off, &rule))
         };
-        let Some(rule) = lifecycle::turns_off(inputs, &id) else {
-            continue;
+        let change = match matched[1].split_whitespace().last() {
+            Some("retire") => off(Off::Retire),
+            Some("rollback") => off(Off::Rollback),
+            _ => excepted(args, inputs),
         };
-        if !found
-            .iter()
-            .any(|(known, other)| *known == off && other.id == rule.id)
-        {
-            found.push((off, rule));
+        if let Some(change) = change.transpose()? {
+            if !found.iter().any(|known| known.key == change.key) {
+                found.push(change);
+            }
         }
     }
-    found
+    Ok(found)
+}
+
+/// The exception that `exception add` with `args` would write; `None` when it would refuse them.
+fn excepted(args: &str, inputs: &Inputs) -> Option<Result<Change>> {
+    let (mut rule, mut paths, mut reason, mut expires) = (None, Vec::new(), None, None);
+    let mut option = String::new();
+    for word in shlex::split(args)? {
+        let value = match word.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => {
+                option = name.to_owned();
+                value.to_owned()
+            }
+            _ if word.starts_with("--") => {
+                option = word;
+                continue;
+            }
+            _ => word,
+        };
+        match option.as_str() {
+            PATHS_FLAG => {
+                paths.push(value);
+                continue;
+            }
+            REASON_FLAG => reason = Some(value),
+            EXPIRES_FLAG => expires = Some(value),
+            _ => rule = Some(value),
+        }
+        option.clear();
+    }
+    let repo = config::repo_root(&inputs.cwd)?;
+    let rules = rules::load(inputs, false).ok()?;
+    let rule = rules::named(&rules, &rule?).ok()?;
+    let exception = Exception::new(&rule.id, &paths, &reason?, &expires?).ok()?;
+    Some(Change::exempt(&repo, rule, &exception))
 }
 
 /// The first argument that is neither an option nor the value of `--reason`.

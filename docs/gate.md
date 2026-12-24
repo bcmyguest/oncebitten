@@ -96,7 +96,7 @@ After the findings, `gate pre-push` prints one line per rule that stopped the pu
 
 | The rule | The line names |
 |---|---|
-| found something | the `oncebitten exception add` command that lets it through for 30 days, if the rule is wrong there |
+| found something | the `oncebitten exception add` command that lets it through for 30 days, if the rule is wrong there; it asks a person for a yes |
 | could not run, its program is missing | how to install the program, and how to turn the rule off |
 | could not run for another reason | how to turn the rule off |
 
@@ -195,7 +195,7 @@ The finding names the added line. When git cannot tell which match is the added 
 oncebitten baseline update
 ```
 
-Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff and native rules do not run, so a native rule whose tool is missing does not stop the update. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. In a linked worktree both files are the worktree's own, also for the main checkout's local rules. It prints `wrote <n> entries to <path>` per file written and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
+Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff and native rules do not run, so a native rule whose tool is missing does not stop the update. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. In a linked worktree both files are the worktree's own, also for the main checkout's local rules. It prints `wrote <n> entries to <path>` per file written, then how many findings it newly allowed, with the count and the rules per file, and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
 
 The file is pretty-printed JSON, entries sorted by `rule`, then `path`, then `sha256`, with the `count` of each, one key per line, ending in a newline. Running it twice on the same tree writes the same bytes, so a baseline change reads as a short diff.
 

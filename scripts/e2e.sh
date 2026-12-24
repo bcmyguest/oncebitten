@@ -48,6 +48,13 @@ for r in py-utcnow arch-diagram no-sudo; do expect 0 "replay $r" oncebitten repl
 expect 0 "rules sync" oncebitten rules sync
 git add -A && ci proofs && git push -q
 
+# Stands for the user's yes to the host's permission prompt.
+yes_to() {
+  local asked
+  asked=$(jq -n --arg cwd "$PWD" --arg command "$1" '{session_id:"s",cwd:$cwd,permission_mode:"default",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}')
+  bash -c "$(oncebitten steer --host claude <<<"$asked" | jq -r .hookSpecificOutput.updatedInput.command)" </dev/null
+}
+
 echo "== check"
 expect 0 "check clean tree" oncebitten check
 printf 'import datetime\nstamp = datetime.datetime.utcnow()\n' > src/bad.py
@@ -60,7 +67,8 @@ expect 1 "git push blocked" git push -q; show 8
 expect 1 "gate pr blocked" oncebitten gate pr --base origin/main; show 4
 
 echo "== exception"
-expect 0 "exception add" oncebitten exception add py-utcnow --paths src/bad.py --reason "legacy module" --expires 2099-01-01
+expect 2 "exception add without a yes" oncebitten exception add py-utcnow --paths src/bad.py --reason "legacy module" --expires 2099-01-01 </dev/null
+expect 0 "exception add" yes_to "oncebitten exception add py-utcnow --paths src/bad.py --reason 'legacy module' --expires 2099-01-01"
 show 3
 expect 0 "exception list" oncebitten exception list; show 3
 git add -A && ci exception
@@ -79,12 +87,6 @@ expect 2 "gate pr fails on stale proof" oncebitten gate pr --base origin/main; s
 git checkout -q .oncebitten/rules/py-utcnow/check.yml
 
 echo "== retire / rollback"
-# Stands for the user's yes to the host's permission prompt.
-yes_to() {
-  local asked
-  asked=$(jq -n --arg cwd "$PWD" --arg command "$1" '{session_id:"s",cwd:$cwd,permission_mode:"default",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}')
-  bash -c "$(oncebitten steer --host claude <<<"$asked" | jq -r .hookSpecificOutput.updatedInput.command)"
-}
 expect 2 "rollback without a yes" oncebitten rules rollback py-utcnow </dev/null
 expect 0 "rules rollback py-utcnow" yes_to "oncebitten rules rollback py-utcnow"; show 3
 expect 2 "rollback again (not active)" oncebitten rules rollback py-utcnow

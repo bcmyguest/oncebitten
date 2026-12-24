@@ -325,21 +325,18 @@ fn add_appends_an_entry_that_list_shows() {
     let repo = check_repo();
     repo.write(".oncebitten/exceptions.toml", "# reviewed in #12\n");
 
-    let output = repo.run(
-        &[
-            "exception",
-            "add",
-            "py-utcnow",
-            "--paths",
-            "src/legacy/**",
-            "tools/*.py",
-            "--reason",
-            "vendored until the rewrite",
-            "--expires",
-            FUTURE,
-        ],
-        &[],
-    );
+    let output = repo.run_with_yes(&[
+        "exception",
+        "add",
+        "py-utcnow",
+        "--paths",
+        "src/legacy/**",
+        "tools/*.py",
+        "--reason",
+        "vendored until the rewrite",
+        "--expires",
+        FUTURE,
+    ]);
     assert_eq!(code(&output), 0, "{}", both(&output));
 
     let text = fs::read_to_string(repo.project().join(".oncebitten/exceptions.toml")).unwrap();
@@ -426,20 +423,17 @@ fn add_refuses_an_empty_reason_or_missing_paths() {
 fn add_twice_keeps_both_entries() {
     let repo = check_repo();
     for paths in ["src/a/**", "src/b/**"] {
-        let output = repo.run(
-            &[
-                "exception",
-                "add",
-                "py-utcnow",
-                "--paths",
-                paths,
-                "--reason",
-                "r",
-                "--expires",
-                FUTURE,
-            ],
-            &[],
-        );
+        let output = repo.run_with_yes(&[
+            "exception",
+            "add",
+            "py-utcnow",
+            "--paths",
+            paths,
+            "--reason",
+            "r",
+            "--expires",
+            FUTURE,
+        ]);
         assert_eq!(code(&output), 0, "{}", both(&output));
     }
 
