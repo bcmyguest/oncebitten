@@ -7,9 +7,9 @@ oncebitten captures mistakes from coding agent sessions, drafts a rule from a st
 Run this inside a git repository:
 
 ```sh
-uv tool install oncebitten   # or: npm install -g oncebitten
-oncebitten setup             # agent hooks, presets and the pre-push gate
-oncebitten doctor            # check the result; changes nothing
+curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.sh | sh   # macOS, Linux
+oncebitten setup    # agent hooks, presets and the pre-push gate
+oncebitten doctor   # check the result; changes nothing
 ```
 
 `setup` prints its plan and asks once before it writes. [Install](install.md) covers the other install routes, agent plugins, CI and teams.
@@ -21,7 +21,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 | Stage | What happens, and its command |
 |---|---|
 | [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file.<br>`oncebitten evidence list` |
-| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two.<br>`oncebitten evidence show <id>` |
+| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, a repeated mistake two. Themes from commits are recorded and draft no rule.<br>`oncebitten evidence show <id>` |
 | [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
 | [Proposals](proposals.md) | oncebitten replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
 | [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |
@@ -32,13 +32,44 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 
 - [Review comments](review-comments.md): themes that recur in pull request reviews.
 - [Corrections](corrections.md): commits that corrected earlier ones.
-- [Suggest](suggest.md): written guidance that no rule enforces yet.
+- [Suggest](suggest.md): written guidance that no rule enforces yet, and merged fixes that point to one.
 
 ## Write and maintain rules
 
 - [Rules](rules.md): format, ids, overrides, lockfile, replay and commands.
 - [Steer rules](steer.md): guidance and denials for lessons git cannot see, with support per host.
 - [Rule lifecycle](lifecycle.md): exceptions, retire and rollback.
+
+## Commands
+
+`oncebitten <command> --help` lists every flag.
+
+```sh
+oncebitten config show            # merged configuration as TOML
+oncebitten config show --origin   # annotate each value with its layer
+oncebitten config path            # configuration files it reads
+oncebitten draft code|command ...  # turn one sentence into a tested rule that waits for your yes
+oncebitten proposals list         # rules that wait; then show, accept, reject or deliver <id>
+oncebitten check                  # run active rules against changes since HEAD
+oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
+oncebitten lsp                    # opt-in language server: rule violations as diagnostics
+oncebitten rules promote <id>     # make a rule that only warns block; a person runs it
+oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
+oncebitten gate pr --base origin/main   # CI gate: new violations of the base branch's active block rules
+oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
+oncebitten setup [--dry-run] [--yes]   # hooks for every host found, presets, pre-push gate
+oncebitten hooks install --host claude --scope user   # capture, steer and post-edit hooks; also codex, cursor, copilot, opencode, pi, or all
+oncebitten hooks uninstall --host claude --scope user
+oncebitten evidence list          # mistake clusters seen in 2+ sessions, or stated once
+oncebitten evidence reject <id> --reason "one-off"
+oncebitten review-agent [name]    # learn from the review agent you already use
+oncebitten review-agent --draft   # one model call looks for the same rule in other words; asks first
+oncebitten review-comments <pr>   # recurring review comment themes become proposals
+oncebitten review-comments [--since 30d] [--limit N]   # harvest closed PRs (comments and commit corrections) since the last harvest
+oncebitten suggest [--dry-run]    # a read-only agent proposes rules for guidance and code conventions no rule enforces
+oncebitten suggest --fixes [--dry-run]  # reads merged fix pull requests once a week and drafts at most 3 rules; off by default
+oncebitten stats [--since <days>] [--json]   # read-only funnel: signals to clusters to drafts to decisions
+```
 
 ## Reference
 
@@ -47,4 +78,4 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 - [Stats](stats.md): how many captured mistakes became rules.
 - [Roadmap](roadmap.md): milestones, build steps and their status.
 - [PLAN.md](../PLAN.md): settled decisions.
-- [README](../README.md): what oncebitten does, install and status.
+- [README](../README.md): what oncebitten does, one install, one example and the limits.
