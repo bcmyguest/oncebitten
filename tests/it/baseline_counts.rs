@@ -183,11 +183,16 @@ fn reindenting_a_match_of_several_lines_passes_and_a_copy_does_not() {
     repo.commit_all("reindent");
     let moved = pre_push(&repo);
     repo.git(&["push", "-q", "origin", "feature:main"]);
+    repo.write(FILE, &format!("if True:\n{}x = 1\n", call("    ")));
+    assert_eq!(hook(&repo), "");
+    repo.commit_all("unrelated");
+    let later = pre_push(&repo);
     repo.write(FILE, &format!("if True:\n{}{}", call("    "), call("")));
     repo.commit_all("copy");
     let copied = pre_push(&repo);
 
     assert_eq!(code(&moved), 0, "{}", both(&moved));
+    assert_eq!(code(&later), 0, "{}", both(&later));
     assert_eq!(code(&copied), 1, "{}", both(&copied));
     assert!(
         stdout(&copied).contains(&format!("{FILE}:5:")),

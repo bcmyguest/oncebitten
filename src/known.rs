@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use crate::baseline::{self, Baseline};
+use crate::baseline::{self, shape, Baseline};
 use crate::config;
 use crate::engine::astgrep::Scanner;
 use crate::engine::Finding;
@@ -101,55 +101,70 @@ fn new_in_file(
         .iter()
         .map(|(_, finding)| finding.text.as_deref().unwrap_or_default())
         .collect();
-    let mut tally: BTreeMap<String, usize> = BTreeMap::new();
-    for text in &texts {
-        *tally.entry(text_sha256(text)).or_default() += 1;
-    }
-    let covered = |(sha, count): (&String, &usize)| {
-        recorded
-            .get(sha.as_str())
-            .is_some_and(|allowed| *count <= allowed.unwrap_or(1))
-    };
-    if tally.iter().all(covered) {
-        return Vec::new();
-    }
-
-    let scan = |rev: Option<&str>| past.matches(check_file, rev, path);
-    let before = scan(past.from.as_deref());
-    let when_written = if past.own_baseline || recorded.values().all(Option::is_some) {
-        Vec::new()
-    } else {
-        scan(past.written_at(id.starts_with(baseline::LOCAL_PREFIX)))
-    };
-    let shapes: BTreeMap<String, String> = texts
-        .iter()
-        .copied()
-        .chain(before.iter().chain(&when_written).map(String::as_str))
-        .map(|text| (text_sha256(text), shape(text)))
-        .collect();
+    let (before, when_written) = (OnceCell::new(), OnceCell::new());
+    let uncounted = recorded.values().any(Option::is_none);
     let mut old_lines: Option<Option<BTreeSet<usize>>> = None;
     let mut new = Vec::new();
     for group in groups(&texts) {
-        let entries: Vec<Option<usize>> = recorded
-            .iter()
-            .filter(|(sha, _)| shapes.get(**sha) == Some(&group.text))
-            .map(|(_, count)| *count)
-            .collect();
-        if entries.is_empty() {
-            new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
-            continue;
-        }
-        let like = |texts: &[String]| texts.iter().filter(|t| shape(t) == group.text).count();
-        let earlier = like(&before).max(like(&when_written));
+        let hash = text_sha256(&group.text);
         let total = group.members.len();
-        let mut allowed = entries
+        // What the entries of this shape allow, and whether one of them has no count.
+        let entries = |hashes: &BTreeSet<String>| {
+            let ours: Vec<Option<usize>> = recorded
+                .iter()
+                .filter(|(sha, count)| match count {
+                    Some(_) => **sha == hash,
+                    None => hashes.contains(**sha),
+                })
+                .map(|(_, count)| *count)
+                .collect();
+            let sum = ours
+                .iter()
+                .fold(0usize, |sum, count| sum.saturating_add(count.unwrap_or(1)));
+            (sum, ours.contains(&None))
+        };
+        let mut hashes: BTreeSet<String> = group
+            .members
             .iter()
-            .fold(0usize, |sum, count| sum.saturating_add(count.unwrap_or(1)))
-            .max(earlier);
+            .map(|at| text_sha256(texts[*at]))
+            .collect();
+        let (allowed, _) = entries(&hashes);
         if total <= allowed {
             continue;
         }
-        if earlier == 0 && !past.own_baseline && entries.contains(&None) {
+        if allowed == 0 && !uncounted {
+            new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
+            continue;
+        }
+        let before = before.get_or_init(|| past.matches(check_file, past.from.as_deref(), path));
+        let when_written = when_written.get_or_init(|| {
+            if past.own_baseline || !uncounted {
+                return Vec::new();
+            }
+            let commit = past.written_at(id.starts_with(baseline::LOCAL_PREFIX));
+            past.matches(check_file, commit, path)
+        });
+        let mut like = |texts: &[String]| {
+            let same: Vec<String> = texts
+                .iter()
+                .filter(|text| shape(text) == group.text)
+                .map(|text| text_sha256(text))
+                .collect();
+            let count = same.len();
+            hashes.extend(same);
+            count
+        };
+        let earlier = like(before).max(like(when_written));
+        let (allowed, no_count) = entries(&hashes);
+        if allowed == 0 {
+            new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
+            continue;
+        }
+        let mut allowed = allowed.max(earlier);
+        if total <= allowed {
+            continue;
+        }
+        if earlier == 0 && !past.own_baseline && no_count {
             warnings.push(format!(
                 "the baseline entry for {id} on {path} has no count, so {total} identical matches passed; run oncebitten baseline update"
             ));
@@ -184,11 +199,6 @@ fn new_in_file(
         new.extend(reported.into_iter().map(|at| (found[at].0, note.clone())));
     }
     new
-}
-
-/// `text` without the whitespace around each line, which reindenting changes.
-fn shape(text: &str) -> String {
-    text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
 fn groups(texts: &[&str]) -> Vec<Group> {
@@ -307,6 +317,8 @@ impl Past<'_> {
         };
         let args = [
             "--literal-pathspecs",
+            "-c",
+            "diff.interHunkContext=0",
             "diff",
             "--no-ext-diff",
             "--no-textconv",

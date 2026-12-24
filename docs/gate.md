@@ -133,7 +133,7 @@ A shipped example from `rules.use_examples` needs no `proof.json`, also with `sa
     {
       "rule": "py-utcnow",
       "path": "src/app.py",
-      "sha256": "<SHA-256 of the matched text>",
+      "sha256": "<SHA-256 of the match>",
       "count": 2
     },
     {
@@ -144,7 +144,7 @@ A shipped example from `rules.use_examples` needs no `proof.json`, also with `sa
 ```
 
 - `rule` is the qualified id that `rules list` prints.
-- An `ast-grep` entry has `path`, repo-relative and `/`-separated, and `sha256`, the SHA-256 of the matched source text with CRLF read as LF. The line number is not part of the entry, so a known violation stays known when it or the code above it moves. `count` is how many identical matches the file held; [one more is a new violation](#more-matches-than-the-baseline-allows). A copy in another file is new.
+- An `ast-grep` entry has `path`, repo-relative and `/`-separated, and `sha256`, the SHA-256 of the matched source text without the whitespace around each line, with CRLF read as LF. In an entry without `count` it covers the text with its indentation. The line number is not part of the entry, so a known violation stays known when it or the code above it moves. `count` is how many identical matches the file held; [one more is a new violation](#more-matches-than-the-baseline-allows). A copy in another file is new.
 - A `native` finding is never baselined. It has no path and no per-match text, so an entry could not tell a known violation from a new one; it could only switch the rule off. Silence a native rule with an exception, which carries a reason and an expiry ([lifecycle.md](lifecycle.md)), or with the tool's own baseline (ruff `noqa`, import-linter `ignore_imports`, pyrefly's baseline file). The gate ignores an entry with `rule` only, which older versions wrote, and prints a warning for each one.
 
 **Upgrading from v0.5.0 or earlier breaks native baselines.** Those versions wrote a `{"rule": "<id>"}` entry that let a native rule through; the gate now ignores it, so a native rule that fired and was baselined fails the gate after the upgrade. Replace each such entry with an exception, for example `oncebitten exception add <id> --paths '**' --reason '<why>' --expires <date>`, or with the tool's own baseline.
@@ -152,7 +152,7 @@ A shipped example from `rules.use_examples` needs no `proof.json`, also with `sa
 
 ### More matches than the baseline allows
 
-For each baselined match, a file may hold the higher of two numbers: the entry's `count`, and the matches the file held before the change. "Before" is the merge base in `gate pr`, the commit the remote has in `gate pre-push`, and the merge base with `origin/HEAD` or the upstream (else `HEAD`) in the edit hook and the language server. `gate pre-push` without `--base`, the hook and the language server also count lines that any remote branch already has, so merging one adds nothing new. A change that ends above that number is refused, and each finding says so:
+For each baselined match, a file may hold the higher of two numbers: the entry's `count`, and the matches the file held before the change. "Before" is the first commit of the [range](#what-it-checks) in both gates, normally the merge base in `gate pr` and the commit the remote has in `gate pre-push`; a run on every tracked file has none. It is the merge base with `origin/HEAD` or the upstream (else `HEAD`) in the edit hook and the language server. `gate pre-push` without `--base`, the hook and the language server also count lines that any remote branch already has, so merging one adds nothing new. A change that ends above that number is refused, and each finding says so:
 
 ```text
 py-utcnow: src/app.py:9: use datetime.now(UTC) (2 identical matches in this file; the baseline allows 1)
@@ -164,7 +164,7 @@ The finding names the added line. When git cannot tell which match is the added 
 - Removing one match and adding an identical one elsewhere in the file passes, because the number stays the same. When matches were removed earlier, they can come back up to `count` until `baseline update` lowers it.
 - A renamed file keeps its number in `gate pr`, as its entries follow the rename. `gate pre-push` and the hook do not follow renames: run `baseline update` after one.
 
-**Entries without `count`.** oncebitten 0.9.0 and older wrote none. Such an entry allows what the file held before the change, or when the baseline was written: at the last commit that touched `baseline.json`, or for the gitignored `baseline.local.json` the last commit before the file's modification time. When the file had no match at either point, for example because it was never pushed, `gate pre-push` passes the matches once and prints `warning: the baseline entry for <rule> on <path> has no count`; the next push compares with this one. `gate pr` then allows one match. `baseline update` writes the counts.
+**Entries without `count`.** oncebitten 0.9.0 and older wrote none. Such an entry allows what the file held before the change, or when the baseline was written: at the last commit that touched `baseline.json`, or for the gitignored `baseline.local.json` the last commit before the file's modification time. When the file had no match at either point, for example because it was never pushed, `gate pre-push` passes the matches once and prints `warning: the baseline entry for <rule> on <path> has no count`; the next push compares with this one. `gate pr` then allows one match. The entry covers a match of several lines only with its old indentation once the reindented one is pushed or merged. `baseline update` writes the counts and removes these limits.
 
 **oncebitten 0.9.0 and older cannot read a file with `count`.** They stop with exit 2 and ``unknown field `count`, expected one of `rule`, `path`, `sha256` `` rather than let a repeat through. Upgrade CI and every machine that runs the gate before you commit a file written by a newer version. Files without `count` stay readable by both.
 

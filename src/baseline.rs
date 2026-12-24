@@ -27,9 +27,9 @@ pub struct Baseline {
     pub entries: BTreeSet<Entry>,
 }
 
-/// Known violations: the file, the SHA-256 of the matched text of an ast-grep
-/// finding, and how many identical matches the file held. oncebitten 0.9.0 and
-/// older wrote no count (`known.rs` decides what those cover). An entry without
+/// Known violations: the file, the SHA-256 of an ast-grep finding's `shape`, and
+/// how many matches of that shape the file held. oncebitten 0.9.0 and older
+/// hashed the text as matched and wrote no count (`known.rs` decides what those cover). An entry without
 /// a path is a native entry an older oncebitten wrote; the gate ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,16 +91,21 @@ fn is_local(entry: &Entry) -> bool {
 /// The baseline entry for a finding, without a count, or `None` for a finding that is never
 /// baselined: a diff or judge finding belongs to one change, and a native
 /// finding has no path or text to tell a known violation from a new one.
-pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
+fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
     match check {
         Check::AstGrep { .. } => Some(Entry {
             rule: rule_id.to_owned(),
             path: Some(relative(repo, finding.path.as_deref()?)),
-            sha256: Some(text_sha256(finding.text.as_deref()?)),
+            sha256: Some(text_sha256(&shape(finding.text.as_deref()?))),
             count: None,
         }),
         Check::Native { .. } | Check::Diff { .. } | Check::Judge { .. } | Check::Steer(_) => None,
     }
+}
+
+/// `text` without the whitespace around each line, which reindenting changes.
+pub fn shape(text: &str) -> String {
+    text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
 /// Entries with no path: native entries an older oncebitten wrote, which
