@@ -159,6 +159,28 @@ impl Repo {
         approval_secret(&answer)
     }
 
+    /// Runs `rules retire` or `rules rollback` after a person's yes to the hook's question.
+    pub fn turn_off(&self, args: &[&str]) -> Output {
+        self.turn_off_in(&self.project(), args)
+    }
+
+    pub fn turn_off_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        let command = shlex::try_join([&["oncebitten"], args].concat()).unwrap();
+        let payload = serde_json::json!({
+            "session_id": "s",
+            "cwd": cwd,
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        let hook = ["steer", "--host", "claude"];
+        let asked = self.spawn(cwd, &hook, &[], Some(&payload.to_string()));
+        let answer: serde_json::Value = serde_json::from_slice(&asked.stdout).unwrap();
+        let secret = approval_secret(&answer);
+        self.spawn(cwd, args, &[("ONCEBITTEN_APPROVAL", &secret)], None)
+    }
+
     pub fn spawn(
         &self,
         cwd: &Path,

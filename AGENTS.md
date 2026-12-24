@@ -19,7 +19,7 @@ Integration tests build into one binary, `it`. Run one former file's tests by mo
 cargo test --test it steer_shell::
 ```
 
-These scripts run a release binary end to end in a scratch repository. CI runs `first-run.sh`; it does not run the other two, because `e2e.sh` needs `pre-commit` and `e2e-live.sh` needs signed-in agent hosts.
+These scripts run a release binary end to end in a scratch repository. CI runs `first-run.sh`; it does not run the other two, because `e2e.sh` needs `pre-commit` and `jq` and `e2e-live.sh` needs signed-in agent hosts.
 
 ```sh
 cargo build --release

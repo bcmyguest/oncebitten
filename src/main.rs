@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use oncebitten::approval;
+use oncebitten::approval::{self, Off};
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -2363,10 +2363,16 @@ fn run_rules(action: RulesAction) -> Result<()> {
                 exit_with(failure);
             }
         }
-        RulesAction::Retire { id, reason } => match lifecycle::retire(&inputs, &id, &reason) {
-            Ok(file) => println!("retired {id} in {}", file.display()),
-            Err(failure) => exit_with(failure),
-        },
+        RulesAction::Retire { id, reason } => {
+            // `retire` refuses an empty reason, so nobody is asked about one.
+            if !reason.trim().is_empty() {
+                ask_before_off(&inputs, Off::Retire, &id);
+            }
+            match lifecycle::retire(&inputs, &id, &reason) {
+                Ok(file) => println!("retired {id} in {}", file.display()),
+                Err(failure) => exit_with(failure),
+            }
+        }
         RulesAction::Promote { id } => {
             use std::io::IsTerminal;
             if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
@@ -2381,21 +2387,51 @@ fn run_rules(action: RulesAction) -> Result<()> {
                 Err(failure) => exit_with(failure),
             }
         }
-        RulesAction::Rollback { id } => match lifecycle::rollback(&inputs, &id) {
-            Ok(rolled) => {
-                println!(
-                    "{id} is proposed again in {}; it no longer blocks",
-                    rolled.file.display()
-                );
-                if !rolled.restore.is_empty() {
-                    println!("to restore an earlier version of the rule, pick a commit and run:");
-                    for command in &rolled.restore {
-                        println!("  {command}");
+        RulesAction::Rollback { id } => {
+            ask_before_off(&inputs, Off::Rollback, &id);
+            match lifecycle::rollback(&inputs, &id) {
+                Ok(rolled) => {
+                    println!(
+                        "{id} is proposed again in {}; it no longer blocks",
+                        rolled.file.display()
+                    );
+                    if !rolled.restore.is_empty() {
+                        println!(
+                            "to restore an earlier version of the rule, pick a commit and run:"
+                        );
+                        for command in &rolled.restore {
+                            println!("  {command}");
+                        }
                     }
                 }
+                Err(failure) => exit_with(failure),
             }
-            Err(failure) => exit_with(failure),
-        },
+        }
+    }
+    Ok(())
+}
+
+/// Exits 2 unless a person says yes to turning the active rule `id` off. What
+/// is not on, or cannot be changed here, is left to the command itself.
+fn ask_before_off(inputs: &Inputs, off: Off, id: &str) {
+    if let Err(error) = person_turns_off(inputs, off, id) {
+        exit_could_not_run(Failure::CouldNotRun(error));
+    }
+}
+
+fn person_turns_off(inputs: &Inputs, off: Off, id: &str) -> Result<()> {
+    use std::io::IsTerminal;
+
+    let Some(rule) = lifecycle::turns_off(inputs, id) else {
+        return Ok(());
+    };
+    let terminal = std::io::stdin().is_terminal();
+    approval::require_off(inputs, off, &rule, terminal, now_millis()?)?;
+    if approval::no_person(inputs, terminal).is_none() {
+        println!("{}", approval::off_text(off, &rule)?);
+        if !confirm("Turn it off?")? {
+            anyhow::bail!("nothing changed: {id} is still on");
+        }
     }
     Ok(())
 }

@@ -99,6 +99,7 @@ oncebitten rules retire <id> --reason "Python 3.12 removed datetime.utcnow"
 Sets `status = "retired"` and `retired_reason` in the rule's `rule.toml`, keeping its comments and layout. A retired rule never runs in `check` or `gate` and needs no proof. The next `baseline update` drops its entries from `baseline.json`.
 
 - Only a project rule (`.oncebitten/rules/<id>/`) or a local rule (`.oncebitten/rules.local/<id>/`, id `local/<id>`) retires here. A source rule exits 2: retire it in its rules repo, or override it with a project rule that sets `overrides = "<source>/<id>"`. A shipped example exits 2: remove it from `rules.use_examples`.
+- An active rule retires only on a person's yes, as [accepting one](proposals.md#who-can-accept) does. In your own terminal, the command shows what the rule stops and asks once. When Claude Code's agent runs it, the permission prompt shows the same; on other hosts, and in a script, it exits 2 and names the command for your terminal. A rule that is not on retires without a question.
 - `--reason` must be non-empty. A rule already retired exits 2.
 - In CI a retired rule gates until the pull request that retires it merges. The same holds for a rollback.
 - `retired_reason` is optional in `rule.toml`; when present it must be non-empty.
@@ -109,7 +110,7 @@ Sets `status = "retired"` and `retired_reason` in the rule's `rule.toml`, keepin
 oncebitten rules rollback <id>
 ```
 
-Returns an active project or local rule to `proposed`, so it stops blocking at once. The rule's files and `proof.json` stay. Setting `status = "active"` again re-approves it, and the proof stays valid, because `status` is not part of the proof hash.
+Returns an active project or local rule to `proposed`, so it stops blocking at once. It needs a person's yes, as [retire](#retire) does. The rule's files and `proof.json` stay. Setting `status = "active"` again re-approves it, and the proof stays valid, because `status` is not part of the proof hash.
 
 Rollback prints the git commands that restore an earlier version of the rule directory; it does not rewrite history itself:
 
@@ -119,3 +120,18 @@ git restore --source <commit> -- .oncebitten/rules/<id>
 ```
 
 A local rule is gitignored and has no history: rollback prints no git commands for it. A restored rule needs a fresh `oncebitten replay` when its files differ from the proven ones. A rule that is not active exits 2; a source rule or shipped example exits 2 as in retire.
+
+## What an agent can still turn off
+
+An agent needs your yes to run `rules retire`, `rules rollback` or `draft --replaces` with `proposals accept`. These stay open to it:
+
+| What the agent does | What stops |
+| --- | --- |
+| `oncebitten exception add <rule> --paths '**' ...` | findings of that code rule, until the date; not a command rule |
+| `oncebitten baseline update` | today's findings of each blocking code rule; a new one still blocks |
+| `oncebitten hooks uninstall`, `oncebitten setup --remove --yes` | the rules in the agent; `setup --remove` also takes the push hook out |
+| `git push --no-verify`, or `core.hooksPath` set elsewhere | the check before that push |
+| edits or deletes files in `.oncebitten/`, `.git/hooks/` or the agent's settings | whatever those files turned on |
+| runs a script in a terminal of its own, without the variables that mark an agent | the question itself |
+
+oncebitten runs with your account's rights, as the agent does, so it cannot stop these. [`gate pr`](gate.md#rules-come-from-the-base-branch) in CI can: it reads the rules, exceptions and baseline of the base branch, so a change to them counts only after the merge. Require that check, and review changes to `.oncebitten/` as you review code. Local rules never run in CI.

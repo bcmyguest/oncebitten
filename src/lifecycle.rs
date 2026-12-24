@@ -54,6 +54,13 @@ pub fn replaceable(inputs: &Inputs, name: &str) -> Result<String, Failure> {
     Ok(resolved.id)
 }
 
+/// The active rule that retiring or rolling back `id` would turn off; `None` when there is none.
+pub fn turns_off(inputs: &Inputs, id: &str) -> Option<Resolved> {
+    editable_rule(inputs, id, "turn it off")
+        .ok()
+        .filter(|found| found.rule.status == Status::Active)
+}
+
 /// Retires `old` because `new` took its place; `None` when it is not on any more.
 pub fn replace(inputs: &Inputs, old: &str, new: &str) -> Result<Option<PathBuf>, Failure> {
     let on = rules::load(inputs, false)?

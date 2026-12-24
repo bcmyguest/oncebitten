@@ -382,3 +382,95 @@ fn a_reminder_that_does_not_prove_as_a_block_stays_as_it_was() {
     assert_eq!(files().0.unwrap(), rule.unwrap());
     assert_eq!(files().1.unwrap(), proof.unwrap());
 }
+
+const RETIRE: [&str; 5] = ["rules", "retire", "no-sudo", "--reason", "in my way"];
+
+/// `no-sudo` on in the local layer, which stops `sudo true`.
+fn sudo_blocked() -> Repo {
+    let repo = Repo::new();
+    repo.add_local_example("no-sudo", "active");
+    repo
+}
+
+#[test]
+fn an_agent_cannot_turn_a_rule_off_without_a_yes() {
+    for (args, named) in [
+        (&RETIRE[..], "oncebitten rules retire local/no-sudo"),
+        (
+            &["rules", "rollback", "no-sudo"][..],
+            "oncebitten rules rollback local/no-sudo",
+        ),
+    ] {
+        let repo = sudo_blocked();
+        for env in [
+            &[][..],
+            &[("CLAUDECODE", "1")][..],
+            &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", "guess")][..],
+        ] {
+            let refused = repo.run(args, env);
+            assert_eq!(code(&refused), 2, "{}", both(&refused));
+            assert!(stderr(&refused).contains(named), "{}", both(&refused));
+            assert!(is_active(&repo));
+        }
+        let command = format!("cd . && oncebitten {}", args[..3].join(" "));
+        for (host, mode) in [("codex", None), ("claude", Some("bypassPermissions"))] {
+            let answer = hook(&repo, host, mode, &command);
+            let output = &answer["hookSpecificOutput"];
+            assert_eq!(output["permissionDecision"], "deny", "{answer}");
+        }
+        let done = repo.turn_off(args);
+        assert_eq!(code(&done), 0, "{}", both(&done));
+        assert!(!is_active(&repo));
+    }
+}
+
+#[test]
+fn the_question_shows_what_the_rule_stops_and_a_yes_covers_only_that() {
+    let repo = sudo_blocked();
+    let answer = hook(
+        &repo,
+        "claude",
+        Some("default"),
+        "oncebitten rules retire --reason \"in my way\" no-sudo",
+    );
+    let shown = answer["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    for part in [
+        "Turn this rule off (retire)?",
+        "local/no-sudo",
+        "it now blocks the agent's command",
+        "matches: ",
+        "no longer caught:",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &*secret)];
+
+    let other = repo.run(&["rules", "rollback", "no-sudo"], &yes);
+    assert_eq!(code(&other), 2, "{}", both(&other));
+    let file = repo.local_rule_dir("no-sudo").join("rule.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let edited = text.replacen("description = \"", "description = \"Also: ", 1);
+    assert_ne!(edited, text);
+    fs::write(&file, edited).unwrap();
+    let edited = repo.run(&RETIRE, &yes);
+    assert_eq!(code(&edited), 2, "{}", both(&edited));
+    assert!(is_active(&repo));
+}
+
+#[test]
+fn a_rule_that_is_not_on_retires_without_a_question() {
+    let repo = Repo::new();
+    repo.add_local_example("no-sudo", "proposed");
+    let answer = hook(
+        &repo,
+        "claude",
+        Some("default"),
+        "oncebitten rules retire no-sudo --reason r",
+    );
+    assert_eq!(answer, Value::Null);
+    let retired = repo.run(&RETIRE, &[]);
+    assert_eq!(code(&retired), 0, "{}", both(&retired));
+}

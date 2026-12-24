@@ -1262,7 +1262,7 @@ mod cli {
 
         // Both named ways work.
         repo.write(".oncebitten/config.toml", "[rules]\nuse_examples = []\n");
-        let retired = repo.run(&["rules", "retire", "lint", "--reason", "no linter"], &[]);
+        let retired = repo.turn_off(&["rules", "retire", "lint", "--reason", "no linter"]);
         assert_eq!(code(&retired), 0, "{}", both(&retired));
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));

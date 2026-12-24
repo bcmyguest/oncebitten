@@ -66,7 +66,7 @@ The hit that was already there does not block you, wherever you move it in its f
 ## What a rule needs before you can accept it
 
 - A bad example that the rule finds and a fixed one that it leaves alone. oncebitten tests both on your machine; Docker is not needed.
-- You. An agent cannot accept its own rule in passing; [who can accept](docs/proposals.md#who-can-accept) says how far that goes.
+- You. An agent cannot accept its own rule, or [turn one off](docs/lifecycle.md#what-an-agent-can-still-turn-off), in passing; [who can accept](docs/proposals.md#who-can-accept) says how far that goes.
 
 ## Limits
 

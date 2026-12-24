@@ -7,7 +7,7 @@
 #
 #   cargo build --release && scripts/e2e.sh [<oncebitten source dir>]
 #
-# Needs git and pre-commit. HOME and the XDG dirs point at
+# Needs git, jq and pre-commit. HOME and the XDG dirs point at
 # a scratch directory, so the real user config stays untouched.
 set -u
 SRC=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -79,11 +79,18 @@ expect 2 "gate pr fails on stale proof" oncebitten gate pr --base origin/main; s
 git checkout -q .oncebitten/rules/py-utcnow/check.yml
 
 echo "== retire / rollback"
-expect 0 "rules rollback py-utcnow" oncebitten rules rollback py-utcnow; show 3
+# Stands for the user's yes to the host's permission prompt.
+yes_to() {
+  local asked
+  asked=$(jq -n --arg cwd "$PWD" --arg command "$1" '{session_id:"s",cwd:$cwd,permission_mode:"default",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}')
+  bash -c "$(oncebitten steer --host claude <<<"$asked" | jq -r .hookSpecificOutput.updatedInput.command)"
+}
+expect 2 "rollback without a yes" oncebitten rules rollback py-utcnow </dev/null
+expect 0 "rules rollback py-utcnow" yes_to "oncebitten rules rollback py-utcnow"; show 3
 expect 2 "rollback again (not active)" oncebitten rules rollback py-utcnow
 sed -i 's/^status = "proposed"/status = "active"/' .oncebitten/rules/py-utcnow/rule.toml
 expect 0 "re-activated rule needs no new replay" oncebitten gate pr --base origin/main
-expect 0 "rules retire arch-diagram" oncebitten rules retire arch-diagram --reason "e2e"
+expect 0 "rules retire arch-diagram" yes_to "oncebitten rules retire arch-diagram --reason e2e"
 grep -q 'status = "retired"' .oncebitten/rules/arch-diagram/rule.toml && ok "retired status written" || ko "retired status"
 git checkout -q .oncebitten/rules/arch-diagram/rule.toml
 

@@ -1,6 +1,7 @@
-//! Who may accept a proposed rule: a person, never the agent on its own. A
-//! person accepts in their own terminal, or answers the host's permission
-//! prompt that the steer hook raises when an agent runs `proposals accept`.
+//! Who may turn a rule on or off: a person, never the agent on its own. A
+//! person does it in their own terminal, or answers the host's permission
+//! prompt that the steer hook raises when an agent runs `proposals accept`,
+//! `rules retire` or `rules rollback`.
 //! The hook puts a one-use secret into the very command it asks about, so a
 //! "no" releases nothing and no other process can use the question.
 
@@ -15,8 +16,10 @@ use crate::config::{Inputs, Platform};
 use crate::engine::astgrep::Scanner;
 use crate::hits;
 use crate::host::{Host, SteerInput};
+use crate::lifecycle;
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
+use crate::registry::Resolved;
 use crate::replay::host;
 use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Status, Trigger};
 use crate::rules;
@@ -47,6 +50,10 @@ const HIDDEN: [std::ops::RangeInclusive<char>; 4] = [
 ];
 const FIXTURES_DIR: &str = "fixtures";
 const ACCEPT_PATTERN: &str = r"(?:^|[\s/\\])oncebitten(?:\.exe)?\s+proposals\s+accept(\s.*)?$";
+const OFF_PATTERN: &str =
+    r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?\s+rules\s+(retire|rollback)(\s.*)?$";
+/// The option of `rules retire` that takes a value.
+const REASON_FLAG: &str = "--reason";
 
 /// What the hook showed the person: this rule, in these bytes, with or without
 /// `--deny`. Only the hash of the secret is stored.
@@ -56,14 +63,39 @@ struct Grant {
     deny: bool,
     ts: i64,
     secret_sha256: String,
-    /// What the question said about the rule that goes on a yes.
+    /// What the question said about the rule that a yes turns off.
     #[serde(default)]
     replaces: Option<String>,
 }
 
+/// The two commands that turn an active rule off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Off {
+    Retire,
+    Rollback,
+}
+
+impl Off {
+    fn verb(self) -> &'static str {
+        match self {
+            Off::Retire => "retire",
+            Off::Rollback => "rollback",
+        }
+    }
+
+    fn command(self, id: &str) -> String {
+        let reason = match self {
+            Off::Retire => " --reason \"<why>\"",
+            Off::Rollback => "",
+        };
+        format!("oncebitten rules {} {id}{reason}", self.verb())
+    }
+}
+
 /// Adds to `decision` what an agent's `proposals accept` needs: a question to
 /// the person where the host can ask one, else a refusal that names the command
-/// for the person's own terminal. Any other command adds nothing. With a
+/// for the person's own terminal. Turning an active rule off needs the same.
+/// Any other command adds nothing. With a
 /// question it returns the tool input to run on a yes, which carries the secret.
 pub fn review(
     host: Host,
@@ -80,12 +112,13 @@ pub fn review(
     else {
         return Ok(None);
     };
-    let wanted = accepts(command);
-    if wanted.is_empty() {
-        return Ok(None);
-    }
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    if !path.is_file() {
+    let wanted = match path.is_file() {
+        true => accepts(command),
+        false => Vec::new(),
+    };
+    let going = turned_off(command, inputs);
+    if wanted.is_empty() && going.is_empty() {
         return Ok(None);
     }
     let store = Store::open(&path)?;
@@ -124,6 +157,23 @@ pub fn review(
         asked = true;
         decision.ask.push(format!("Turn this rule on?\n{shown}"));
     }
+    for (off, rule) in going {
+        if !asks {
+            decision.deny.push(off_refusal(off, &rule.id));
+            continue;
+        }
+        let shown = off_text(off, &rule)?;
+        let grant = Grant {
+            dir_sha256: proof::dir_hash(dir_of(&rule.rule)?)?,
+            deny: false,
+            ts: now,
+            secret_sha256: proof::text_sha256(&secret),
+            replaces: Some(shown.clone()),
+        };
+        write_grant(&path, &off_key(off, &rule.rule)?, &grant)?;
+        asked = true;
+        decision.ask.push(shown);
+    }
     if !asked {
         return Ok(None);
     }
@@ -145,21 +195,133 @@ pub fn require(
     let Some(why) = no_person(inputs, terminal) else {
         return Ok(());
     };
-    if let Some(secret) = inputs.vars.get(APPROVAL_VAR) {
-        let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-        let grant = read_grant(&path, &row.cluster)?
-            .filter(|grant| grant.secret_sha256 == proof::text_sha256(secret));
-        if let (Some(grant), Some(dir)) = (grant, row.dir.as_deref()) {
-            let file = grant_path(&path, &row.cluster);
-            std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
-            let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
-            let same = grant.deny == deny && grant.replaces.as_deref() == replaces;
-            if fresh && same && grant.dir_sha256 == proof::dir_hash(dir)? {
-                return Ok(());
-            }
+    if let Some(dir) = row.dir.as_deref() {
+        if granted(inputs, &row.cluster, dir, deny, replaces, now)? {
+            return Ok(());
         }
     }
     bail!("{why}. {}", refusal(&row.cluster, deny))
+}
+
+/// [`require`] for turning the active `rule` off.
+pub fn require_off(
+    inputs: &Inputs,
+    off: Off,
+    rule: &Resolved,
+    terminal: bool,
+    now: i64,
+) -> Result<()> {
+    let Some(why) = no_person(inputs, terminal) else {
+        return Ok(());
+    };
+    let (key, shown) = (off_key(off, &rule.rule)?, off_text(off, rule)?);
+    if granted(inputs, &key, dir_of(&rule.rule)?, false, Some(&shown), now)? {
+        return Ok(());
+    }
+    bail!("{why}. {}", off_refusal(off, &rule.id))
+}
+
+/// Uses up the yes recorded under `key`; false when there is none for these exact files.
+fn granted(
+    inputs: &Inputs,
+    key: &str,
+    dir: &Path,
+    deny: bool,
+    replaces: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    let Some(secret) = inputs.vars.get(APPROVAL_VAR) else {
+        return Ok(false);
+    };
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    let Some(grant) =
+        read_grant(&path, key)?.filter(|grant| grant.secret_sha256 == proof::text_sha256(secret))
+    else {
+        return Ok(false);
+    };
+    let file = grant_path(&path, key);
+    std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+    let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
+    let same = grant.deny == deny && grant.replaces.as_deref() == replaces;
+    Ok(fresh && same && grant.dir_sha256 == proof::dir_hash(dir)?)
+}
+
+/// What a person needs to judge turning `rule` off: what it stops today.
+pub fn off_text(off: Off, rule: &Resolved) -> Result<String> {
+    let mut lines = vec![
+        format!("Turn this rule off ({})?", off.verb()),
+        format!("{}: {}", rule.id, one_line(&rule.rule.description)),
+        format!("it now {}", effect_text(&rule.rule, false)),
+        looks_for(&rule.rule)?,
+    ];
+    // A native or diff rule may have no example.
+    if let Ok(bad) = example(dir_of(&rule.rule)?, "bad") {
+        lines.push(format!("no longer caught:\n{bad}"));
+    }
+    Ok(visible(&lines.join("\n")))
+}
+
+fn off_refusal(off: Off, id: &str) -> String {
+    format!(
+        "Only a person can turn a rule off. Tell the user why it should go and ask them to run \
+         this in their own terminal: {}",
+        off.command(id)
+    )
+}
+
+/// The directory, not the id: the command may run in another repository than the hook saw.
+fn off_key(off: Off, rule: &Rule) -> Result<String> {
+    let dir = dir_of(rule)?;
+    let dir = dunce::canonicalize(dir).with_context(|| format!("resolving {}", dir.display()))?;
+    Ok(format!("{} {}", off.verb(), dir.display()))
+}
+
+fn dir_of(rule: &Rule) -> Result<&Path> {
+    rule.file.parent().context("a rule file has a directory")
+}
+
+/// The active rules that `command` turns off. A name that does not resolve
+/// here is left to the command, which refuses without a yes.
+fn turned_off(command: &str, inputs: &Inputs) -> Vec<(Off, Resolved)> {
+    let pattern = Regex::new(OFF_PATTERN).expect("the pattern is a constant");
+    let line = shell::parse(command);
+    let mut found: Vec<(Off, Resolved)> = Vec::new();
+    for text in line.commands.iter().chain(&line.opaque) {
+        let Some(matched) = pattern.captures(text) else {
+            continue;
+        };
+        let off = match &matched[1] {
+            "retire" => Off::Retire,
+            _ => Off::Rollback,
+        };
+        let args = matched.get(2).map_or("", |args| args.as_str());
+        let Some(id) = first_name(args) else {
+            continue;
+        };
+        let Some(rule) = lifecycle::turns_off(inputs, &id) else {
+            continue;
+        };
+        if !found
+            .iter()
+            .any(|(known, other)| *known == off && other.id == rule.id)
+        {
+            found.push((off, rule));
+        }
+    }
+    found
+}
+
+/// The first argument that is neither an option nor the value of `--reason`.
+fn first_name(args: &str) -> Option<String> {
+    let mut words = shlex::split(args)?.into_iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            REASON_FLAG => drop(words.next()),
+            option if option.starts_with('-') => {}
+            _ => return Some(word),
+        }
+    }
+    None
 }
 
 /// Why no person can be typing this command; `None` when one may be.
@@ -255,7 +417,7 @@ pub fn replaced(
         return Ok(Some(format!("replaces: {id}, which is not on any more")));
     };
     let old = old.rule;
-    let old_dir = old.file.parent().context("a rule file has a directory")?;
+    let old_dir = dir_of(&old)?;
     let new = rule::load_rule(dir)?;
     let (before, after) = (effect_text(&old, false), effect_text(&new, deny));
     let mut lines = vec![
