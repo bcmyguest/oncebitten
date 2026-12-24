@@ -2,6 +2,7 @@ use crate::support;
 
 use std::fs;
 
+use oncebitten::store::{DeliveryRow, Store};
 use serde_json::{json, Value};
 use support::{both, code, stderr, stdout, Repo};
 
@@ -120,7 +121,11 @@ fn a_code_rule_shows_what_it_finds_here_and_waits() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(names, ["text.py"], "the repository's own clean file");
+    assert_eq!(
+        names,
+        ["clean-1.py"],
+        "no repository file travels with a rule"
+    );
 }
 
 #[test]
@@ -156,14 +161,6 @@ fn a_clean_example_must_stay_clean() {
 }
 
 #[test]
-fn a_code_rule_asks_for_clean_code_when_the_repository_has_none() {
-    let repo = Repo::new();
-    let refused = repo.run(&CODE, &[]);
-    assert_eq!(code(&refused), 2, "{}", both(&refused));
-    assert!(stderr(&refused).contains("--clean"), "{}", both(&refused));
-}
-
-#[test]
 fn a_corrected_draft_replaces_the_waiting_one() {
     let repo = Repo::new();
     let first = repo.run(&COMMAND, &[]);
@@ -173,6 +170,24 @@ fn a_corrected_draft_replaces_the_waiting_one() {
     assert_eq!(code(&second), 0, "{}", both(&second));
     assert_eq!(proposal(&first), proposal(&second));
     assert!(stdout(&second).contains("matches: ^npm\\b"));
+}
+
+#[test]
+fn a_delivered_draft_is_not_replaced() {
+    let repo = Repo::new();
+    let id = proposal(&repo.run(&COMMAND, &[]));
+    let delivery = DeliveryRow {
+        target: "pr".to_owned(),
+        commit: "c".to_owned(),
+        pr_url: None,
+    };
+    let db = repo.root.path().join("data/oncebitten/events.db");
+    let store = Store::open(&db).unwrap();
+    store.set_proposal_delivery(&id, &delivery).unwrap();
+    let again = repo.run(&COMMAND, &[]);
+    assert_eq!(code(&again), 2, "{}", both(&again));
+    assert!(stderr(&again).contains("already delivered"));
+    assert!(repo.local_rule_dir("never-run-npm-install").is_dir());
 }
 
 #[test]
@@ -251,6 +266,8 @@ fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
     for prompt in [
         "Why does this never finish?",
         "add a login page",
+        "Never mind, leave it",
+        "Always-on mode is broken",
         "<system-reminder>\nNever do this\n</system-reminder>",
     ] {
         assert_eq!(context(prompt), "", "{prompt}");

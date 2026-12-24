@@ -26,7 +26,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad` |
 
-The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. A code rule also needs a clean file: without `--clean` it takes a tracked file of at most 16 KiB that the rule leaves alone and that shares the most words with the bad example, and copies it into the rule's `corpus/`. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal.
+The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on" or "going forward", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for prompts relayed by another agent.
 
@@ -43,7 +43,7 @@ When you type a prompt with a sentence that starts with "never", "always", "from
 - An invalid draft rejects the whole answer as "could not run": nothing is printed or written.
 - The draft lands in the repo's local layer, `.oncebitten/rules.local/<id>/`, the repo being the git root of the triage working directory. The layer is gitignored (see [rules.md](rules.md#local-rules)): an accepted draft is an active rule on this machine only, until `proposals deliver` shares it. A draft whose id matches a loaded rule, or that breaks the rule set, is not written.
 - Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. Without a sandbox, or when replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. When `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
-- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and a queued proposal or a decided cluster is never replaced. A rejected cluster is never queued.
+- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and triage never replaces a queued proposal or a decided cluster. A rejected cluster is never queued.
 
 ## Draft
 
