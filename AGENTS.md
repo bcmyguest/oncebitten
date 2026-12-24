@@ -72,6 +72,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/main.rs`: CLI (`init`, `suggest`, `config show`, `config path`, `rules sync|list|validate|retire|rollback|promote`, `check`, `lsp`, `replay`, `gate`, `baseline update`, `exception add|list`, `doctor`, `capture`, `hooks install|uninstall`, `evidence list|show|reject`, `judge eval`).
 - `src/lib.rs`: library root.
 - `src/store.rs`: SQLite event store (`events`, `signals`, `rejections`, `proposals`, `decisions`, `steer_pending`). Events expire; see `docs/evidence.md`.
+- `src/fires.rs`: how often each rule fired (`rule_fires`), and the calls the steer hook refused (`refused_calls`), which no capture event holds; `stats` and `doctor` show them. `tests/it/rule_fires.rs` and `tests/it/refused_calls.rs` cover it; `docs/stats.md` describes it.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.
 - `src/signal.rs`: signal kinds and pure derivation from an event and its session history.
 - `src/host.rs`: per-host hook payload to normalized event (claude, codex, cursor, copilot, opencode, pi).

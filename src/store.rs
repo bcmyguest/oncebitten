@@ -146,6 +146,18 @@ CREATE TABLE IF NOT EXISTS rule_fires (
     PRIMARY KEY (repo, rule)
 );
 ";
+/// The calls steer rules refused. Claude Code sends `capture` no event for a
+/// refused call, so the hook that refuses it records it.
+const REFUSED_CALLS: &str = "
+CREATE TABLE IF NOT EXISTS refused_calls (
+    id INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    session TEXT,
+    call TEXT NOT NULL
+);
+";
 /// Main checkout of each linked worktree a capture ran in, so its evidence
 /// still has a repository once the worktree is deleted.
 const WORKTREES: &str = "
@@ -217,6 +229,15 @@ pub struct SignalRow {
     pub kind: String,
     pub detail: String,
     pub event: StoredEvent,
+}
+
+/// A tool call one rule refused: the command, or the tool and its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCall {
+    pub ts: i64,
+    pub rule: String,
+    pub session: Option<String>,
+    pub call: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,6 +545,7 @@ impl Store {
         conn.execute_batch(REVIEW_CURSORS)?;
         conn.execute_batch(WORKTREES)?;
         conn.execute_batch(RULE_FIRES)?;
+        conn.execute_batch(REFUSED_CALLS)?;
         add_error_output_column(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
@@ -969,6 +991,7 @@ impl Store {
             [before],
         )?;
         tx.execute("DELETE FROM steer_pending WHERE ts < ?1", [before])?;
+        tx.execute("DELETE FROM refused_calls WHERE ts < ?1", [before])?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -998,6 +1021,52 @@ impl Store {
             .conn
             .prepare("SELECT rule, fires, last_ts FROM rule_fires WHERE repo = ?1")?;
         let rows = stmt.query_map([repo], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores `call`, without known secrets, once for each of the `rules` that
+    /// refused it, and deletes the refusals older than `before`.
+    pub fn record_refused(
+        &self,
+        repo: &str,
+        rules: &[&str],
+        session: Option<&str>,
+        call: &str,
+        ts: i64,
+        before: i64,
+    ) -> Result<()> {
+        let call = truncate_chars(&redact(call), SUMMARY_LIMIT);
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM refused_calls WHERE ts < ?1", [before])?;
+        for rule in rules {
+            tx.execute(
+                "INSERT INTO refused_calls (ts, repo, rule, session, call) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ts, repo, rule, session, call],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The calls refused in `repo` since `since` (ms), newest first. Empty for a
+    /// store no write has opened since the table was added.
+    pub fn refused_calls(&self, repo: &str, since: i64) -> Result<Vec<RefusedCall>> {
+        if !self.conn.table_exists(None, "refused_calls")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT ts, rule, session, call FROM refused_calls \
+             WHERE repo = ?1 AND ts >= ?2 ORDER BY ts DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![repo, since], |row| {
+            Ok(RefusedCall {
+                ts: row.get(0)?,
+                rule: row.get(1)?,
+                session: row.get(2)?,
+                call: row.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

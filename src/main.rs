@@ -2544,7 +2544,7 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
         store::Probe::Current => {
             let store = Store::open_read_only(&path)?;
             let mut report = stats::report(&store, since, now_millis()?)?;
-            match fires::here(&store, &inputs) {
+            match fires::here(&store, &inputs, since) {
                 Ok(rules) => report.rules = rules,
                 Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
             }

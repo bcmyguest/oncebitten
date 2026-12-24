@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::approval;
 use crate::config::{self, Inputs, Platform};
 use crate::drafting;
-use crate::fires;
+use crate::fires::{self, Refusal};
 use crate::hooks;
 use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
@@ -455,8 +455,7 @@ fn render_approved(
     if decision.is_empty() {
         return None;
     }
-    // Codex parses but ignores "ask"; cursor, opencode and pi have no confirmed ask, so they deny.
-    let can_ask = matches!(host, Host::Claude | Host::Copilot);
+    let can_ask = can_ask(host);
     let mut denied = decision.deny.clone();
     if !can_ask {
         denied.extend(decision.ask.iter().cloned());
@@ -530,6 +529,25 @@ fn render_approved(
     Some(value.to_string())
 }
 
+/// Codex parses but ignores "ask"; cursor, opencode and pi have no confirmed ask, so they deny.
+fn can_ask(host: Host) -> bool {
+    matches!(host, Host::Claude | Host::Copilot)
+}
+
+/// What a refused call is recorded as: its command, else the tool and its files.
+fn call_text(event: &SteerEvent) -> Option<String> {
+    match event {
+        SteerEvent::Tool {
+            command: Some(command),
+            ..
+        } => Some(command.clone()),
+        SteerEvent::Tool { tool, paths, .. } => {
+            Some(format!("{tool} {}", paths.join(" ")).trim_end().to_owned())
+        }
+        SteerEvent::Prompt { .. } => None,
+    }
+}
+
 /// Runs the steer hook for one payload: normalizes it, loads the active steer
 /// rules for the agent's working directory and renders the host's output.
 pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>> {
@@ -574,12 +592,34 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     }
     let output = render_approved(host, &input.event, &decision, approved);
     if output.is_some() {
-        let fired: Vec<&str> = active
+        let effects: Vec<(&str, Effect)> = active
             .iter()
-            .filter(|(_, steer, main)| effect(&input.event, &input.input, steer, *main).is_some())
-            .map(|(id, ..)| *id)
+            .filter_map(|(id, steer, main)| {
+                Some((*id, effect(&input.event, &input.input, steer, *main)?))
+            })
             .collect();
-        fires::record(&inputs.vars, &inputs.cwd, &fired);
+        let fired: Vec<&str> = effects.iter().map(|(id, _)| *id).collect();
+        let refusing: Vec<&str> = effects
+            .iter()
+            .filter(|(_, effect)| match effect {
+                Effect::Deny => true,
+                Effect::Ask => !can_ask(host),
+                Effect::Inform => false,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        match call_text(&input.event) {
+            Some(call) => fires::record_refusal(
+                &inputs,
+                &fired,
+                &Refusal {
+                    rules: &refusing,
+                    session: input.session.as_deref(),
+                    call: &call,
+                },
+            ),
+            None => fires::record(&inputs.vars, &inputs.cwd, &fired),
+        }
     }
     Ok(output)
 }
