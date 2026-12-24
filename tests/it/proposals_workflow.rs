@@ -176,7 +176,8 @@ fn a_corrected_command_becomes_a_steer_proposal_proven_without_a_sandbox() {
     let Check::Steer(steer) = &rule.check else {
         panic!("expected a steer rule, got {:?}", rule.check);
     };
-    let bad = fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json")).unwrap();
+    let bad =
+        fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json.txt")).unwrap();
     assert!(bad.contains("pip install requests"), "{bad}");
     let fires = |command: &str| {
         Matcher::new(steer).unwrap().matches(&SteerEvent::Tool {
@@ -210,7 +211,8 @@ fn the_draft_picks_the_latest_turn_command_its_bad_fixture_matches() {
     .unwrap();
 
     let rule = written_rule(&sandbox);
-    let bad = fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json")).unwrap();
+    let bad =
+        fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json.txt")).unwrap();
     assert!(bad.contains("pip install requests"), "{bad}");
 }
 
@@ -301,7 +303,8 @@ fn a_prompt_steer_draft_is_queued_proven_with_the_models_fixtures() {
     assert_eq!(recorded, Recorded::Proposed { proven: true });
     let rule = written_rule(&sandbox);
     assert_eq!(proof::validity(&rule), Validity::Valid);
-    let bad = fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json")).unwrap();
+    let bad =
+        fs::read_to_string(rule.file.with_file_name("fixtures").join("bad.json.txt")).unwrap();
     assert!(bad.contains("address the review comments"), "{bad}");
     let row = store.proposal(&cluster.id).unwrap().unwrap();
     assert_eq!(row.kind, Kind::Proposal);

@@ -11,6 +11,7 @@ use crate::engine::native::FILES_PLACEHOLDER;
 const RULE_FILE: &str = "rule.toml";
 const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
+const EXAMPLE_SUFFIX: &str = ".txt";
 const GLOBS_ONLY_FOR_DIFF: &str = "when_changed and require_changed are only for engine = \"diff\"";
 const STEER_FIXTURE_EXTENSION: &str = "json";
 pub const ON_OPAQUE_PLACE: &str =
@@ -310,10 +311,38 @@ pub enum Trigger {
     Prompt { pattern: String },
 }
 
-/// Whether a fixture file name is `stem` plus one extension, such as `bad.py`.
-/// `bad.test.py` is not a `bad` fixture. Rule validation and replay share it.
+/// The name an example stands for: `bad.js` for `bad.js.txt`. The added
+/// extension keeps the project's linters, type checkers and test runners off it.
+pub fn example_name(file_name: &str) -> &str {
+    match file_name.strip_suffix(EXAMPLE_SUFFIX) {
+        Some(name) if Path::new(name).extension().is_some() => name,
+        _ => file_name,
+    }
+}
+
+/// The name a drafted example is stored under; [`example_name`] reads it back.
+pub fn stored_name(name: &str) -> String {
+    if name.ends_with(EXAMPLE_SUFFIX) || Path::new(name).extension().is_none() {
+        return name.to_owned();
+    }
+    format!("{name}{EXAMPLE_SUFFIX}")
+}
+
+/// The file in `dir` that holds the example `name`, under either name.
+pub fn stored_file(dir: &Path, name: &str) -> PathBuf {
+    let stored = dir.join(stored_name(name));
+    if stored.is_file() {
+        return stored;
+    }
+    dir.join(name)
+}
+
+/// Whether a fixture file name is `stem` plus one extension, such as `bad.py`
+/// or `bad.py.txt`. `bad.test.py` is not a `bad` fixture. Rule validation and
+/// replay share it.
 pub fn is_fixture_named(file_name: &str, stem: &str) -> bool {
-    Path::new(file_name).file_stem().and_then(|s| s.to_str()) == Some(stem)
+    let name = Path::new(example_name(file_name));
+    name.file_stem().and_then(|s| s.to_str()) == Some(stem)
 }
 
 pub fn is_kebab_case(name: &str) -> bool {
@@ -766,8 +795,8 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
 /// Steer fixtures are recorded events, so both must be JSON.
 fn check_steer_fixtures(dir: &Path) -> Result<()> {
     for stem in ["bad", "fixed"] {
-        let path = dir.join(format!("{stem}.{STEER_FIXTURE_EXTENSION}"));
-        if !path.is_file() {
+        let name = format!("{stem}.{STEER_FIXTURE_EXTENSION}");
+        if !stored_file(dir, &name).is_file() {
             return Err(invalid(
                 dir,
                 format!("a steer rule needs fixtures/{stem}.{STEER_FIXTURE_EXTENSION}"),

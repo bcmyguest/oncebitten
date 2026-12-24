@@ -18,6 +18,8 @@ A rule is a directory. Rules come from four layers: local, project, sources and 
 
 `id` must equal the directory name.
 
+An example file may carry `.txt` behind its own extension, such as `bad.py.txt` or `clean.js.txt`: ESLint, Biome, Ruff, mypy, tsc, Prettier and test runners go by the file name and skip it, so a bad example never fails your own checks. oncebitten reads `bad.py.txt` as `bad.py`. It writes its drafts with that name; both names work, and a folder with the old names needs no change. To rename the files of an old rule, add `.txt` to each and run `oncebitten replay <id>`, because the proof covers the names. oncebitten 0.10.0 and older cannot replay the new names: upgrade CI and every machine before you commit such a rule.
+
 Directories whose names start with `.` are skipped, so a source clone's `.git` is never a rule.
 
 `rule.toml` fields:
@@ -281,7 +283,7 @@ Git runs through the `git` binary.
 | `oncebitten steer --host <host>` | Agent hook: match the payload on stdin against active steer rules and print the host's output; on claude and codex also deliver `at = "stop"` messages at the stop and announce waiting proposals at session start (see [steer.md](steer.md)) | always 0 |
 | `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale. `pr` judges with the base branch's rules ([gate.md](gate.md#rules-come-from-the-base-branch)) |
 | `oncebitten judge eval <rule dir> [--backend claude-p\|hs-decide]` | Score a judge rule's fixtures and corpus on a backend and print precision, recall and line accuracy; with the rule's own backend write `precision.json` (see [Precision gate](#precision-gate)) | 0 precision reaches `judge.min_precision_percent`; 1 it does not; 2 could not run |
-| `oncebitten baseline update` | Replace `.oncebitten/baseline.json` with the current violations of active block rules in every tracked file; print how many findings that newly allows, and where | 0 written; 2 a rule could not run (nothing written) |
+| `oncebitten baseline update [--yes]` | Replace `.oncebitten/baseline.json` with the current violations of active block rules in every tracked file, after a person's yes when that allows new findings; print how many, and where (see [gate.md](gate.md#oncebitten-baseline-update)) | 0 written; 2 no person said yes, or a rule could not run (nothing written) |
 | `oncebitten check [--base <rev>]` | Run each `active` block rule against changes since `<rev>` (default `HEAD`), drop findings a live exception covers, print each finding as `<id>: <path>[:<line>]: <message>` (no path: `<id>: <message>`) | 0 clean; 1 any rule fired; 2 any rule could not run, or the rules did not load (2 wins over 1) |
 
 `check` prints a could-not-run reason to stderr as `<id>: could not run: <reason>`. It reads the repository the current directory is in.
