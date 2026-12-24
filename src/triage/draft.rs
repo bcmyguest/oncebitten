@@ -202,22 +202,42 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
 /// `git push --force origin main` becomes a trigger that also matches
 /// `git -C repo push origin dev --force` but not `git push origin main`.
 pub fn command_trigger(command: &str) -> String {
-    let mut words = command
-        .split_whitespace()
-        .skip_while(|word| is_assignment(word));
-    let Some(program) = words.next() else {
+    let Some((program, subcommand, flag)) = command_head(command) else {
         return format!("^{}$", regex::escape(command));
     };
-    let program = program.rsplit('/').next().unwrap_or(program);
-    let rest: Vec<&str> = words.collect();
-    let flag = rest.iter().position(|word| word.starts_with('-'));
-    let subcommand = rest[..flag.unwrap_or(rest.len())].first();
     let mut pattern = format!(r"^\s*(?:\S*/)?{}", regex::escape(program));
-    for word in subcommand.into_iter().chain(flag.map(|index| &rest[index])) {
+    for word in subcommand.into_iter().chain(flag) {
         pattern.push_str(&format!(r"(?:\s.*)?\s{}", regex::escape(word)));
     }
     pattern.push_str(r"(?:\s.*)?$");
     pattern
+}
+
+/// `command`'s program without its path, its first word before any flag, and
+/// its first flag. Leading `NAME=value` assignments are skipped.
+fn command_head(command: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|word| is_assignment(word));
+    let program = words.next()?;
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let rest: Vec<&str> = words.collect();
+    let flag = rest.iter().position(|word| word.starts_with('-'));
+    let subcommand = rest[..flag.unwrap_or(rest.len())].first().copied();
+    Some((program, subcommand, flag.map(|index| rest[index])))
+}
+
+/// Whether both commands run the same program and subcommand, after any
+/// leading `cd <dir> &&`.
+pub fn similar_commands(one: &str, other: &str) -> bool {
+    let head = |command: &str| {
+        let command = match command.split_once("&&") {
+            Some((first, rest)) if first.trim_start().starts_with("cd ") => rest.to_owned(),
+            _ => command.to_owned(),
+        };
+        command_head(&command).map(|(program, sub, _)| (program.to_owned(), sub.map(str::to_owned)))
+    };
+    head(one).is_some_and(|found| Some(found) == head(other))
 }
 
 fn is_assignment(word: &str) -> bool {
