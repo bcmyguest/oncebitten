@@ -3,7 +3,7 @@
 //! requires replay proofs (for active steer rules too), and lets baselined
 //! violations through. `pr` judges with the base commit's rules (`base.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -23,7 +23,7 @@ use crate::proof::{self, Validity};
 use crate::registry::Resolved;
 use crate::replay::host::{InProcess, LIMITS};
 use crate::replay::{replay_dir, Verdict};
-use crate::rule::{Check, Mode, Rule, Status};
+use crate::rule::{Check, Rule, Status};
 use crate::rules::{self, Failure};
 use crate::sources;
 
@@ -58,6 +58,8 @@ pub struct Report {
     pub proofs: Vec<(String, Validity)>,
     /// Outcomes with baselined findings removed.
     pub checked: Vec<Checked>,
+    /// Ids of the `warn` rules, whose outcomes never change the exit code.
+    pub warn_only: BTreeSet<String>,
     /// Findings the baseline matched.
     pub known: usize,
     /// Findings a live exception covered.
@@ -74,10 +76,10 @@ pub struct Report {
 pub type ForgeFor<'a> = &'a dyn Fn(forge::Kind, &Path) -> Box<dyn Forge>;
 
 impl Report {
-    /// 2 if a rule could not run, or for `pr` a proof is missing or stale;
-    /// 1 if a rule fired on a new violation; 0 otherwise.
+    /// 2 if a block rule could not run, or for `pr` a proof is missing or stale;
+    /// 1 if a block rule fired on a new violation; 0 otherwise.
     pub fn exit_code(&self, stage: Stage) -> i32 {
-        let code = check::exit_code(&self.checked);
+        let code = check::exit_code(&self.checked, &self.warn_only);
         if stage == Stage::Pr && !self.proofs.is_empty() {
             2
         } else {
@@ -218,6 +220,7 @@ pub fn run_with_forge(
         range,
         proofs,
         checked,
+        warn_only: check::warn_only(gated.iter().copied()),
         known,
         excepted,
         expired,
@@ -423,12 +426,12 @@ pub fn baseline_rule(inputs: &Inputs, rule_id: &str) -> Result<PathBuf, Failure>
     baseline::replace_rule(&repo, rule_id, ours).map_err(Failure::CouldNotRun)
 }
 
-/// The rules the gate enforces: active and in block mode.
+/// The rules the gate runs: active and in block or warn mode.
 pub fn gated(rules: &[Resolved]) -> Vec<&Resolved> {
     rules
         .iter()
         .filter(|resolved| {
-            resolved.rule.status == Status::Active && resolved.rule.mode == Mode::Block
+            resolved.rule.status == Status::Active && resolved.rule.mode.runs_in_gate()
         })
         .collect()
 }
@@ -440,7 +443,7 @@ pub fn proved(rules: &[Resolved]) -> Vec<&Resolved> {
         .iter()
         .filter(|resolved| {
             resolved.rule.status == Status::Active
-                && (resolved.rule.mode == Mode::Block
+                && (resolved.rule.mode.runs_in_gate()
                     || matches!(resolved.rule.check, Check::Steer(_)))
         })
         .collect()

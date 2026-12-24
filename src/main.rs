@@ -500,6 +500,11 @@ enum RulesAction {
         /// Rule id, as `rules list` prints it
         id: String,
     },
+    /// Make an active warn rule block; run it in your own terminal, because an agent may not
+    Promote {
+        /// Rule id, as `rules list` prints it
+        id: String,
+    },
     /// Load and resolve every rule; exit 1 on rule errors, 2 if the check cannot run
     Validate {
         /// Check sources against rules.lock without fetching; exit 2 if they differ
@@ -1840,6 +1845,9 @@ fn run_rules(action: RulesAction) -> Result<()> {
                         entry.layer.label()
                     );
                 }
+                if !ci {
+                    suggest_promotions(&inputs);
+                }
             }
             Err(failure) => exit_with(failure),
         },
@@ -1852,6 +1860,20 @@ fn run_rules(action: RulesAction) -> Result<()> {
             Ok(file) => println!("retired {id} in {}", file.display()),
             Err(failure) => exit_with(failure),
         },
+        RulesAction::Promote { id } => {
+            use std::io::IsTerminal;
+            if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
+                eprintln!(
+                    "error: {why}. Only a person can make a rule block. Ask the user to run \
+                     this in their own terminal: oncebitten rules promote {id}"
+                );
+                std::process::exit(2)
+            }
+            match lifecycle::promote(&inputs, &id) {
+                Ok(file) => println!("{id} now blocks, in {}", file.display()),
+                Err(failure) => exit_with(failure),
+            }
+        }
         RulesAction::Rollback { id } => match lifecycle::rollback(&inputs, &id) {
             Ok(rolled) => {
                 println!(
@@ -1871,6 +1893,22 @@ fn run_rules(action: RulesAction) -> Result<()> {
     Ok(())
 }
 
+/// Names the warn rules that fired often enough to judge. A failure to read the
+/// counts goes to stderr, because the list itself is complete.
+fn suggest_promotions(inputs: &Inputs) {
+    match fires::promotable(inputs) {
+        Ok(rules) => {
+            for rule in rules {
+                eprintln!(
+                    "{} warned {} times; if it was right, make it block: oncebitten rules promote {}",
+                    rule.id, rule.fires, rule.id
+                );
+            }
+        }
+        Err(error) => eprintln!("warning: no rule fires read: {error:#}"),
+    }
+}
+
 /// Reads the funnel without creating the store: a missing store prints
 /// `NO_DATA` (or an empty JSON report) and exits 0.
 fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
@@ -1888,6 +1926,10 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
             match fires::here(&store, &inputs) {
                 Ok(rules) => report.rules = rules,
                 Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
+            }
+            match fires::old_warnings(&store, &inputs, now_millis()?) {
+                Ok(rules) => report.old_warnings = rules,
+                Err(error) => eprintln!("warning: no old warnings shown: {error:#}"),
             }
             report
         }
@@ -1915,7 +1957,7 @@ fn run_check(base: &str) -> Result<()> {
             for warning in &ran.warnings {
                 eprintln!("warning: {warning}");
             }
-            let code = report_checks(&ran.checked);
+            let code = report_checks(&ran.checked, &ran.warn_only);
             report_excepted(ran.excepted);
             code
         }
@@ -2016,7 +2058,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
     }
     match format {
         Format::Text => {
-            report_checks(&report.checked);
+            report_checks(&report.checked, &report.warn_only);
         }
         Format::Json => println!(
             "{}",
@@ -2261,23 +2303,28 @@ fn exit_could_not_run(failure: Failure) -> ! {
     std::process::exit(2)
 }
 
-fn report_checks(checked: &[Checked]) -> i32 {
+fn report_checks(checked: &[Checked], warn_only: &BTreeSet<String>) -> i32 {
     for item in checked {
+        let level = if warn_only.contains(&item.id) {
+            "warning: "
+        } else {
+            ""
+        };
         match &item.outcome {
             Outcome::Clean => {}
             Outcome::Fired(findings) => {
                 for finding in findings {
-                    println!("{}", check::format_finding(&item.id, finding));
+                    println!("{level}{}", check::format_finding(&item.id, finding));
                 }
             }
             Outcome::CouldNotRun(reason) => eprintln!(
-                "{}: could not run: {}",
+                "{level}{}: could not run: {}",
                 item.id,
                 check::terminal_safe(reason)
             ),
         }
     }
-    check::exit_code(checked)
+    check::exit_code(checked, warn_only)
 }
 
 fn exit_with(failure: Failure) -> ! {

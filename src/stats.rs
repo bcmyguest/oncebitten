@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::evidence::{self, Cluster, CLASS_FAILURE};
-use crate::fires::RuleFires;
+use crate::fires::{OldWarning, RuleFires};
 use crate::signal::{REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION};
 use crate::store::{
     Decision, Kind, Rejection, SignalRow, State, Store, TriageOutcome, TRIAGE_LIMITED_PREFIX,
@@ -15,6 +15,8 @@ use crate::store::{
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const FIRES_TITLE: &str = "times each active rule fired in this repository, all records";
+const OLD_WARNINGS_TITLE: &str =
+    "rules that still only warn after 60 days: promote or retire each, or leave it";
 const NOT_RECORDED: &str = "n/a";
 const ACCEPTED_NOTE: &str =
     "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
@@ -64,6 +66,8 @@ pub struct Report {
     pub kinds: Vec<Row>,
     /// Every active rule of the current repository; `since_days` does not apply.
     pub rules: Vec<RuleFires>,
+    /// Warn rules accepted in the current repository over 60 days ago.
+    pub old_warnings: Vec<OldWarning>,
 }
 
 impl Row {
@@ -130,6 +134,7 @@ pub fn empty(since_days: Option<u32>) -> Report {
         since_days,
         kinds: ROWS.iter().map(|(class, _)| Row::new(class)).collect(),
         rules: Vec::new(),
+        old_warnings: Vec::new(),
     }
 }
 
@@ -263,6 +268,13 @@ pub fn text(report: &Report) -> String {
         lines.push(String::new());
         lines.push(FIRES_TITLE.to_owned());
         lines.extend(report.rules.iter().map(fires_line));
+    }
+    if !report.old_warnings.is_empty() {
+        lines.push(String::new());
+        lines.push(OLD_WARNINGS_TITLE.to_owned());
+        for OldWarning { id, days } in &report.old_warnings {
+            lines.push(format!("  {id}  {days} days"));
+        }
     }
     lines.join("\n")
 }

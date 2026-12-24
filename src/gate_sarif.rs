@@ -149,6 +149,10 @@ pub fn report(report: &Report, stage: Stage) -> Log {
             rules.push(RuleRef { id: id.clone() });
         }
     }
+    let level = |id: &str| match report.warn_only.contains(id) {
+        true => "warning",
+        false => "error",
+    };
     let mut results = Vec::new();
     let mut execution = Vec::new();
     for item in &report.checked {
@@ -156,7 +160,7 @@ pub fn report(report: &Report, stage: Stage) -> Log {
             Outcome::Fired(findings) => results.extend(findings.iter().map(|finding| {
                 SarifResult {
                     rule_id: item.id.clone(),
-                    level: "error",
+                    level: level(&item.id),
                     message: text(&finding.message),
                     locations: finding
                         .path
@@ -176,11 +180,15 @@ pub fn report(report: &Report, stage: Stage) -> Log {
                         .collect(),
                 }
             })),
-            Outcome::CouldNotRun(reason) => execution.push(notification("error", reason, &item.id)),
+            Outcome::CouldNotRun(reason) => {
+                execution.push(notification(level(&item.id), reason, &item.id))
+            }
             Outcome::Clean => {}
         }
     }
-    let successful = execution.is_empty();
+    let successful = !report.checked.iter().any(|item| {
+        matches!(item.outcome, Outcome::CouldNotRun(_)) && !report.warn_only.contains(&item.id)
+    });
     execution.extend(
         report
             .skipped

@@ -113,7 +113,7 @@ fn description_is_required() {
 #[test]
 fn unknown_mode_and_status_are_rejected() {
     for (toml, bad) in [
-        (AST_GREP_RULE.replace("\"block\"", "\"warn\""), "warn"),
+        (AST_GREP_RULE.replace("\"block\"", "\"shout\""), "shout"),
         (
             AST_GREP_RULE.replace("\"proposed\"", "\"pending\""),
             "pending",

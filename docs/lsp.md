@@ -7,7 +7,7 @@ oncebitten checks a file as soon as an agent writes it, so the agent sees a rule
 
 ## What runs
 
-Both run the rules `oncebitten check` runs (active, `mode = "block"`, no `[needs]`) on one file, and drop the findings `gate pre-push` lets through.
+Both run the rules `oncebitten check` runs (active, `mode = "block"` or `"warn"`, no `[needs]`) on one file, and drop the findings `gate pre-push` lets through.
 
 | Rule kind | Runs live | Input |
 |---|---|---|

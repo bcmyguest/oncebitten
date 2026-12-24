@@ -76,6 +76,17 @@ times each active rule fired in this repository, all records
 - Counting starts with the version that added it, so `never fired` means no fire since then. A rule that rarely fires can still guard against a serious mistake.
 - The `rule_fires` table of the evidence store holds the repository, rule id, count and time of the last fire. It holds no prompt, command or file text. A fire creates no store, and a count is dropped when the store stays locked for 200 ms.
 
+## Old warnings
+
+Rules that still only warn 60 days after you accepted them follow, with their age:
+
+```
+rules that still only warn after 60 days: promote or retire each, or leave it
+  local/docs-with-src  74 days
+```
+
+The age counts from `proposals accept`. A `warn` rule written by hand has no recorded date and is not listed. See [lifecycle.md](lifecycle.md#warnings).
+
 ## JSON
 
 ```json
@@ -105,9 +116,10 @@ times each active rule fired in this repository, all records
   "rules": [
     { "id": "no-sudo", "fires": 12, "last_fire": 1769860800000 },
     { "id": "py-utcnow", "fires": 0, "last_fire": null }
-  ]
+  ],
+  "old_warnings": [{ "id": "local/docs-with-src", "days": 74 }]
 }
 ```
 
-`rules` is empty outside a repository. `triage_runs` is `null` where the text prints `n/a`. Each kind row has the
+`rules` and `old_warnings` are empty outside a repository. `triage_runs` is `null` where the text prints `n/a`. Each kind row has the
 same keys.

@@ -146,6 +146,17 @@ fn a_draft_becomes_a_proven_proposed_rule_with_provenance() {
 }
 
 #[test]
+fn a_drafted_block_rule_starts_as_a_warning() {
+    let sandbox = Sandbox::new();
+    let store = Store::open_in_memory().unwrap();
+    let cluster = cluster(&store);
+    let answer = answer_with(Some(draft_json("docs-with-src")));
+    proposals::record(&store, &sandbox.inputs(), &cluster, &answer, &proving, 10).unwrap();
+    let rule = rule::load_rule(&sandbox.rules_dir().join("docs-with-src")).unwrap();
+    assert_eq!(rule.mode, rule::Mode::Warn);
+}
+
+#[test]
 fn the_same_cluster_is_never_proposed_twice() {
     let sandbox = Sandbox::new();
     let store = Store::open_in_memory().unwrap();

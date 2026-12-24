@@ -5,10 +5,26 @@ A rule moves through three statuses, set by `status` in its `rule.toml`:
 | Status | `check` and `gate` | Proof needed |
 |---|---|---|
 | `proposed` | never runs | no |
-| `active` | runs; a `block` rule gates | yes, for ast-grep and diff rules in `gate pr` |
+| `active` | runs; a `block` rule gates, a `warn` rule prints | yes, for ast-grep and diff rules in `gate pr` |
 | `retired` | never runs | no |
 
 `rules rollback` moves a rule from `active` to `proposed`; `rules retire` moves a project or local rule to `retired`. Exceptions let an active rule through on named paths until a date.
+
+## Warnings
+
+A rule with `mode = "warn"` runs where a `block` rule runs: `check`, `gate pre-push`, `gate pr`, the `post-edit` hook and the language server. It prints its findings as warnings and never fails a push or a pull request.
+
+A code rule that triage drafted, from a session, a review comment or the commit history, starts in this mode, because it has no track record. `oncebitten suggest` drafts still block, because they come from guidance you wrote. A rule you write by hand has the mode you give it. Steer and judge rules do not change.
+
+When a `warn` rule has fired 3 times, `oncebitten rules list` names it. oncebitten counts the fires and cannot know whether they were right, so you judge that:
+
+```sh
+oncebitten rules promote <id>
+```
+
+This sets `mode = "block"` in the rule's `rule.toml`; the proof stays valid. Nothing promotes itself, and the command exits 2 when an agent runs it or its input is no terminal. A source rule or shipped example exits 2, as in retire. `oncebitten stats` lists warnings older than 60 days.
+
+An oncebitten older than this mode cannot load a `warn` rule, so update every machine and CI job before you commit one.
 
 ## Exceptions
 

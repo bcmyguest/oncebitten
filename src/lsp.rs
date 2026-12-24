@@ -29,7 +29,7 @@ use crate::engine::Finding;
 use crate::live;
 use crate::proof;
 use crate::registry::Resolved;
-use crate::rule::Check;
+use crate::rule::{Check, Mode};
 
 /// Quiet time after the last edit before the rules run.
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -277,7 +277,10 @@ fn base_diagnostic(resolved: &Resolved) -> Diagnostic {
     let dir = proof::rule_dir(&resolved.rule);
     let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     Diagnostic {
-        severity: Some(DiagnosticSeverity::ERROR),
+        severity: Some(match resolved.rule.mode {
+            Mode::Warn => DiagnosticSeverity::WARNING,
+            Mode::Block | Mode::Steer => DiagnosticSeverity::ERROR,
+        }),
         code: Some(NumberOrString::String(resolved.id.clone())),
         code_description: Url::from_directory_path(&dir)
             .ok()
