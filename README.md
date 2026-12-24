@@ -19,7 +19,7 @@ the hook refuses: oncebitten local/never-use-git-push-force: Never use git push 
 **What it does not do:**
 
 - It is no sandbox. It catches a mistake, not an agent that sets out to get round it: the agent has your account's rights and [can edit the rules or take the hooks out](docs/lifecycle.md#what-an-agent-can-still-turn-off).
-- A rule stops the forms it matches. The one above also stops `cd api && git push --force` and `git push origin main --force`, and lets `git push -f` through. From 0.11.0 the draft lists the forms of this command it misses, and `--wider` adds them.
+- A rule stops the forms it matches, and the draft lists them before you say yes. From 0.11.0 the rule above also stops `git push -f`, `git push origin +main` and [other forms that do the same](#your-first-rule). It misses a git alias for the push and a script that pushes. 0.10.0 lets `git push -f` through.
 - It is pre-alpha: commands and file formats can still change. Blocking was tried with real runs of Claude Code, Codex and opencode. For Cursor, Copilot and pi it [follows their documentation](docs/steer.md#hosts).
 
 Website: https://oncebitten.dev/ · Docs: https://oncebitten.dev/docs/
@@ -47,7 +47,23 @@ oncebitten draft command "Never use git push --force, use git push --force-with-
   --bad "git push --force origin main" --fixed "git push --force-with-lease origin main"
 ```
 
-It prints the rule, the forms it tried, and the command that turns it on. In Claude Code you say yes in the permission prompt. With any other agent you run that command in your own terminal: an agent's shell is refused.
+It prints the rule, the forms it tried, and the command that turns it on. The part about the forms, from 0.11.0:
+
+```text
+tested: blocks your bad example, lets your fixed example through
+also tried, blocked:
+  the same after sudo, env, cd … &&, bash -c, a path
+  git push -f origin main
+  git push -uf origin main
+  git push origin main --force
+  git push origin +main
+also tried, NOT blocked:
+  git push --mirror  (another command: needs a rule of its own)
+NOT blocked, on purpose: git push --force-with-lease origin main (it refuses to overwrite commits you have not fetched); to block it too, add a --regex
+to block only the form you typed, draft it again with --exact
+```
+
+In Claude Code you say yes in the permission prompt. With any other agent you run that command in your own terminal: an agent's shell is refused.
 
 ```text
 $ oncebitten proposals accept 9c1c833b039b --deny

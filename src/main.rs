@@ -12,7 +12,7 @@ use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
-use oncebitten::drafting::{self, Look};
+use oncebitten::drafting::{self, Forms, Look};
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
@@ -341,10 +341,13 @@ enum DraftRule {
     Command {
         #[command(flatten)]
         examples: DraftExamples,
-        /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag)
+        /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag, and the forms known to do the same, such as `git push -f` for `git push --force`)
         #[arg(long)]
         regex: Option<String>,
-        /// Also block the same tool's other spellings, which a draft without this lists: `pip3` for `pip`, `-f` for `git push --force`
+        /// Block only the program, subcommand and first flag of the bad example
+        #[arg(long, conflicts_with_all = ["regex", "wider"])]
+        exact: bool,
+        /// Add the same tool's other spellings to `--regex`, and forms that do less than the bad example, where the draft says so
         #[arg(long)]
         wider: bool,
     },
@@ -1130,8 +1133,16 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         DraftRule::Command {
             examples,
             regex,
+            exact,
             wider,
-        } => (examples, Look::Command { regex, wider }),
+        } => {
+            let forms = match (exact, wider) {
+                (true, _) => Forms::Typed,
+                (_, true) => Forms::Wider,
+                _ => Forms::Same,
+            };
+            (examples, Look::Command { regex, forms })
+        }
     };
     let blocks_command = matches!(look, Look::Command { .. });
     let request = drafting::Request {
@@ -2202,6 +2213,12 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
         }
         (None, _) if row.kind == Kind::Proposal => println!("existing hits: not measured"),
         (None, _) => {}
+    }
+    if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
+    {
+        for line in drafting::tried_in(dir) {
+            println!("{line}");
+        }
     }
     if let Some(dir) = &row.dir {
         if rule_dir_missing(&row) {

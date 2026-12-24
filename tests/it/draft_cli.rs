@@ -77,7 +77,9 @@ fn a_sentence_becomes_a_command_rule_that_blocks_after_a_yes() {
         "pnpm add left-pad",
         "tested: blocks your bad example, lets your fixed example through",
         "the same after sudo, env, cd … &&, bash -c, a path",
-        "NOT blocked:\n  npm i left-pad\n  npm add left-pad\n  yarn add left-pad  (another tool",
+        "a path\n  npm i left-pad\n  npm add left-pad\n",
+        "NOT blocked:\n  yarn add left-pad  (another tool",
+        "to block only the form you typed, draft it again with --exact",
         "not active yet",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
@@ -177,24 +179,26 @@ fn a_corrected_draft_replaces_the_waiting_one() {
 }
 
 #[test]
-fn the_printed_wider_command_drafts_a_rule_that_blocks_the_other_spellings() {
+fn an_exact_draft_prints_the_command_that_blocks_the_other_spellings() {
     let repo = Repo::new();
     let mut args = COMMAND.to_vec();
     args[2] = "Don't run npm install, use pnpm add";
     args.extend(["--clean", "npm ci", "--id", "no-npm"]);
-    let narrow = stdout(&repo.run(&args, &[]));
+    let exact = [&args[..], &["--exact"]].concat();
+    let narrow = stdout(&repo.run(&exact, &[]));
+    let missed = "NOT blocked:\n  npm i left-pad\n  npm add left-pad\n";
+    assert!(narrow.contains(missed), "{narrow}");
     let printed = narrow
         .lines()
         .find(|line| line.starts_with("  oncebitten draft command"))
         .unwrap_or_else(|| panic!("no wider command: {narrow}"));
     let words = shlex::split(printed).unwrap();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    args.push("--wider");
     assert_eq!(words[1..], args[..]);
 
     let wide = repo.run(&words[1..], &[]);
     assert_eq!(code(&wide), 0, "{}", both(&wide));
-    assert!(!stdout(&wide).contains("draft the wider rule"));
+    assert!(!stdout(&wide).contains("without --exact"));
     let id = proposal(&wide);
     let accept = format!("oncebitten proposals accept {id} --deny");
     let run = |command: &str| {
@@ -214,6 +218,27 @@ fn the_printed_wider_command_drafts_a_rule_that_blocks_the_other_spellings() {
     for command in ["npm run install", "npm ci", "yarn add x"] {
         assert_eq!(run(command), Value::Null, "{command}");
     }
+}
+
+#[test]
+fn an_explicit_wider_flag_and_regex_keep_their_meaning() {
+    let repo = Repo::new();
+    let mut args = COMMAND.to_vec();
+    let default = stdout(&repo.run(&args, &[]));
+    args.push("--wider");
+    let matches = |shown: &str| {
+        let line = shown.lines().find(|line| line.starts_with("matches: "));
+        line.unwrap().to_owned()
+    };
+    assert_eq!(matches(&stdout(&repo.run(&args, &[]))), matches(&default));
+    args[7] = "--regex";
+    args.push("^npm install");
+    let shown = stdout(&repo.run(&args, &[]));
+    assert_eq!(matches(&shown), "matches: ^npm install");
+    assert!(shown.contains("NOT blocked:\n  npm i left-pad"), "{shown}");
+    assert!(printed(&shown, "  oncebitten draft command").contains(&"--wider".to_owned()));
+    args.push("--exact");
+    assert_eq!(code(&repo.run(&args, &[])), 2);
 }
 
 #[test]
@@ -460,9 +485,10 @@ fn changed() -> Vec<&'static str> {
     args
 }
 
+/// An active rule that blocks `npm install` and lets `npm i` through.
 fn accepted_npm_rule() -> Repo {
     let repo = Repo::new();
-    let first = proposal(&repo.run(&COMMAND, &[]));
+    let first = proposal(&repo.run(&[&COMMAND[..], &["--exact"]].concat(), &[]));
     let (_, accepted) = accept_with_a_yes(&repo, &first);
     assert_eq!(code(&accepted), 0, "{}", both(&accepted));
     repo
@@ -847,9 +873,9 @@ fn printed(shown: &str, start: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_force_push_draft_lists_the_forms_it_misses_and_a_command_that_covers_them() {
+fn a_force_push_draft_blocks_the_forms_that_do_the_same_and_lists_each() {
     let repo = Repo::new();
-    let args = [
+    let mut args = vec![
         "draft",
         "command",
         "Never git push --force",
@@ -858,18 +884,38 @@ fn a_force_push_draft_lists_the_forms_it_misses_and_a_command_that_covers_them()
         "--fixed",
         "git pull --rebase",
     ];
+    let forms = ["git push -f\n", "git push -uf\n", "git push origin +main\n"];
+    let lease = "NOT blocked, on purpose: git push --force-with-lease";
+    let shown = stdout(&repo.run(&args, &[]));
+    let (blocked, missed) = shown.split_once("also tried, NOT blocked:").unwrap();
+    for form in forms {
+        assert!(blocked.contains(form), "{form}: {shown}");
+    }
+    let mirror = "git push --mirror  (another command";
+    assert!(missed.contains(mirror), "{shown}");
+    assert!(shown.contains(lease), "{shown}");
+
+    args.push("--exact");
     let shown = stdout(&repo.run(&args, &[]));
     let (_, missed) = shown.split_once("also tried, NOT blocked:").unwrap();
-    for form in ["git push -f\n", "git push -uf\n", "git push origin +main\n"] {
+    for form in forms {
         assert!(missed.contains(form), "{form}: {shown}");
     }
-    let lease = "NOT blocked, on purpose: git push --force-with-lease";
-    assert!(shown.contains(lease), "{shown}");
-    let wider = printed(&shown, "  oncebitten draft command");
-    let wider: Vec<&str> = wider.iter().map(String::as_str).collect();
-    let shown = stdout(&repo.run(&wider, &[]));
-    assert!(!shown.contains("also tried, NOT blocked:"), "{shown}");
-    assert!(shown.contains(lease), "{shown}");
+    let default = printed(&shown, "  oncebitten draft command");
+    assert_eq!(default, args[..7]);
+}
+
+#[test]
+fn a_waiting_proposal_shows_which_forms_it_blocks() {
+    let repo = Repo::new();
+    let id = proposal(&repo.run(&COMMAND, &[]));
+    let shown = stdout(&repo.run(&["proposals", "show", &id], &[]));
+    for part in [
+        "a path\n  npm i left-pad\n",
+        "NOT blocked:\n  yarn add left-pad",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
 }
 
 const UTCNOW: [&str; 11] = [

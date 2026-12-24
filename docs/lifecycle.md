@@ -60,10 +60,10 @@ Every exception, for one file or for `**`, needs a person's yes, as [accepting a
 
 ## Change a rule
 
-An accepted rule is not edited in place: you draft the new version, and accepting it retires the old one. To let `npm ci` stay allowed and also block `npm i`:
+An accepted rule is not edited in place: you draft the new version, and accepting it retires the old one. To also block `npm update` and let `npm ci` stay allowed:
 
 ```sh
-oncebitten draft command "Never run npm install, use pnpm add" --regex '^npm (install|i)\b' \
+oncebitten draft command "Never run npm install, use pnpm add" --regex '^npm (install|i|add|update)\b' \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad' --clean 'npm ci' \
   --replaces never-run-npm-install
 ```
@@ -77,10 +77,10 @@ replaces: local/never-run-npm-install, which is retired on your yes
   the new rule finds the old bad example too; compare what each matches
   it says: Never run npm install, use pnpm add
   its effect: blocks the agent's command
-  matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+install(?:\s|$)
+  matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+(?:install|i|add)(?:\s|$)
   its bad example:
     npm install left-pad
-  the new rule matches: ^npm (install|i)\b
+  the new rule matches: ^npm (install|i|add|update)\b
 ```
 
 A line that starts with `WEAKER:` says that the new rule misses the old bad example, or only warns or reminds where the old one blocks. Only that one example is tried, so compare the two `matches`. In your own terminal, `accept` shows the same and asks before it changes anything. A yes given to an agent's question counts only while the old rule still reads as shown.

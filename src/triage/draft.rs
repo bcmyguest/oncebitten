@@ -8,7 +8,7 @@ use crate::replay::Verdict;
 use crate::rule::{
     self, example_name, is_fixture_named, is_kebab_case, stored_name, Check, Mode, Status,
 };
-use crate::spellings;
+use crate::spellings::{self, Drafted};
 use crate::steer::{self, SteerEvent};
 
 /// Subcommands that run the tool named after them, as `npx` does.
@@ -161,8 +161,7 @@ enum TriggerToml<'a> {
 
 /// The `[steer]` table for a steer draft. A prompt draft triggers on its own
 /// regex and speaks at stop. A command draft takes the recorded command's
-/// tool, and a regex matching its program plus distinguishing arguments, so
-/// near-variants of the command fire too. `None` for other engines.
+/// tool and its `default_trigger`. `None` for other engines.
 fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     if draft.engine != Engine::Steer {
         return None;
@@ -187,6 +186,11 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
         });
     }
     let event = steer_event(&draft.bad.content).ok()?;
+    let allowed: Vec<String> = std::iter::once(&draft.fixed)
+        .chain(draft.corpus.iter().flatten())
+        .filter_map(command_of)
+        .collect();
+    let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
     let SteerEvent::Tool {
         tool,
         command: Some(command),
@@ -201,9 +205,27 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
         message: draft.rationale.trim(),
         trigger: TriggerToml::Tool {
             tool,
-            command: command_trigger(&command),
+            command: default_trigger(&command, &allowed),
         },
     })
+}
+
+/// The regex of a drafted rule against `command`: it also finds the forms known to do
+/// the same, unless one is in `allowed`; for other commands it is `command_trigger`.
+pub fn default_trigger(command: &str, allowed: &[&str]) -> String {
+    let bad = after_cd(command.trim());
+    let typed = command_trigger(bad);
+    let tried = spellings::try_on(&Drafted {
+        regex: &typed,
+        written: false,
+        bad,
+        allowed: allowed.to_vec(),
+        closest: true,
+    });
+    match tried.wider {
+        Some(same) if !tried.broader => same,
+        _ => typed,
+    }
 }
 
 /// A regex for `command`'s program, its first subcommand (a word before any
@@ -277,13 +299,17 @@ fn steer_event(content: &str) -> Result<SteerEvent> {
     serde_json::from_str(content).context("the steer fixture is not a recorded tool event")
 }
 
+fn command_of(fixture: &DraftFile) -> Option<String> {
+    match steer_event(&fixture.content).ok()? {
+        SteerEvent::Tool { command, .. } => command,
+        SteerEvent::Prompt { .. } => None,
+    }
+}
+
 impl Draft {
     /// The command a steer draft's `bad` fixture names, when it names one.
     pub fn bad_command(&self) -> Option<String> {
-        match steer_event(&self.bad.content).ok()? {
-            SteerEvent::Tool { command, .. } => command,
-            SteerEvent::Prompt { .. } => None,
-        }
+        command_of(&self.bad)
     }
 
     /// Sets a steer draft's fixtures from recorded commands: `command` run with

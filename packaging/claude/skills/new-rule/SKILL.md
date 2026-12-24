@@ -29,8 +29,9 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 - `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. Repeat `--pattern` for each form of the same mistake; when patterns are not enough, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`.
 - `--paths <glob>` and `--ignore <glob>` say where a code rule looks, such as `--paths 'lib/**'`.
 - When the output says `NOT caught`, run the command it prints: it drafts the rule with both forms. It may also name imports the pattern misses, `.js` or `.ts` files the rule does not cover, and a ruff or ESLint setting that covers the rule. Show these; the user chooses. `oncebitten proposals linter <id>`, when the output prints it, writes that setting after the user's yes.
-- `--regex` sees each simple command of a line, with wrappers such as `sudo`, `env` and `bash -c` also peeled off. Without it the regex comes from `--bad`: its program, subcommand and first flag.
-- `--wider` also blocks the same tool's other spellings, such as `npm i` for `npm install` and `-f` or `+ref` for `git push --force`. Draft without it first: the output lists what is not blocked and prints the wider command. Run that when the user's sentence clearly means every spelling, and say so; otherwise ask.
+- `--regex` sees each simple command of a line, with wrappers such as `sudo`, `env` and `bash -c` also peeled off. Without it the regex comes from `--bad`: its program, subcommand and first flag, and from 0.11.0 the forms known to do the same, such as `npm i` for `npm install` and `-f` or `+ref` for `git push --force`.
+- `--exact` blocks only what `--bad` says. Use it when the user wants that one form and no other.
+- `--wider` adds the known forms to a `--regex` of yours. When the output prints a command with `--wider`, run it if the user's sentence clearly means every spelling, and say so; otherwise ask.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
 
 The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft. To change a rule that is already on, draft the new version with `--replaces <rule>`: the user's yes turns it on and retires the old one.
@@ -39,7 +40,7 @@ Done when it prints the rule and `oncebitten proposals accept <id>`.
 
 ## Ask
 
-Show the user what the command printed: the sentence, both examples, what is NOT blocked, and what it already finds in the repository. Ask whether to turn it on.
+Show the user what the command printed: the sentence, both examples, the other forms it blocks, what is NOT blocked, and what it already finds in the repository. Ask whether to turn it on.
 
 - On yes, run the `accept` command it printed. Claude Code asks the user to confirm; on another host, or when `accept` is refused, give the user the command for their own terminal.
 - On no, run `oncebitten proposals reject <id> --reason "<their reason>"`.

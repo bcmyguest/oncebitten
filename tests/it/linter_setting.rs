@@ -469,6 +469,18 @@ echo '[]'
     }
 
     #[test]
+    fn ctrl_c_during_the_test_puts_the_file_back() {
+        let interrupts =
+            "banned=1 && kill -INT $PPID && while kill -0 $PPID 2>/dev/null; do :; done";
+        let project = drafted(&RUFF.replace("banned=1", interrupts));
+        let output = project.run_with_yes();
+        assert_eq!(project.pyproject(), PYPROJECT, "{}", both(&output));
+        assert_eq!(code(&output), 130, "{}", both(&output));
+        let said = "stopped: pyproject.toml is what it was";
+        assert!(stderr(&output).contains(said), "{}", both(&output));
+    }
+
+    #[test]
     fn a_linter_that_reads_no_file_has_counted_nothing() {
         for (listed, line) in [
             (

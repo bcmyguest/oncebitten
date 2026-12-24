@@ -1,6 +1,6 @@
 use oncebitten::shell;
 use oncebitten::spellings::{try_on, Drafted, Tried};
-use oncebitten::triage::draft::command_trigger;
+use oncebitten::triage::draft::{command_trigger, default_trigger};
 use regex::Regex;
 
 fn tried(bad: &str, allowed: &[&str], regex: &str, written: bool) -> Tried {
@@ -9,7 +9,21 @@ fn tried(bad: &str, allowed: &[&str], regex: &str, written: bool) -> Tried {
         written,
         bad,
         allowed: allowed.to_vec(),
+        closest: false,
     })
+}
+
+/// What a draft of `bad` without a flag tried and blocks.
+fn by_default(bad: &str, allowed: &[&str]) -> (Tried, String) {
+    let regex = default_trigger(bad, allowed);
+    let tried = try_on(&Drafted {
+        regex: &regex,
+        written: false,
+        bad,
+        allowed: allowed.to_vec(),
+        closest: true,
+    });
+    (tried, regex)
 }
 
 fn blocks(regex: &str, line: &str) -> bool {
@@ -395,4 +409,138 @@ fn the_untried_form_of_a_package_flag_is_named() {
     let bad = "npm install -g left-pad";
     let tried = tried(bad, &["npm ci"], &command_trigger(bad), false);
     assert_eq!(tried.untried_flag.as_deref(), Some("-g"));
+}
+
+#[test]
+fn a_draft_blocks_the_forms_that_do_the_same_by_default() {
+    for (bad, blocked, left_alone) in [
+        (
+            "git push --force origin main",
+            &["git push -f origin main", "git push origin +main"][..],
+            &[
+                "git push --force-with-lease origin main",
+                "git push --mirror",
+            ][..],
+        ),
+        (
+            "git reset --hard",
+            &["git reset HEAD~1 --hard"],
+            &["git reset"],
+        ),
+        (
+            "git clean -fd",
+            &["git clean -d --force", "git clean -xdf"],
+            &["git clean -f", "git clean -nfd"],
+        ),
+        (
+            "git clean -f",
+            &["git clean --force", "git clean -fd"],
+            &["git clean -n"],
+        ),
+        (
+            "git clean -fdx",
+            &[
+                "git clean -xdf",
+                "git clean -f -d -x",
+                "git clean --force -x -d",
+            ],
+            &["git clean -fd", "git clean -ndx", "git clean -fdX"],
+        ),
+        (
+            "git clean -fx",
+            &["git clean -x -f", "git clean -fdx"],
+            &["git clean -f", "git clean -fd"],
+        ),
+        (
+            "git commit --no-verify -m wip",
+            &["git commit -nm wip", "git commit -m wip --no-verify"],
+            &["git commit -m wip"],
+        ),
+        ("rm -rf build", &["rm -fr x", "rm -r -f x"], &["rm -r x"]),
+        ("git checkout .", &["git restore ."], &["git checkout main"]),
+        (
+            "docker system prune",
+            &["docker system prune -af"],
+            &["docker system df"],
+        ),
+        (
+            "docker system prune -af",
+            &[
+                "docker system prune --all --force",
+                "docker system prune -a",
+            ],
+            &["docker system prune", "docker system prune -f"],
+        ),
+        (
+            "npm install left-pad",
+            &["npm i x", "npm add x"],
+            &["npm run install", "yarn add x"],
+        ),
+    ] {
+        let (tried, regex) = by_default(bad, &["true"]);
+        assert_eq!(tried.missed, Vec::<String>::new(), "{bad}");
+        assert_blocks(&regex, &[bad], &[]);
+        assert_blocks(&regex, blocked, left_alone);
+    }
+}
+
+#[test]
+fn a_form_that_does_more_than_the_bad_example_is_listed_and_not_blocked() {
+    for (bad, broader) in [
+        ("git push --force", "git push --mirror"),
+        ("git clean -fdx", "git clean -fd"),
+        ("docker system prune -af", "docker system prune"),
+    ] {
+        let (tried, regex) = by_default(bad, &["true"]);
+        assert!(tried.others.contains(&broader.to_owned()), "{tried:?}");
+        assert_blocks(&regex, &[], &[broader]);
+    }
+    for (bad, broader) in [
+        (
+            "docker system prune -f --volumes",
+            "docker system prune -af",
+        ),
+        ("git clean -fdX", "git clean -fdx"),
+    ] {
+        let (tried, regex) = by_default(bad, &["true"]);
+        assert_eq!(regex, command_trigger(bad));
+        assert!(tried.broader && tried.wider.is_some(), "{tried:?}");
+        assert!(tried.missed.iter().any(|text| text == broader), "{tried:?}");
+    }
+}
+
+#[test]
+fn a_dry_run_of_git_clean_is_left_alone_wherever_its_flag_stands() {
+    for bad in ["git clean -f", "git clean -fd", "git clean -fdx"] {
+        let (_, regex) = by_default(bad, &["git stash -u"]);
+        let dry = [
+            "git clean -f -n -d -x",
+            "git clean -n -fdx",
+            "git clean -fdx -n",
+            "git clean -fdx --dry-run web",
+            "git clean -nfdx",
+        ];
+        let real = [
+            "git clean -fdx -e '*.log'",
+            "git clean -q -fdx -- web",
+            "git clean -fdx --exclude=n 2>/dev/null",
+            "git clean -fdx 'my notes'",
+        ];
+        assert_blocks(&regex, &real, &dry);
+    }
+}
+
+#[test]
+fn a_plus_ref_is_told_from_the_push_that_is_the_fix() {
+    let fixed = "git push origin main";
+    let (_, regex) = by_default("git push origin +main", &[fixed]);
+    assert_blocks(&regex, &["git push origin +main", "git push -f"], &[fixed]);
+}
+
+#[test]
+fn an_allowed_form_keeps_the_default_to_what_was_typed() {
+    let bad = "git push --force origin main";
+    let (tried, regex) = by_default(bad, &["git push -f origin main"]);
+    assert_eq!(regex, command_trigger(bad));
+    assert_eq!(tried.wider, None);
 }

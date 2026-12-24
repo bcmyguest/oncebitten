@@ -45,6 +45,7 @@ ast-grep-config = "0.51.2"
 ast-grep-core = "0.51.2"
 ast-grep-language = { version = "0.51.2", default-features = false, features = ["tree-sitter-python", "tree-sitter-rust", "tree-sitter-javascript", "tree-sitter-typescript"] }
 clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
 dunce = "1.0.5"
 globset = "0.4"
 regex = "1"

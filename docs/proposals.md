@@ -27,27 +27,32 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
-| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone |
-| `command --wider` | Also block the same tool's other spellings, which a draft without it lists as not blocked |
+| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone, and from 0.11.0 also the forms in [the table](#forms-a-draft-knows) that do the same |
+| `command --exact` | Block only the program, subcommand and first flag of `--bad` (from 0.11.0) |
+| `command --wider` | Add the forms to a `--regex` of your own, and the forms that do less than `--bad` where the draft lists them as not blocked |
 
 The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued; its example files end in `.txt`, so your linters and tests skip them ([rules.md](rules.md)). The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
 
-A test on two examples says nothing about other spellings of the command, so `draft command` also tries the rule on those and prints what it blocks and what it does not:
+### Forms a draft knows
+
+A rule against `pip install` that lets `pip3 install` through stops little, so from 0.11.0 `draft command` also blocks the forms it knows to do the same. It prints each form it tried, so you see what the rule stops before you say yes:
 
 ```text
 tested: blocks your bad example, lets your fixed example through
 also tried, blocked:
   the same after sudo, env, cd … &&, bash -c, a path
-also tried, NOT blocked:
   pip3 install requests
   python -m pip install requests
   python3 -m pip install requests
+also tried, NOT blocked:
   uv pip install requests  (another tool: needs a rule of its own)
-to block the same tool's other spellings too, draft the wider rule in its place:
-  oncebitten draft command 'Never run pip install, use uv add' --bad 'pip install requests' --fixed 'uv add requests' --wider
+to block only the form you typed, draft it again with --exact
 ```
 
-Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool.
+- The rule never blocks the fixed example, a `--clean` example or another tool. When one of those is itself such a form, the rule keeps to what you typed and lists the rest as NOT blocked.
+- A form that does more or less than `--bad` is listed and not blocked, such as `git push --mirror` for `git push --force`, or `git clean -fd` for `git clean -fdx`.
+- A `--regex` is used as written. The output then lists the forms it misses and prints the `--wider` command that adds them.
+- Rules drafted [in the background](#steer-drafts) follow the same table, and `oncebitten proposals show <id>` lists the forms of a waiting one. Rules you already have do not change.
 
 A table holds the commands whose forms oncebitten knows. It is no general reader of shell flags:
 
@@ -56,13 +61,13 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 | `pip`, `npm`, `npx`, `yarn`, `pnpm` | other names of the program and the subcommand (`pip3`, `npm i`); not the short or long form of a flag such as `-g`, and it says so |
 | `git push --force` | `-f`, `-f` in a cluster such as `-uf`, the flag last, `+ref` |
 | `git reset --hard` | the flag before and after the commit; it has no short form |
-| `git clean -f`, `git clean -fd` | `--force`, any order and cluster, `-fdx`; a dry run in one cluster, `-nfd`, stays, and `-f -n` does not |
+| `git clean -f`, `-fd`, `-fx`, `-fdx` | `--force`, any order and cluster, and the same with more flags, so `-fd` also blocks `-fdx` but not the reverse; a dry run, `-nfd` or `-f -n`, stays allowed |
 | `git commit --no-verify` | `-n`, `-nm`, `-anm`, the flag last |
 | `rm -rf` | `-fr`, `-r -f`, `-f -r`, `-Rf`, more letters, `--recursive --force` |
 | `git checkout .`, `git restore .` | each other, `git checkout -- .`, `git checkout HEAD -- .` |
-| `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes` |
+| `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes`; from `-a`, only the forms with `-a` or `--all`; from `--volumes` or `--filter`, only what you typed |
 
-`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it and the `--wider` command leaves it alone, unless you wrote the `--regex`. For a command that is not in the table, `draft` says that it tried no other form.
+`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that. For a command that is not in the table, `draft` says that it tried no other form.
 
 `draft code` says what a pattern misses and which linter setting does the same job:
 
@@ -87,7 +92,7 @@ oncebitten proposals linter <id>
 ```
 
 1. It shows the change to the configuration file and what the setting flags, which can be more than the pattern (`config.reload` without a call, say), and asks. An agent cannot answer for you ([who can accept](#who-can-accept)).
-2. It writes the change and runs your linter on the bad and the fixed example, read as a file you already have. When the linter misses the bad one, or flags the fixed one or cannot read it, the file goes back to what it was and you get the setting to paste.
+2. It writes the change and runs your linter on the bad and the fixed example, read as a file you already have. When the linter misses the bad one, or flags the fixed one or cannot read it, the file goes back to what it was and you get the setting to paste. Ctrl-C during that test puts the file back too.
 3. It says how many places the setting finds today. The linter fails on those until you fix or excuse them. When the linter has no file to read, it says that nothing was counted. A linter skips the examples under `.oncebitten/`, because they end in `.txt`; those of a rule drafted with 0.10.0 or older do not, so when it flags one, add that directory to the paths your linter skips.
 
 | Linter | Files it edits | What it writes |
@@ -144,7 +149,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 
 - `bad` is the cluster's latest recorded command, as a `{"event": "tool", "tool", "command"}` event.
 - A user-correction cluster's evidence is a prompt, not a command. Its `bad` is the latest command in the corrected turns (see [triage.md](triage.md#call-contract)) that the model's own `bad` command matches once turned into the trigger below. With no such command nothing is written and triage warns `not queued`.
-- The trigger is `bad`'s tool plus a regex on its program (`python -m pip` counts as one), its first subcommand (a word before any flag) and its first flag, with only options between program and subcommand, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. Leading `NAME=value` assignments and a path on the program are ignored.
+- The trigger is `bad`'s tool plus a regex on its program (`python -m pip` counts as one), its first subcommand (a word before any flag) and its first flag, with only options between program and subcommand, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. From 0.11.0 it also fires on the forms that do the same, such as `git push -f`, for the commands in [the table](#forms-a-draft-knows). Leading `NAME=value` assignments and a path on the program are ignored.
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
 - A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.

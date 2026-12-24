@@ -17,7 +17,7 @@ use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
-use crate::triage::draft::{command_trigger, Draft, Engine};
+use crate::triage::draft::{default_trigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{classes_block, context_block, KnownClass};
 use crate::triage::verdict::Answer;
@@ -532,7 +532,7 @@ fn corrected_command(store: &Store, cluster: &Cluster, draft: &Draft) -> Result<
     let named = draft
         .bad_command()
         .context("a steer draft's bad fixture needs a command")?;
-    let trigger = regex::Regex::new(&command_trigger(&named))
+    let trigger = regex::Regex::new(&default_trigger(&named, &[]))
         .context("the drafted bad command gives no trigger")?;
     corrected_turns(store, cluster)?
         .into_iter()

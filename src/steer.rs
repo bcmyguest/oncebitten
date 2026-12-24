@@ -280,7 +280,7 @@ pub fn read_event(path: &Path) -> Result<SteerEvent, String> {
         .map_err(|error| format!("{} is not a steer event: {error}", path.display()))
 }
 
-fn corpus(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+pub fn corpus(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
