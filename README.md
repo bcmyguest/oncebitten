@@ -49,7 +49,7 @@ fixed:
   created = datetime.now(UTC)
 already here: 1 hit in 1 file
   app.py:3: datetime.utcnow()
-tested: finds the bad example, leaves the fixed one alone
+tested: blocks your bad example, lets your fixed example through
 ```
 
 Say yes. In Claude Code you confirm in its permission prompt; with any other agent you run the printed `oncebitten proposals accept <id>` in your own terminal. From then on:
@@ -60,7 +60,7 @@ local/no-utcnow: mistake.py:3: Never use datetime.utcnow(), use datetime.now(UTC
 error: failed to push some refs
 ```
 
-The hit that was already there does not block you. A rule that runs a linter is different: the linter reads the whole of each changed file, so an old finding in it does refuse the push ([docs/gate.md](docs/gate.md#old-findings)). Every refused push prints how to get past it. To write a rule without an agent, see [docs/proposals.md](docs/proposals.md#write-a-rule-yourself).
+The hit that was already there does not block you, wherever you move it in its file. A second one like it in the same file does, and so does the old one after you rename the file, until you run `oncebitten baseline update`. A rule that runs a linter is different: the linter reads the whole of each changed file, so an old finding in it does refuse the push ([docs/gate.md](docs/gate.md#old-findings)). Every refused push prints how to get past it. To write a rule without an agent, see [docs/proposals.md](docs/proposals.md#write-a-rule-yourself).
 
 ## What a rule needs before you can accept it
 

@@ -15,6 +15,7 @@ use crate::config::{self, Inputs};
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
 use crate::gate;
+use crate::known::{Past, WrittenAt};
 use crate::registry::Resolved;
 use crate::rule::Check;
 use crate::rules::{self, Failure};
@@ -101,6 +102,7 @@ pub fn scan_file(
     let exceptions = exceptions::read(&repo)?;
     let today = exceptions::today();
     let mut changed: Option<Option<Vec<String>>> = None;
+    let mut past: Option<Past> = None;
     let mut scanned = Scanned {
         rel: rel.clone(),
         results: Vec::new(),
@@ -146,7 +148,22 @@ pub fn scan_file(
             }
             _ => Ok(Vec::new()),
         };
-        let hits = hits.map(|hits| kept(resolved, &repo, &baseline, &exceptions, today, hits));
+        let hits = hits.map(|hits| {
+            if hits.is_empty() {
+                return hits;
+            }
+            let past = past.get_or_insert_with(|| Past {
+                vars,
+                repo: &repo,
+                from: Some(merge_base(&inputs, &repo).unwrap_or_else(|| "HEAD".to_owned())),
+                remotes: true,
+                own_baseline: false,
+                renames: BTreeMap::new(),
+                on_disk: std::fs::read_to_string(path).is_ok_and(|disk| disk == text),
+                written_at: WrittenAt::default(),
+            });
+            kept(resolved, &baseline, past, &exceptions, today, hits)
+        });
         if hits.as_ref().map_or(true, |hits| !hits.is_empty()) {
             scanned.results.push(RuleResult {
                 resolved: resolved.clone(),
@@ -205,13 +222,16 @@ fn triggers(when_changed: &[String], rel: &str) -> bool {
 /// The working tree's changed paths since the merge-base of `HEAD` with the
 /// first ref in [`BASES`] that resolves; `None` when none does.
 fn changed_since_base(inputs: &Inputs, repo: &Path) -> Option<Vec<String>> {
-    let base = BASES.iter().find_map(|base| {
+    check::changed_paths(inputs, repo, &merge_base(inputs, repo)?).ok()
+}
+
+fn merge_base(inputs: &Inputs, repo: &Path) -> Option<String> {
+    BASES.iter().find_map(|base| {
         check::git_paths(inputs, repo, &["merge-base", base, "HEAD"])
             .ok()?
             .into_iter()
             .next()
-    })?;
-    check::changed_paths(inputs, repo, &base).ok()
+    })
 }
 
 fn outcome_hits(outcome: Outcome) -> Result<Vec<Hit>, String> {
@@ -233,26 +253,34 @@ fn outcome_hits(outcome: Outcome) -> Result<Vec<Hit>, String> {
 /// `exceptions::apply`, as `gate pre-push` runs them.
 fn kept(
     resolved: &Resolved,
-    repo: &Path,
     baseline: &baseline::Baseline,
+    past: &Past,
     exceptions: &[exceptions::Exception],
     today: jiff::civil::Date,
     hits: Vec<Hit>,
 ) -> Vec<Hit> {
-    if hits.is_empty() {
-        return hits;
-    }
     let checked = vec![Checked {
         id: resolved.id.clone(),
         outcome: Outcome::Fired(hits.iter().map(|hit| hit.finding.clone()).collect()),
     }];
-    let (checked, _) = gate::apply_baseline(checked, &[resolved], repo, baseline);
+    let (checked, _) = gate::apply_baseline(checked, &[resolved], baseline, past, &mut Vec::new());
     let (checked, _) = exceptions::apply(checked, exceptions, today);
     let survivors = match checked.into_iter().next().map(|item| item.outcome) {
         Some(Outcome::Fired(findings)) => findings,
         _ => return Vec::new(),
     };
     hits.into_iter()
-        .filter(|hit| survivors.contains(&hit.finding))
+        .filter_map(|mut hit| {
+            // The baseline may have added its count to the message.
+            hit.finding = survivors
+                .iter()
+                .find(|left| {
+                    left.line == hit.finding.line
+                        && left.text == hit.finding.text
+                        && left.message.starts_with(&hit.finding.message)
+                })?
+                .clone();
+            Some(hit)
+        })
         .collect()
 }

@@ -19,7 +19,7 @@ Both run the rules `oncebitten check` runs (active, `mode = "block"` or `"warn"`
 | `steer` | no | it acts in the agent hook, not on files |
 | any rule with `[needs]` | no | `check` and `gate pre-push` skip it too |
 
-Findings in `.oncebitten/baseline.json` and `.oncebitten/baseline.local.json` and findings a live exception in `.oncebitten/exceptions.toml` covers are dropped, by the same code the gate uses. A file outside a git repository, a file git ignores and a file under `.oncebitten/rules/` or `.oncebitten/rules.local/` get no diagnostics.
+Findings in `.oncebitten/baseline.json` and `.oncebitten/baseline.local.json` and findings a live exception in `.oncebitten/exceptions.toml` covers are dropped, by the same code the gate uses. More identical matches in a file than [the baseline allows](gate.md#more-matches-than-the-baseline-allows) are reported. A file outside a git repository, a file git ignores and a file under `.oncebitten/rules/` or `.oncebitten/rules.local/` get no diagnostics.
 
 Both read the rules, baseline and exceptions again for every file, so an edited rule or a new baseline entry applies on the next change.
 

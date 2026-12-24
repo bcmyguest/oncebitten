@@ -1,7 +1,7 @@
 //! `.oncebitten/baseline.json`: violations that predate the gate. A violation
 //! listed there is known and does not fail `oncebitten gate`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -27,10 +27,10 @@ pub struct Baseline {
     pub entries: BTreeSet<Entry>,
 }
 
-/// One known violation: the file and the SHA-256 of the matched text of an
-/// ast-grep finding, so two identical matches in one file share an entry. An
-/// entry without a path is a native entry an older oncebitten wrote; the gate
-/// ignores it.
+/// Known violations: the file, the SHA-256 of an ast-grep finding's `shape`, and
+/// how many matches of that shape the file held. oncebitten 0.9.0 and older
+/// hashed the text as matched and wrote no count (`known.rs` decides what those cover). An entry without
+/// a path is a native entry an older oncebitten wrote; the gate ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -39,6 +39,8 @@ pub struct Entry {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
 }
 
 pub fn path(repo: &Path) -> PathBuf {
@@ -86,18 +88,24 @@ fn is_local(entry: &Entry) -> bool {
     entry.rule.starts_with(LOCAL_PREFIX)
 }
 
-/// The baseline entry for a finding, or `None` for a finding that is never
+/// The baseline entry for a finding, without a count, or `None` for a finding that is never
 /// baselined: a diff or judge finding belongs to one change, and a native
 /// finding has no path or text to tell a known violation from a new one.
-pub fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
+fn entry(rule_id: &str, check: &Check, repo: &Path, finding: &Finding) -> Option<Entry> {
     match check {
         Check::AstGrep { .. } => Some(Entry {
             rule: rule_id.to_owned(),
             path: Some(relative(repo, finding.path.as_deref()?)),
-            sha256: Some(text_sha256(finding.text.as_deref()?)),
+            sha256: Some(text_sha256(&shape(finding.text.as_deref()?))),
+            count: None,
         }),
         Check::Native { .. } | Check::Diff { .. } | Check::Judge { .. } | Check::Steer(_) => None,
     }
+}
+
+/// `text` without the whitespace around each line, which reindenting changes.
+pub fn shape(text: &str) -> String {
+    text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
 }
 
 /// Entries with no path: native entries an older oncebitten wrote, which
@@ -107,8 +115,52 @@ pub fn ignored(baseline: &Baseline) -> impl Iterator<Item = &Entry> {
 }
 
 impl Baseline {
-    pub fn contains(&self, entry: &Entry) -> bool {
-        self.entries.contains(entry)
+    /// Whether oncebitten 0.9.0 or older wrote an entry of this file.
+    pub fn has_uncounted(&self) -> bool {
+        self.entries.iter().any(|entry| entry.count.is_none())
+    }
+
+    /// Whether a newer oncebitten wrote an entry of this file.
+    pub fn has_counted(&self) -> bool {
+        self.entries.iter().any(|entry| entry.count.is_some())
+    }
+
+    /// Adds the entries for one rule's findings, one per distinct match with its count.
+    pub fn record<'a>(
+        &mut self,
+        rule_id: &str,
+        check: &Check,
+        repo: &Path,
+        findings: impl IntoIterator<Item = &'a Finding>,
+    ) {
+        let mut counts: BTreeMap<Entry, usize> = BTreeMap::new();
+        for found in findings
+            .into_iter()
+            .filter_map(|finding| entry(rule_id, check, repo, finding))
+        {
+            *counts.entry(found).or_default() += 1;
+        }
+        self.entries
+            .extend(counts.into_iter().map(|(entry, count)| Entry {
+                count: Some(count),
+                ..entry
+            }));
+    }
+
+    /// The counts recorded for a rule on a file, by match hash. Of two entries for
+    /// one match, as a merge or a second file can leave, the higher count stands.
+    pub fn counts(&self, rule_id: &str, path: &str) -> BTreeMap<&str, Option<usize>> {
+        let mut counts: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+        for entry in &self.entries {
+            if entry.rule != rule_id || entry.path.as_deref() != Some(path) {
+                continue;
+            }
+            if let Some(sha) = entry.sha256.as_deref() {
+                let count = counts.entry(sha).or_default();
+                *count = (*count).max(entry.count);
+            }
+        }
+        counts
     }
 }
 
@@ -155,7 +207,18 @@ pub fn replace_rule(repo: &Path, rule_id: &str, entries: Vec<Entry>) -> Result<P
 /// Writes the local file and makes sure git ignores it.
 fn write_local(repo: &Path, baseline: &Baseline) -> Result<PathBuf> {
     crate::rules::ensure_local_ignored(repo)?;
-    write_file(&local_path(repo), baseline)
+    let path = local_path(repo);
+    let written = std::fs::metadata(&path).and_then(|file| file.modified());
+    let path = write_file(&path, baseline)?;
+    // The file's age dates the entries without a count (`known.rs`), so it must survive this write.
+    if let (true, Ok(written)) = (baseline.has_uncounted(), written) {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(written))
+            .with_context(|| format!("dating {}", path.display()))?;
+    }
+    Ok(path)
 }
 
 /// Moves the local file's entries for `local/<id>` into the shared file as
@@ -210,7 +273,7 @@ fn write_file(path: &Path, baseline: &Baseline) -> Result<PathBuf> {
 }
 
 /// `path` relative to `repo`, `/`-separated.
-fn relative(repo: &Path, path: &Path) -> String {
+pub fn relative(repo: &Path, path: &Path) -> String {
     path.strip_prefix(repo)
         .unwrap_or(path)
         .components()

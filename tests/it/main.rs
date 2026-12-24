@@ -4,6 +4,7 @@ mod support;
 
 mod approval;
 mod baseline_cli;
+mod baseline_counts;
 mod capture;
 mod capture_provenance;
 mod check_cli;
@@ -80,6 +81,7 @@ mod setup;
 mod signal;
 mod signal_harness;
 mod sources;
+mod spellings;
 mod stats_cli;
 mod steer;
 mod steer_checkout;
