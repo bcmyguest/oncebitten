@@ -75,3 +75,9 @@ for file in "$tmp/out"/*; do
     mv -f "$file" "$install_dir/"
 done
 echo "oncebitten installed to $install_dir" >&2
+if [ -z "${ONCEBITTEN_INSTALL_DIR:-}" ]; then
+    case ":$PATH:" in
+        *":$install_dir:"*) ;;
+        *) echo "not on your PATH yet; run this, and add it to your shell profile: export PATH=\"$install_dir:\$PATH\"" >&2 ;;
+    esac
+fi
