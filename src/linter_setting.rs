@@ -276,9 +276,14 @@ impl Edit {
         let example = match self.tested() {
             Ok(example) => example,
             Err(why) => {
-                if read(&path)? == self.after {
-                    write(&path, &self.before)?;
+                if read(&path)? != self.after {
+                    bail!(
+                        "{why:#}; {} changed during the test, so it keeps the setting: take it \
+                         out by hand",
+                        self.file
+                    );
                 }
+                write(&path, &self.before)?;
                 let why = format!("{why:#}; {} is what it was", self.file);
                 return Ok(self.paste(why).lines());
             }

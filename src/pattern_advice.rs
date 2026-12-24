@@ -189,6 +189,16 @@ impl Setting {
                     object.as_str()?,
                     property.as_str()?
                 )),
+                [("name", module)] => Some(format!(
+                    "it flags every import and re-export from {}, whatever it takes",
+                    module.as_str()?
+                )),
+                [("name", module), ("importNames", names)] => Some(format!(
+                    "it flags every import and re-export of {} from {}, `import *` and lines that \
+                     take more names too",
+                    names.get(0)?.as_str()?,
+                    module.as_str()?
+                )),
                 _ => None,
             },
         }

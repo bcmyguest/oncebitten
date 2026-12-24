@@ -217,6 +217,27 @@ fn each_javascript_pattern_gets_the_narrowest_rule() {
     }
 }
 
+#[test]
+fn an_import_ban_says_what_else_it_flags() {
+    let reach = |pattern| setting("javascript", pattern, None).unwrap().reach();
+    for (pattern, wanted) in [
+        (
+            "import { $A } from 'lodash'",
+            "it flags every import and re-export from lodash, whatever it takes",
+        ),
+        (
+            "import 'lodash'",
+            "it flags every import and re-export from lodash, whatever it takes",
+        ),
+        (
+            "import { get } from 'lodash'",
+            "it flags every import and re-export of get from lodash, `import *` and lines that take more names too",
+        ),
+    ] {
+        assert_eq!(reach(pattern).as_deref(), Some(wanted), "{pattern}");
+    }
+}
+
 /// A stand-in linter: it finds `time.time()` in a text, and the places in `app.py`,
 /// once `pyproject.toml` bans the name.
 #[cfg(unix)]
@@ -394,6 +415,18 @@ echo '[]'
         let why = "ruff could not read your fixed example: Expected an expression";
         assert!(shown.contains(why), "{}", both(&output));
         assert_eq!(project.pyproject(), PYPROJECT);
+    }
+
+    #[test]
+    fn a_file_that_changes_during_the_test_is_kept_and_named() {
+        let edits = "case \"$*\" in *--stdin-filename*) grep -q banned-api pyproject.toml && echo '# mine' >>pyproject.toml ;; esac\n";
+        let blind = RUFF.replace("1*time", "2*time");
+        let project = drafted(&blind.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{edits}"), 1));
+        let output = project.run_with_yes();
+        let why = "pyproject.toml changed during the test, so it keeps the setting";
+        assert_eq!(code(&output), 2, "{}", both(&output));
+        assert!(stderr(&output).contains(why), "{}", both(&output));
+        assert!(project.pyproject().contains("# mine"));
     }
 
     #[test]
