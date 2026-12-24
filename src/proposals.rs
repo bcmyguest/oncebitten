@@ -601,7 +601,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
         );
     }
     let needs_proof = crate::gate::needs_proof(&rule.check);
-    match proof::validity_under(&rule, None, runtime) {
+    match proof::validity_under(&rule, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
         Validity::Missing => {
@@ -630,8 +630,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
     let check = rule::load_rule(&dir).map(|active| {
-        let proven =
-            !needs_proof || proof::validity_under(&active, None, runtime) == Validity::Valid;
+        let proven = !needs_proof || proof::validity_under(&active, runtime) == Validity::Valid;
         (active.status, proven)
     });
     if !matches!(check, Ok((Status::Active, true))) {

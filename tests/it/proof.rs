@@ -155,7 +155,7 @@ fn local_backend_proof_is_not_proven_when_openshell_is_required() {
     let (_root, dir) = utcnow_dir();
     write_proof(&dir, |proof| proof.backend = "local".to_owned());
     let rule = load_rule(&dir).unwrap();
-    let validity = proof::validity_under(&rule, None, Runtime::Openshell);
+    let validity = proof::validity_under(&rule, Runtime::Openshell);
     assert!(matches!(validity, Validity::NotProven(ref r) if r.contains("local")));
 }
 
@@ -493,22 +493,32 @@ fn cli_replay_stale_exits_2_when_a_rule_could_not_run() {
 }
 
 #[test]
-fn validity_with_a_checker_compares_the_recorded_hash() {
-    let (_root, dir) = utcnow_dir();
+fn an_openshell_proof_outlives_the_checker_that_made_it() {
+    let repo = Repo::new();
+    let dir = repo.add_example("py-utcnow", "active");
     let rule = load_rule(&dir).unwrap();
     proof::replay_rule(&rule, &checker(), &LocalRunner, BackendKind::OpenShell);
-    let other = _root.path().join("other-checker");
-    fs::write(&other, "not the checker").unwrap();
+    let mut old = proof::read(&dir).unwrap().unwrap();
+    old.checker_version = "0.8.3".to_owned();
+    old.checker_sha256 = "0".repeat(64);
+    proof::write(&dir, &old).unwrap();
+    assert_eq!(code(&repo.run(&["rules", "sync"], &[])), 0);
+    repo.commit_all("base");
 
-    assert_eq!(
-        proof::validity_with(&rule, Some(&checker())),
-        Validity::Valid
+    let gate = |repo: &Repo| repo.run(&["gate", "pr", "--base", "HEAD"], &[]);
+    assert_eq!(code(&gate(&repo)), 0, "{}", both(&gate(&repo)));
+
+    // The rerun, not the recorded checker, decides whether the rule still works.
+    repo.write(".oncebitten/rules/py-utcnow/fixtures/bad.py", "x = 1\n");
+    old.dir_sha256 = proof::dir_hash(&dir).unwrap();
+    proof::write(&dir, &old).unwrap();
+    let output = gate(&repo);
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    assert!(
+        both(&output).contains("rerun of its fixtures"),
+        "{}",
+        both(&output)
     );
-    assert!(matches!(
-        proof::validity_with(&rule, Some(&other)),
-        Validity::Stale(ref reason) if reason.contains("checker")
-    ));
-    assert_eq!(proof::validity_with(&rule, None), Validity::Valid);
 }
 
 #[test]

@@ -150,33 +150,11 @@ pub fn write(dir: &Path, proof: &Proof) -> Result<PathBuf> {
 
 /// Whether the rule directory carries a proof that still stands.
 pub fn validity(rule: &Rule) -> Validity {
-    validity_with(rule, None)
+    validity_under(rule, Runtime::default())
 }
 
-/// The checker binary this process can compare a proof against: the
-/// `oncebitten-checker` beside the running binary. `None` for a steer rule,
-/// whose proof the gate re-checks by replaying, and when that file is absent,
-/// as in CI without the musl checker.
-pub fn local_checker(rule: &Rule) -> Option<PathBuf> {
-    if matches!(rule.check, Check::Steer(_)) {
-        return None;
-    }
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.with_file_name(format!(
-        "oncebitten-checker{}",
-        std::env::consts::EXE_SUFFIX
-    )))
-    .filter(|path| path.is_file())
-}
-
-/// Like [`validity`], and with a `checker` an OpenShell proof must record that
-/// checker's hash.
-pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
-    validity_under(rule, checker, Runtime::default())
-}
-
-/// Like [`validity_with`], under a `sandbox.runtime`: `openshell` refuses local proofs.
-pub fn validity_under(rule: &Rule, checker: Option<&Path>, runtime: Runtime) -> Validity {
+/// Like [`validity`], under a `sandbox.runtime`: `openshell` refuses local proofs.
+pub fn validity_under(rule: &Rule, runtime: Runtime) -> Validity {
     let dir = rule_dir(rule);
     let proof = match read(dir) {
         Ok(Some(proof)) => proof,
@@ -206,22 +184,9 @@ pub fn validity_under(rule: &Rule, checker: Option<&Path>, runtime: Runtime) -> 
         return Validity::Stale(format!("proof names rule `{}`", proof.rule));
     }
     match dir_hash(dir) {
-        Ok(hash) if hash == proof.dir_sha256 => {}
-        Ok(_) => return Validity::Stale("the rule directory changed since the replay".to_owned()),
-        Err(error) => return Validity::NotProven(format!("hashing the rule directory: {error:#}")),
-    }
-    // A local proof comes from another machine's build, so its checker hash is only a record.
-    let compared = proof.backend == OPENSHELL && !proof.checker_sha256.is_empty();
-    let Some(checker) = checker.filter(|_| compared) else {
-        return Validity::Valid;
-    };
-    match file_sha256(checker) {
-        Ok(hash) if hash == proof.checker_sha256 => Validity::Valid,
-        Ok(_) => Validity::Stale(format!(
-            "the replay used another checker than {}",
-            checker.display()
-        )),
-        Err(error) => Validity::NotProven(format!("hashing the checker: {error:#}")),
+        Ok(hash) if hash == proof.dir_sha256 => Validity::Valid,
+        Ok(_) => Validity::Stale("the rule directory changed since the replay".to_owned()),
+        Err(error) => Validity::NotProven(format!("hashing the rule directory: {error:#}")),
     }
 }
 
@@ -237,7 +202,7 @@ pub fn needing_replay(rules: &[Resolved], runtime: Runtime) -> Vec<&Resolved> {
                     resolved.rule.check,
                     Check::Native { .. } | Check::Judge { .. }
                 )
-                && validity_under(&resolved.rule, None, runtime) != Validity::Valid
+                && validity_under(&resolved.rule, runtime) != Validity::Valid
         })
         .collect()
 }

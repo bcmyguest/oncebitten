@@ -204,12 +204,8 @@ fn a_local_proof_stands_unless_the_runtime_is_openshell() {
     assert_eq!(replayed.written, Some(dir.join(PROOF_FILE)));
     assert_eq!(proof::read(&dir).unwrap().unwrap().backend, "local");
     assert_eq!(proof::validity(&rule), Validity::Valid);
-    // Another machine's checker has another hash; the local proof still stands.
-    let other = dir.parent().unwrap().join("other-checker");
-    fs::write(&other, "not the checker").unwrap();
-    assert_eq!(proof::validity_with(&rule, Some(&other)), Validity::Valid);
     assert!(matches!(
-        proof::validity_under(&rule, None, Runtime::Openshell),
+        proof::validity_under(&rule, Runtime::Openshell),
         Validity::NotProven(ref r) if r.contains("sandbox.runtime = \"openshell\"")
     ));
 }
