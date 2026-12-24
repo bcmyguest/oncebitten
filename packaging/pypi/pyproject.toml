@@ -8,7 +8,7 @@ build-backend = "maturin"
 
 [project]
 name = "oncebitten"
-description = "Turns repeated agent mistakes into git-enforced rules"
+description = "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push"
 readme = "../../README.md"
 license = "Apache-2.0"
 requires-python = ">=3.8"
@@ -20,7 +20,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://bcmyguest.github.io/oncebitten/"
+Homepage = "https://oncebitten.dev/"
 Repository = "https://github.com/bcmyguest/oncebitten"
 
 [tool.maturin]

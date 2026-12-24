@@ -230,7 +230,7 @@ A second run finds nothing to remove. Exit 0 when done or declined, 1 when somet
 
 Then remove the package the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
 
-Removed the package first? Pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run the command. A hook entry at `rev: v0.8.3` or older only says that `oncebitten` was not found.
+Removed the package first? Pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run the command. A hook entry whose `rev` is v0.8.3 or older only says that `oncebitten` was not found.
 
 ## From source
 

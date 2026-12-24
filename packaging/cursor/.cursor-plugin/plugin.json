@@ -1,6 +1,6 @@
 {
   "name": "oncebitten",
   "version": "0.8.3",
-  "description": "Records prompts and tool outcomes so repeated agent mistakes can be turned into rules.",
+  "description": "Records corrections and repeated mistakes to draft rules from. With the command line installed, `oncebitten setup` adds the hook for rules that refuse a command.",
   "hooks": "./hooks/hooks.json"
 }

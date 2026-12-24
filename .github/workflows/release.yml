@@ -132,7 +132,7 @@ jobs:
 
             ---
 
-            Install: `uvx oncebitten`, `npx oncebitten`, or `curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/${{ needs.gate.outputs.tag }}/install.sh | sh`. See https://bcmyguest.github.io/oncebitten/install/.
+            Install: `uvx oncebitten`, `npx oncebitten`, or `curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/${{ needs.gate.outputs.tag }}/install.sh | sh`. See https://oncebitten.dev/docs/install/.
 
   verify:
     name: Verify the published packages

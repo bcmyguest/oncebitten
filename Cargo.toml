@@ -2,7 +2,7 @@
 name = "oncebitten"
 version = "0.8.3"
 edition = "2021"
-description = "Turns repeated agent mistakes into git-enforced rules"
+description = "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push"
 license = "Apache-2.0"
 repository = "https://github.com/bcmyguest/oncebitten"
 readme = "README.md"
