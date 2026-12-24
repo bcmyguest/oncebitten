@@ -8,7 +8,7 @@ use std::process::Output;
 
 use anyhow::{bail, Result};
 use oncebitten::config;
-use oncebitten::forge::{Forge, MergedPr, NewPr, Pr, PrText};
+use oncebitten::forge::{Forge, MergedPr, NewPr, Pr, PrText, CLOSED_FETCH_CAP};
 use oncebitten::store::{FixRun, Store};
 use oncebitten::suggest::fixes::{self, MAX_INPUT_BYTES, WEEK_MS};
 use serde_json::json;
@@ -23,6 +23,8 @@ struct Bench {
     repo: Repo,
     gh: FakeForge,
     host: FakeHost,
+    /// What `gh` answers when asked for the merged pull requests.
+    merged: String,
 }
 
 impl Bench {
@@ -50,8 +52,10 @@ impl Bench {
             {"number": 3, "title": "fix: stop the crash", "body": "A missing file \u{1b}[2Jcrashed it.", "mergedAt": "2026-03-03T00:00:00Z", "mergeCommit": {"oid": merged}},
         ]);
         gh.set("reply", DIFF);
-        gh.set("reply.0", &prs.to_string());
+        let merged = prs.to_string();
+        gh.set("reply.0", &merged);
         Bench {
+            merged,
             repo,
             gh,
             host: FakeHost::new(),
@@ -246,7 +250,9 @@ fn a_run_queues_warnings_from_the_pull_requests_it_read_once_a_week() {
     );
     let next = bench.run(&["--yes"]);
     assert!(stdout(&next).contains("nothing to read"), "{}", both(&next));
-    assert!(bench.gh.calls()[calls].contains(&"merged:>=2026-03-03T00:00:00Z".to_owned()));
+    assert!(bench.gh.calls()[calls]
+        .iter()
+        .any(|arg| arg.starts_with("merged:2026-03-03T00:00:00Z..")));
     assert_eq!(bench.host.call_count(), 1);
 }
 
@@ -265,6 +271,63 @@ fn a_spent_day_stops_the_run() {
     assert_eq!(code(&output), 2, "{}", both(&output));
     assert!(stderr(&output).contains("max_per_day"), "{}", both(&output));
     assert_eq!(bench.host.call_count(), 0);
+}
+
+#[test]
+fn a_second_run_at_the_same_time_sends_nothing() {
+    let bench = Bench::new(ON);
+    let store = Store::open(&bench.db()).unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let lock = "suggest-fixes:https://github.com/acme/widgets.git";
+    assert!(store.try_lock_triage(lock, now, WEEK_MS).unwrap());
+
+    let output = bench.run(&["--yes"]);
+
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    assert!(stderr(&output).contains("another run"), "{}", both(&output));
+    assert_eq!(bench.host.call_count(), 0);
+    assert_eq!(store.triage_runs_since(0).unwrap(), 0);
+
+    store.unlock_triage(lock).unwrap();
+    bench.gh.set("reply.2", &bench.merged);
+    bench.host.reply_with(json!([]));
+    let output = bench.run(&["--yes"]);
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        store.try_lock_triage(lock, now, WEEK_MS).unwrap(),
+        "a finished run gives the lock back"
+    );
+}
+
+#[test]
+fn more_merges_than_one_search_returns_are_read_in_halves() {
+    let bench = Bench::new("");
+    let many: Vec<_> = (0..CLOSED_FETCH_CAP)
+        .map(|n| json!({"number": n + 10, "title": "feat: x", "body": "", "mergedAt": "2026-03-04T00:00:00Z", "mergeCommit": null}))
+        .collect();
+    bench.gh.set("reply.0", &json!(many).to_string());
+    bench.gh.set("reply.1", &bench.merged);
+    bench.gh.set("reply.2", "[]");
+
+    let output = bench.run(&["--dry-run"]);
+
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    assert!(
+        stdout(&output).contains("reads 1 fix pull request(s)"),
+        "{}",
+        both(&output)
+    );
+    let calls = bench.gh.calls();
+    let ranges: Vec<(&str, &str)> = calls[..3]
+        .iter()
+        .map(|call| {
+            let search = call.iter().find_map(|arg| arg.strip_prefix("merged:"));
+            search.unwrap().split_once("..").unwrap()
+        })
+        .collect();
+    assert_eq!(ranges[1].0, ranges[0].0);
+    assert_eq!(ranges[2].1, ranges[0].1);
+    assert!(ranges[1].1 < ranges[2].0, "{ranges:?}");
 }
 
 #[test]

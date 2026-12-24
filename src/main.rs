@@ -1331,7 +1331,7 @@ fn run_suggest_fixes(host: Option<&str>, dry_run: bool, yes: bool) -> Result<()>
         run.merged_ms
     });
     let since = harvest::search_bound(from_ms)?;
-    let mut prs = fixes::fixes(backend.merged_prs(&since)?);
+    let mut prs = fixes::fixes(backend.merged_prs(from_ms, now)?);
     prs.retain(|pr| last.is_none_or(|run| (pr.merged_ms, pr.number) > (run.merged_ms, run.pr)));
     let batch = fixes::gather(&repo, backend.as_ref(), prs, &loaded.config.corrections)?;
     let Some(newest) = batch.read.last() else {
@@ -1392,52 +1392,66 @@ fn run_suggest_fixes(host: Option<&str>, dry_run: bool, yes: bool) -> Result<()>
             return Ok(());
         }
     }
-    let run = format!("suggest-fixes:{now}");
-    let Some(claim) = store.claim_triage_run(&run, Some(host.as_str()), now, day, max_per_day)?
-    else {
-        anyhow::bail!(
-            "the day's {max_per_day} runs are used (triage.max_per_day); try again tomorrow"
-        );
-    };
-    let captured = match triage::run::ProcessRunner.run(&inv, &repo, suggest::DEFAULT_TIMEOUT) {
-        Ok(captured) => captured,
-        Err(error) => {
-            if matches!(error, RunError::Missing(_) | RunError::Spawn(_)) {
-                store.set_triage_outcome(claim, store::TriageOutcome::SpawnFailed)?;
-            }
-            anyhow::bail!("{error}");
+    let send = || -> Result<()> {
+        if store.fix_run(&source)? != last {
+            anyhow::bail!("another run has just read these pull requests; nothing sent");
         }
-    };
-    let (parsed, invalid) = suggest::parse(&inv, &captured, &repo, focus)?;
-    for line in &invalid {
-        eprintln!("invalid candidate {line}");
-    }
-    let mut candidates = Vec::new();
-    for candidate in parsed.into_iter().take(fixes::MAX_DRAFTS) {
-        let id = candidate.draft.id.clone();
-        match fixes::checked(candidate, &batch) {
-            Ok(candidate) => candidates.push(candidate),
+        let run = format!("suggest-fixes:{now}");
+        let Some(claim) =
+            store.claim_triage_run(&run, Some(host.as_str()), now, day, max_per_day)?
+        else {
+            anyhow::bail!(
+                "the day's {max_per_day} runs are used (triage.max_per_day); try again tomorrow"
+            );
+        };
+        let captured = match triage::run::ProcessRunner.run(&inv, &repo, suggest::DEFAULT_TIMEOUT) {
+            Ok(captured) => captured,
             Err(error) => {
-                eprintln!(
-                    "invalid candidate {}",
-                    review_agent::plain(&format!("{id}: {error:#}"))
-                );
+                if matches!(error, RunError::Missing(_) | RunError::Spawn(_)) {
+                    store.set_triage_outcome(claim, store::TriageOutcome::SpawnFailed)?;
+                }
+                anyhow::bail!("{error}");
+            }
+        };
+        let (parsed, invalid) = suggest::parse(&inv, &captured, &repo, focus)?;
+        for line in &invalid {
+            eprintln!("invalid candidate {line}");
+        }
+        let mut candidates = Vec::new();
+        for candidate in parsed.into_iter().take(fixes::MAX_DRAFTS) {
+            let id = candidate.draft.id.clone();
+            match fixes::checked(candidate, &batch) {
+                Ok(candidate) => candidates.push(candidate),
+                Err(error) => {
+                    eprintln!(
+                        "invalid candidate {}",
+                        review_agent::plain(&format!("{id}: {error:#}"))
+                    );
+                }
             }
         }
+        if candidates.is_empty() {
+            println!("nothing worth a rule in these pull requests");
+        } else {
+            queue_candidates(&store, &inputs, &repo, &candidates, &rules)?;
+        }
+        store.set_fix_run(
+            &source,
+            &store::FixRun {
+                ts: now,
+                merged_ms: newest.merged_ms,
+                pr: newest.number,
+            },
+        )
+    };
+    let lock = format!("suggest-fixes:{source}");
+    if !store.try_lock_triage(&lock, now_millis()?, proposals::TRIAGE_LOCK_STALE_MS)? {
+        anyhow::bail!("another run is reading the fixes of this repository; nothing sent");
     }
-    if candidates.is_empty() {
-        println!("nothing worth a rule in these pull requests");
-    } else {
-        queue_candidates(&store, &inputs, &repo, &candidates, &rules)?;
-    }
-    store.set_fix_run(
-        &source,
-        &store::FixRun {
-            ts: now,
-            merged_ms: newest.merged_ms,
-            pr: newest.number,
-        },
-    )
+    let done = send();
+    let unlocked = store.unlock_triage(&lock);
+    done?;
+    unlocked
 }
 
 /// Reviewer comments of the five newest pull requests closed in the last 90 days.

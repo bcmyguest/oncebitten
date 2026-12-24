@@ -7,6 +7,8 @@ use std::process::Command;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::harvest::search_bound;
+
 const CONFIG_KEY: &str = "forge";
 const GITHUB_HOST: &str = "github.com";
 const GITLAB_HOST_MARK: &str = "gitlab";
@@ -26,6 +28,7 @@ const GH_REVIEW_ENDPOINTS: [&str; 3] = [
 /// `closed_prs` asks for this many pull requests and fails when it gets them
 /// all, rather than drop the oldest.
 pub const CLOSED_FETCH_CAP: usize = 1000;
+const SECOND_MS: i64 = 1000;
 /// Projects each comment to the fields `ReviewComment` reads, one JSON object
 /// per line, so the rest of the payload never reaches oncebitten.
 const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), \
@@ -153,9 +156,9 @@ pub trait Forge {
         let _ = since;
         bail!("listing closed pull requests is implemented for GitHub (`gh`) only")
     }
-    /// Every pull request merged at or after `since`, as `closed_prs` takes it.
-    fn merged_prs(&self, since: &str) -> Result<Vec<MergedPr>> {
-        let _ = since;
+    /// Every pull request merged from `from_ms` to `to_ms`, both in whole seconds.
+    fn merged_prs(&self, from_ms: i64, to_ms: i64) -> Result<Vec<MergedPr>> {
+        let _ = (from_ms, to_ms);
         bail!("listing merged pull requests is implemented for GitHub (`gh`) only")
     }
     /// The unified diff of pull request `number`.
@@ -457,8 +460,9 @@ impl Forge for GitHub {
             .collect()
     }
 
-    fn merged_prs(&self, since: &str) -> Result<Vec<MergedPr>> {
-        let search = format!("merged:>={since}");
+    fn merged_prs(&self, from_ms: i64, to_ms: i64) -> Result<Vec<MergedPr>> {
+        let (first, last) = (search_bound(from_ms)?, search_bound(to_ms)?);
+        let search = format!("merged:{first}..{last}");
         let cap = CLOSED_FETCH_CAP.to_string();
         let text = self.0.run(&[
             "pr",
@@ -474,7 +478,14 @@ impl Forge for GitHub {
         ])?;
         let prs: Vec<GhMerged> = serde_json::from_str(&text).context("parsing gh pr list")?;
         if prs.len() >= CLOSED_FETCH_CAP {
-            bail!("{CLOSED_FETCH_CAP} or more pull requests merged since {since}");
+            // GitHub returns no more than this for one search, so search each half.
+            if to_ms - from_ms < 2 * SECOND_MS {
+                bail!("{CLOSED_FETCH_CAP} or more pull requests merged at {first}");
+            }
+            let middle = from_ms + (to_ms - from_ms) / 2;
+            let mut halves = self.merged_prs(from_ms, middle)?;
+            halves.extend(self.merged_prs(middle + SECOND_MS, to_ms)?);
+            return Ok(halves);
         }
         prs.into_iter()
             .map(|pr| {
