@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Walks a stranger's first run on a clean machine and prints the time of each
-# step: install, setup, draft a rule, accept it, break it, see it blocked.
+# step: install, setup, draft a rule, accept it, break it, see it blocked, then
+# uninstall in both orders and push again.
 #
 #   scripts/first-run.sh <dir>             runs itself in a fresh ubuntu:24.04 container
 #   scripts/first-run.sh --inside <dir>    the walk itself, inside that container
@@ -108,5 +109,49 @@ step "push the mistake: refused" 1 git push origin main
 shows "no-utcnow: mistake.py:3"
 [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD~1)" ] || fail "the mistake reached the remote"
 
+walked=$(($(now_ms) - started))
+
+gone() {
+    rm "$HOME/.local/bin/oncebitten" "$HOME/.local/bin/oncebitten-checker"
+    hash -r
+}
+back() { ONCEBITTEN_RELEASE_URL="file://$work/releases" sh "$root/install.sh" >/dev/null; }
+
+gone
+step "package removed first: the push says why" 1 git push origin main
+shows "oncebitten is no longer installed"
+unhook="$(sed -n "s/.*remove this hook: \(rm .*\)/\1/p" <<<"$out")"
+[ -n "$unhook" ] || fail "the push named no command"
+step "remove that hook without oncebitten" 0 sh -c "$unhook"
+step "push again" 0 git push origin main
+back
+step "undo the rest" 0 oncebitten setup --remove --yes
+! grep -q oncebitten "$HOME/.claude/settings.json" || fail "an agent hook is left"
+[ -f .oncebitten/rules.local/no-utcnow/rule.toml ] || fail "the rule is gone"
+step "undo twice" 0 oncebitten setup --remove --yes
+shows "nothing to remove"
+
+# With a hook runner and a hook the person already had.
+apt-get install -qq -y pre-commit >/dev/null 2>&1 || fail "cannot install pre-commit"
+git init -q "$work/second"
+cd "$work/second"
+git init -q --bare "$work/second.git"
+git remote add origin "$work/second.git"
+printf '#!/bin/sh\ncat >/dev/null\necho my own hook\n' >.git/hooks/pre-push
+chmod +x .git/hooks/pre-push
+cp .git/hooks/pre-push "$work/own-hook"
+echo a >a && save init
+step "setup beside your own hook" 0 oncebitten setup --yes
+save "add the gate"
+step "push: both run" 0 git push origin main
+shows "my own hook"
+shows "oncebitten gate"
+step "undo setup" 0 oncebitten setup --remove --yes
+gone
+save "remove the gate"
+step "push without oncebitten" 0 git push origin main
+shows "my own hook"
+cmp .git/hooks/pre-push "$work/own-hook" || fail "the earlier hook changed"
+
 printf '\nfirst run passed in %d ms, without the time a person takes to read and type\n%s' \
-    $(($(now_ms) - started)) "$times"
+    "$walked" "$times"

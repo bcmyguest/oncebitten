@@ -29,7 +29,7 @@ The hook, in this repository's [`.pre-commit-hooks.yaml`](../.pre-commit-hooks.y
 
 It uses `language: rust`. On first use pre-commit clones this repository and runs `cargo install --bins --root <env> --path .` in it, which builds `oncebitten` and `oncebitten-checker` into a cached environment (source: `pre_commit/languages/rust.py`, read in pre-commit 4.6.0). It uses the `cargo` on `PATH`, or installs rustup when there is none. The build compiles tree-sitter grammars, so it needs a C compiler. `language: rust` works for anyone with a Rust toolchain or network access.
 
-`oncebitten-gate-system` is the same hook with `language: system`: it runs the `oncebitten` on `PATH` and builds nothing. Install the binary first with `install.sh` or `install.ps1` (see [install.md](install.md)), at a version that matches `rev`.
+`oncebitten-gate-system` runs the `oncebitten` on `PATH` and builds nothing. Install the binary first with `install.sh` or `install.ps1` (see [install.md](install.md)), at a version that matches `rev`. It is a small `sh` script (`language: script`): when `oncebitten` is gone it still refuses the push, and says how to install it again or which file to edit. Git for Windows brings the `sh` for a push; `prek run` or `pre-commit run` from PowerShell needs `sh` on `PATH`.
 
 Checked by running `pre-commit try-repo <this repo> oncebitten-gate --hook-stage pre-push --from-ref <a> --to-ref <b>` with pre-commit 4.6.0 on Linux.
 

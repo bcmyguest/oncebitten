@@ -210,6 +210,28 @@ repos:
 
 The templates in `templates/` install a pinned release with `install.sh`. The pre-commit hook `oncebitten-gate-system` runs the installed binary; `oncebitten-gate` builds from source instead (see [gate.md](gate.md)).
 
+## Uninstall
+
+```sh
+oncebitten setup --remove [--dry-run] [--yes]
+```
+
+Run it in each repository you set up, then remove the package. It prints what it will take out and asks once:
+
+| Part | What `--remove` does |
+| --- | --- |
+| Push hook | Deletes the hook that `setup` wrote. A hook that prek or pre-commit installed goes when no other hook is configured, or when `setup` installed it and no other hook names the pre-push stage; the hook you had before (`pre-push.legacy`) comes back. All worktrees of a repository share this hook. Otherwise it stays, with a line that says so. |
+| Gate entry | Takes this repository's entry out of `.pre-commit-config.yaml`, other lines unchanged, and deletes the file when nothing else is in it (it keeps `repos: []` when another pre-commit hook still reads the file). Commit the change: it turns the push check off for everybody who pulls it. |
+| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. |
+| Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
+| Stays | Rules and settings in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
+
+A second run finds nothing to remove. Exit 0 when done or declined, 1 when something is left for you or failed, 2 on a refusal or an error.
+
+Then remove the package the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
+
+Removed the package first? Pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run the command. A hook entry at `rev: v0.8.3` or older only says that `oncebitten` was not found.
+
 ## From source
 
 ```sh
