@@ -43,6 +43,7 @@ pub mod post_edit;
 pub mod precision;
 pub mod proof;
 pub mod proposals;
+pub mod reaction;
 pub mod redact;
 pub mod registry;
 pub mod replay;

@@ -57,6 +57,8 @@ pub const DEFAULT_CORRECTION_LEXICON: &[&str] = &[
     "as i said",
     "i asked you",
     "i didn't ask",
+    "you should not have",
+    "you shouldn't have",
     "why did you",
     "why didn't you",
     "you forgot",
@@ -361,7 +363,7 @@ fn is_hex(token: &str) -> bool {
     digits.len() >= 7 && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn normalize_apostrophes(text: &str) -> String {
+pub(crate) fn normalize_apostrophes(text: &str) -> String {
     text.replace('\u{2019}', "'")
 }
 
