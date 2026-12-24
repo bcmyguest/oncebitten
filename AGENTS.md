@@ -46,6 +46,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/baseline.rs`: `.oncebitten/baseline.json` and the gitignored `baseline.local.json` (entries of `local/` rules) entries, matching, reading (union outside CI) and writing. `gate::current_baseline` backs `baseline update`.
 - `src/exceptions.rs`: `.oncebitten/exceptions.toml`: parsing, expiry, matching findings, appending entries. Applied by `check`, `gate` and `baseline update`.
 - `src/lifecycle.rs`: `rules retire` and `rules rollback`: in-place `rule.toml` status edits for project and local rules.
+- `src/starter.rs`: the in-process scan `setup` ends with: which shipped starter rules fit the tracked files and what they find, within 3 seconds.
 - `src/setup.rs`: `oncebitten setup`: host detection (also used by `doctor`), plugin records per host, the hook plan (the `hooks install` code run on a scratch copy), the `.pre-commit-config.yaml` gate merge and the pre-push install step. `src/main.rs` `run_setup` prints the plan, asks once and applies it. `tests/it/setup.rs` covers it with a fake HOME and stub binaries on `PATH`; `docs/install.md#setup` has the behavior.
 - `src/init.rs`: `oncebitten init` tool detection, preset choice, config merge and personal-mode exclude line. `tests/it/init.rs` covers it.
 - `src/doctor.rs`: `oncebitten doctor` read-only checks. Reuses the config, lockfile, rule, proof, exception, hook and store loaders.
