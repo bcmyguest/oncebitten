@@ -27,6 +27,7 @@ use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
 use oncebitten::init;
 use oncebitten::lifecycle;
+use oncebitten::pipe;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
@@ -36,8 +37,8 @@ use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
 use oncebitten::review_draft;
 use oncebitten::reviews;
-use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
+use oncebitten::rule::{self, Check};
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
@@ -546,6 +547,7 @@ enum ConfigAction {
 }
 
 fn main() -> Result<()> {
+    pipe::exit_quietly_when_closed();
     let cli = Cli::parse();
     match cli.command {
         Command::Capture { host } => {
@@ -1050,8 +1052,16 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let row = proposals::find(&store, &queued.proposal)?;
     println!("{}", approval::preview(&row, blocks_command)?);
     let flag = if blocks_command { " --deny" } else { "" };
-    println!("tested: finds the bad example, leaves the fixed one alone");
-    println!("not active yet; show it to the user, and when they agree run:");
+    if row.proven {
+        println!("tested: finds the bad example, leaves the fixed one alone");
+        println!("not active yet; show it to the user, and when they agree run:");
+    } else {
+        let dir = row.dir.context("the draft names no rule directory")?;
+        let runtime = config::runtime_at(&inputs.vars, &inputs.cwd)?;
+        let fix = proposals::proof_fix(&rule::load_rule(&dir)?, &dir, runtime);
+        println!("not ready, accept refuses it without a proof: {fix}");
+        println!("then show it to the user, and when they agree run:");
+    }
     println!("  oncebitten proposals accept {}{flag}", queued.proposal);
     Ok(())
 }

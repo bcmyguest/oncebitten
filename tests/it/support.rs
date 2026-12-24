@@ -166,6 +166,36 @@ impl Repo {
         env: &[(&str, &str)],
         input: Option<&str>,
     ) -> Output {
+        let mut command = self.command(cwd, args, env);
+        match input {
+            None => command.output().unwrap(),
+            Some(input) => {
+                let mut child = command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+                child.wait_with_output().unwrap()
+            }
+        }
+    }
+
+    /// Runs oncebitten with nobody reading its stdout, as `| head` leaves it.
+    pub fn run_unread(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = self.command(&self.project(), args, env);
+        command.stdout(writer).output().unwrap()
+    }
+
+    fn command(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut command = Command::new(env!("CARGO_BIN_EXE_oncebitten"));
         command
@@ -188,24 +218,7 @@ impl Repo {
         for (name, value) in env {
             command.env(name, value);
         }
-        match input {
-            None => command.output().unwrap(),
-            Some(input) => {
-                let mut child = command
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(input.as_bytes())
-                    .unwrap();
-                child.wait_with_output().unwrap()
-            }
-        }
+        command
     }
 }
 

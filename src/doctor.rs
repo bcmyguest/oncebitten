@@ -48,7 +48,7 @@ const GATE_HOOK_IDS: [&str; 3] = [
 /// Tokens that precede the program name in `uvx oncebitten` or `cargo run --bin oncebitten`.
 const LAUNCHERS: [&str; 4] = ["uvx", "npx", "run", "--bin"];
 const OPENSHELL: &str = "openshell";
-const OPENSHELL_INSTALL: &str =
+pub const OPENSHELL_INSTALL: &str =
     "curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/main/install.sh | sh \
      (https://docs.nvidia.com/openshell/latest/about/installation)";
 /// Printed when `sandbox.runtime = "openshell"` and a draft finds no CLI.
@@ -466,7 +466,7 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) ->
         }
         let check = format!("proof {}", entry.id);
         let fix = format!("run oncebitten replay {} and commit proof.json", entry.id);
-        let validity = gate::proof_validity(&entry.rule, runtime);
+        let validity = gate::proof_validity(entry, runtime);
         replay_needed |= validity != Validity::Valid;
         match validity {
             Validity::Valid => lines.push(ok(check, "valid")),
