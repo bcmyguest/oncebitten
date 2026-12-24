@@ -9,7 +9,7 @@ use anyhow::Result;
 
 use super::{plan_push, push_paths, PushStep};
 use crate::approval;
-use crate::config::{Inputs, Platform};
+use crate::config::{self, Inputs, Platform};
 use crate::sources;
 use crate::store::{self, Store};
 
@@ -23,7 +23,8 @@ const VENV_FILE: &str = "pyvenv.cfg";
 /// Where cargo lists what it installed, beside its `bin`.
 const CARGO_FILE: &str = ".crates.toml";
 const NPM_CACHE_VAR: &str = "ONCEBITTEN_CACHE_DIR";
-const NPM_CACHE_NAMES: [&str; 2] = ["oncebitten", "cache"];
+/// What PowerShell reads as a single quote.
+const POWERSHELL_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
 
 /// Repositories in the store, other than the one at `root`, whose push still runs the gate.
 pub fn other_repos(inputs: &Inputs, root: Option<&Path>) -> Result<Vec<PathBuf>> {
@@ -95,10 +96,12 @@ pub fn program_commands(inputs: &Inputs, exe: &Path, platform: Platform) -> Vec<
     if listed.is_ok_and(|text| text.contains("\"oncebitten ")) {
         return vec!["cargo uninstall oncebitten".to_owned()];
     }
-    if is_npm_cache(inputs, dir, above) {
+    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    // The npm launcher keeps the programs in `<cache>/<version>/`.
+    if npm_cache(inputs, platform).is_some_and(|cache| real(&cache) == real(above)) {
         return vec![
             "npm rm -g oncebitten".to_owned(),
-            delete(&[above.to_owned()], true, platform),
+            delete(&[dir.to_owned()], true, platform),
         ];
     }
     let programs: Vec<PathBuf> = PROGRAMS
@@ -109,31 +112,50 @@ pub fn program_commands(inputs: &Inputs, exe: &Path, platform: Platform) -> Vec<
         })
         .filter(|path| path.is_file())
         .collect();
+    if programs.is_empty() {
+        return Vec::new();
+    }
     vec![delete(&programs, false, platform)]
 }
 
-/// The npm launcher keeps the programs in `<cache>/<version>/`.
-fn is_npm_cache(inputs: &Inputs, dir: &Path, above: &Path) -> bool {
-    let name = |path: &Path| {
-        let name = path.file_name().unwrap_or_default();
-        name.to_string_lossy().into_owned()
-    };
-    let chosen = inputs.vars.get(NPM_CACHE_VAR);
-    name(dir).starts_with(|first: char| first.is_ascii_digit())
-        && (NPM_CACHE_NAMES.contains(&name(above).as_str())
-            || chosen.is_some_and(|cache| Path::new(cache) == above))
+/// The cache of the npm launcher, as `cacheRoot` in `packaging/npm/oncebitten/lib/launch.js` finds it.
+fn npm_cache(inputs: &Inputs, platform: Platform) -> Option<PathBuf> {
+    let var = |name: &str| inputs.vars.get(name).filter(|value| !value.is_empty());
+    if let Some(chosen) = var(NPM_CACHE_VAR) {
+        return Some(PathBuf::from(chosen));
+    }
+    match platform {
+        Platform::Windows => config::windows_app_dir(&inputs.vars, "LOCALAPPDATA", "Local")
+            .map(|base| base.join("oncebitten").join("cache")),
+        Platform::Unix => var("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(config::home_dir(&inputs.vars, platform)?.join(".cache")))
+            .map(|base| base.join("oncebitten")),
+    }
 }
 
 /// A line for the shell people have there: a POSIX one, or PowerShell.
 fn delete(paths: &[PathBuf], tree: bool, platform: Platform) -> String {
-    let (program, flag, escaped, between) = match platform {
-        Platform::Unix => ("rm", " -r", r"'\''", " "),
-        Platform::Windows => ("Remove-Item", " -Recurse", "''", ", "),
-    };
-    let quoted: Vec<String> = paths
-        .iter()
-        .map(|path| format!("'{}'", path.display().to_string().replace('\'', escaped)))
-        .collect();
-    let flag = if tree { flag } else { "" };
-    format!("{program}{flag} {}", quoted.join(between))
+    let shown = paths.iter().map(|path| path.display().to_string());
+    match platform {
+        Platform::Unix => {
+            let quoted: Vec<String> = shown
+                .map(|path| format!("'{}'", path.replace('\'', r"'\''")))
+                .collect();
+            let flag = if tree { " -r" } else { "" };
+            format!("rm{flag} {}", quoted.join(" "))
+        }
+        Platform::Windows => {
+            let doubled = |c: char| match POWERSHELL_QUOTES.contains(&c) {
+                true => vec![c, c],
+                false => vec![c],
+            };
+            let quoted: Vec<String> = shown
+                .map(|path| format!("'{}'", path.chars().flat_map(doubled).collect::<String>()))
+                .collect();
+            let flag = if tree { " -Recurse" } else { "" };
+            // `-LiteralPath`, because `[` in a path is a wildcard otherwise.
+            format!("Remove-Item{flag} -LiteralPath {}", quoted.join(", "))
+        }
+    }
 }

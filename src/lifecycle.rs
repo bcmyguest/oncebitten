@@ -54,11 +54,11 @@ pub fn replaceable(inputs: &Inputs, name: &str) -> Result<String, Failure> {
     Ok(resolved.id)
 }
 
-/// Retires `old` because `new` took its place; `None` when it is already gone or retired.
+/// Retires `old` because `new` took its place; `None` when it is not on any more.
 pub fn replace(inputs: &Inputs, old: &str, new: &str) -> Result<Option<PathBuf>, Failure> {
     let on = rules::load(inputs, false)?
         .iter()
-        .any(|entry| entry.id == old && entry.rule.status != Status::Retired);
+        .any(|entry| entry.id == old && entry.rule.status == Status::Active);
     if !on {
         return Ok(None);
     }

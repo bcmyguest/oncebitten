@@ -177,16 +177,26 @@ fn each_install_route_gets_its_own_command() {
         ["cargo uninstall oncebitten"]
     );
 
-    let cache = root.join("cache/oncebitten");
-    let npm = unix(&cache.join("0.9.0/oncebitten"));
+    let caches = root.join("caches");
+    let found = inputs(&[("XDG_CACHE_HOME", &caches)]);
+    let version = caches.join("oncebitten").join("0.9.0");
+    let npm = left::program_commands(&found, &version.join("oncebitten"), Platform::Unix);
     assert_eq!(npm[0], "npm rm -g oncebitten");
-    assert_eq!(npm[1], format!("rm -r '{}'", cache.display()));
+    assert_eq!(npm[1], format!("rm -r '{}'", version.display()));
+    // The same shape elsewhere is a hand install.
+    let hand = root.join("opt/oncebitten/0.9.0");
+    assert!(unix(&hand.join("oncebitten")).is_empty());
+    touch(&hand.join("oncebitten"), "");
+    assert_eq!(
+        unix(&hand.join("oncebitten")),
+        [format!("rm '{}'", hand.join("oncebitten").display())]
+    );
     let moved = root.join("elsewhere");
     let chosen = inputs(&[("ONCEBITTEN_CACHE_DIR", &moved)]);
     let npm = left::program_commands(&chosen, &moved.join("0.9.0/oncebitten"), Platform::Unix);
     assert_eq!(npm[0], "npm rm -g oncebitten");
 
-    let bin = root.join("it's/bin");
+    let bin = root.join("it's [a]\u{2019}/bin");
     touch(&bin.join("oncebitten"), "");
     touch(&bin.join("oncebitten-checker"), "");
     let quoted = bin.display().to_string().replace('\'', r"'\''");
@@ -200,11 +210,15 @@ fn each_install_route_gets_its_own_command() {
     touch(&bin.join("oncebitten.exe"), "");
     touch(&bin.join("oncebitten-checker.exe"), "");
     let windows = left::program_commands(&none, &bin.join("oncebitten.exe"), Platform::Windows);
-    let quoted = bin.display().to_string().replace('\'', "''");
+    let quoted = bin
+        .display()
+        .to_string()
+        .replace('\'', "''")
+        .replace('\u{2019}', "\u{2019}\u{2019}");
     assert_eq!(
         windows,
         [format!(
-            "Remove-Item '{quoted}{sep}oncebitten.exe', '{quoted}{sep}oncebitten-checker.exe'"
+            "Remove-Item -LiteralPath '{quoted}{sep}oncebitten.exe', '{quoted}{sep}oncebitten-checker.exe'"
         )]
     );
 }

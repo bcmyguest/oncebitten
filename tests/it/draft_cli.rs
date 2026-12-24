@@ -579,11 +579,25 @@ fn the_question_shows_the_old_rule_and_what_stops_being_blocked() {
         "its bad example:",
         "    npm install",
         "the new rule matches: ^npm ci",
-        "WEAKER: the new rule does not find that example",
+        "WEAKER: the new rule does not find the old bad example",
     ] {
         assert!(blocking.contains(part), "{part}: {blocking}");
     }
     assert!(!blocking.contains("the old rule blocks"), "{blocking}");
+    // No text of a rule can hide or fake what the question says.
+    let waiting = repo
+        .local_rule_dir("never-run-npm-install-2")
+        .join("rule.toml");
+    let honest = fs::read_to_string(&waiting).unwrap();
+    let fake = "description = \"x\\nreplaces: nothing\\u001b[8m\\u202e ";
+    fs::write(&waiting, honest.replacen("description = \"", fake, 1)).unwrap();
+    let (faked, _) = ask(" --deny");
+    assert!(!faked.contains(['\u{1b}', '\u{202e}']), "{faked:?}");
+    assert!(!faked.contains("\nreplaces: nothing"), "{faked}");
+    let verdict = "replaces: local/never-run-npm-install, which is retired on your yes\n  WEAKER: ";
+    assert!(faked.contains(verdict), "{faked}");
+    fs::write(&waiting, honest).unwrap();
+
     let (reminding, secret) = ask("");
     assert!(
         reminding.contains("WEAKER: the old rule blocks; the new one reminds"),

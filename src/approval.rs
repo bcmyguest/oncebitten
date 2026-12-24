@@ -35,6 +35,15 @@ const GRANTS_DIR: &str = "approvals";
 /// How long a person may take to answer the prompt.
 const GRANT_TTL_MS: i64 = 60 * 60 * 1000;
 const PREVIEW_LINES: usize = 6;
+/// A check is shown longer than an example, since two of them are compared.
+const CHECK_LINES: usize = 20;
+/// Characters that show nothing or reorder a line, next to the control characters.
+const HIDDEN: [std::ops::RangeInclusive<char>; 4] = [
+    '\u{200B}'..='\u{200F}',
+    '\u{2028}'..='\u{202E}',
+    '\u{2060}'..='\u{2069}',
+    '\u{FEFF}'..='\u{FEFF}',
+];
 const FIXTURES_DIR: &str = "fixtures";
 const ACCEPT_PATTERN: &str = r"(?:^|[\s/\\])oncebitten(?:\.exe)?\s+proposals\s+accept(\s.*)?$";
 
@@ -184,18 +193,17 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
     let rule = rule::load_rule(dir)?;
     let effect = effect_text(&rule, deny);
     let mut lines = vec![
-        format!("{}: {}", rule.id, rule.description),
+        format!("{}: {}", rule.id, one_line(&rule.description)),
         format!("effect: {effect}"),
         format!("bad:\n{}", example(dir, "bad")?),
         format!("fixed:\n{}", example(dir, "fixed")?),
     ];
     if let Check::Steer(steer) = &rule.check {
         if let Trigger::Tool {
-            command: Some(command),
-            ..
+            command: Some(_), ..
         } = &steer.trigger
         {
-            lines.insert(2, format!("matches: {command}"));
+            lines.insert(2, looks_for(&rule)?);
         }
     }
     if let Some(old) = replaces {
@@ -209,7 +217,20 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
         let why = row.note.as_deref().unwrap_or("no valid replay on record");
         lines.push(format!("not proven: {why}"));
     }
-    Ok(lines.join("\n"))
+    Ok(visible(&lines.join("\n")))
+}
+
+/// `text` with every character replaced that could hide or reorder another line of a question.
+fn visible(text: &str) -> String {
+    let hides = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || HIDDEN.iter().any(|range| range.contains(&c))
+    };
+    text.replace(hides, "\u{FFFD}")
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The active rule that accepting `row` retires: what it stops today, and whether
@@ -238,22 +259,26 @@ pub fn replaced(
     let (before, after) = (effect_text(&old, false), effect_text(&new, deny));
     let mut lines = vec![
         format!("replaces: {id}, which is retired on your yes"),
-        format!("it says: {}", old.description),
-        format!("its effect: {before}"),
-        looks_for(&old)?,
-        format!("its bad example:\n{}", example(old_dir, "bad")?),
-        format!("the new rule {}", looks_for(&new)?),
+        // First, so that no text of a rule comes before it.
         match finds_bad_of(&new, &old, old_dir)? {
-            true => "the new rule finds that example too; compare what each matches".to_owned(),
+            true => "the new rule finds the old bad example too; compare what each matches".into(),
             false => {
-                "WEAKER: the new rule does not find that example, so it stops being caught".into()
+                "WEAKER: the new rule does not find the old bad example, so it stops being caught"
+                    .into()
             }
         },
     ];
     if before.starts_with("blocks") && !after.starts_with("blocks") {
         lines.push(format!("WEAKER: the old rule blocks; the new one {after}"));
     }
-    Ok(Some(lines.join("\n").replace('\n', "\n  ")))
+    lines.extend([
+        format!("it says: {}", one_line(&old.description)),
+        format!("its effect: {before}"),
+        looks_for(&old)?,
+        format!("its bad example:\n{}", example(old_dir, "bad")?),
+        format!("the new rule {}", looks_for(&new)?),
+    ]);
+    Ok(Some(visible(&lines.join("\n").replace('\n', "\n  "))))
 }
 
 /// Whether `new` finds the bad example of `old`, a rule in `old_dir`.
@@ -277,9 +302,9 @@ fn finds_bad_of(new: &Rule, old: &Rule, old_dir: &Path) -> Result<bool> {
     }
 }
 
-/// What a rule looks for, in full, so two rules can be compared.
+/// What a rule looks for, so two rules can be compared; later lines are indented.
 fn looks_for(rule: &Rule) -> Result<String> {
-    Ok(match &rule.check {
+    let text = match &rule.check {
         Check::Steer(steer) => match &steer.trigger {
             Trigger::Tool {
                 command: Some(command),
@@ -292,7 +317,7 @@ fn looks_for(rule: &Rule) -> Result<String> {
         Check::AstGrep { file } => {
             let text = std::fs::read_to_string(file)
                 .with_context(|| format!("reading {}", file.display()))?;
-            format!("matches:\n  {}", text.trim_end().replace('\n', "\n  "))
+            format!("matches:\n{}", text.trim_end())
         }
         Check::Native { command } => format!("runs: {}", command.join(" ")),
         Check::Diff {
@@ -304,7 +329,16 @@ fn looks_for(rule: &Rule) -> Result<String> {
             require_changed.join(", ")
         ),
         Check::Judge { rubric, files } => format!("judges {}: {rubric}", files.join(", ")),
-    })
+    };
+    let mut lines: Vec<&str> = text.lines().take(CHECK_LINES).collect();
+    let more = format!(
+        "({} more lines; read the whole file first)",
+        text.lines().count().saturating_sub(CHECK_LINES)
+    );
+    if text.lines().count() > CHECK_LINES {
+        lines.push(&more);
+    }
+    Ok(lines.join("\n  "))
 }
 
 /// The id and `--deny` flag of each `oncebitten proposals accept` in `command`.
