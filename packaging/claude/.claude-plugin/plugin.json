@@ -1,6 +1,6 @@
 {
   "name": "oncebitten",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Runs the rules you accepted on commands and edits, and records corrections and repeated mistakes to draft new rules from.",
   "author": {
     "name": "bcmyguest"
