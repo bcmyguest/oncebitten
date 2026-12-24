@@ -121,6 +121,16 @@ CREATE TABLE IF NOT EXISTS review_cursors (
     pr INTEGER NOT NULL
 );
 ";
+/// How often each rule fired per repository. It holds no prompt or command text.
+const RULE_FIRES: &str = "
+CREATE TABLE IF NOT EXISTS rule_fires (
+    repo TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    fires INTEGER NOT NULL,
+    last_ts INTEGER NOT NULL,
+    PRIMARY KEY (repo, rule)
+);
+";
 /// Main checkout of each linked worktree a capture ran in, so its evidence
 /// still has a repository once the worktree is deleted.
 const WORKTREES: &str = "
@@ -430,12 +440,17 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_within(path, BUSY_TIMEOUT)
+    }
+
+    /// `open`, giving up on a locked store after `wait`.
+    pub fn open_within(path: &Path, wait: Duration) -> Result<Self> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
         }
         let conn =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        Self::setup(conn)
+        Self::setup(conn, wait)
     }
 
     /// Opens an existing store for reads. Runs no migration and no DDL; the
@@ -448,17 +463,18 @@ impl Store {
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::setup(Connection::open_in_memory()?)
+        Self::setup(Connection::open_in_memory()?, BUSY_TIMEOUT)
     }
 
-    fn setup(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+    fn setup(conn: Connection, wait: Duration) -> Result<Self> {
+        conn.busy_timeout(wait)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrate(&conn)?;
         conn.execute_batch(QUEUE)?;
         conn.execute_batch(STEER_PENDING)?;
         conn.execute_batch(REVIEW_CURSORS)?;
         conn.execute_batch(WORKTREES)?;
+        conn.execute_batch(RULE_FIRES)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -790,6 +806,34 @@ impl Store {
         tx.execute("DELETE FROM steer_pending WHERE ts < ?1", [before])?;
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// Adds one fire at `ts` for each rule in `repo`.
+    pub fn count_fires(&self, repo: &str, rules: &[&str], ts: i64) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for rule in rules {
+            tx.execute(
+                "INSERT INTO rule_fires (repo, rule, fires, last_ts) VALUES (?1, ?2, 1, ?3) \
+                 ON CONFLICT (repo, rule) DO UPDATE \
+                 SET fires = fires + 1, last_ts = max(last_ts, excluded.last_ts)",
+                params![repo, rule, ts],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The fire count and last fire of each rule in `repo`. Empty for a store
+    /// no write has opened since the table was added.
+    pub fn fires(&self, repo: &str) -> Result<HashMap<String, (i64, i64)>> {
+        if !self.conn.table_exists(None, "rule_fires")? {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rule, fires, last_ts FROM rule_fires WHERE repo = ?1")?;
+        let rows = stmt.query_map([repo], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Holds each rule's message for `session` until its next stop. A rule

@@ -66,6 +66,7 @@ mod replay_openshell;
 mod review_comments;
 mod review_harvest;
 mod rule;
+mod rule_fires;
 mod rules_cli;
 mod setup;
 mod signal;

@@ -33,8 +33,12 @@ const PREK: &str = "prek";
 const PRE_COMMIT: &str = "pre-commit";
 const UVX: &str = "uvx";
 const HOOK_TYPE_ARGS: [&str; 3] = ["install", "--hook-type", "pre-push"];
-/// Text the pre-push scripts that prek and pre-commit install both carry.
-const RUNNER_MARKERS: [&str; 2] = ["prek", "pre-commit"];
+/// What a repository without the git hook means, as doctor and setup say it.
+pub const PUSH_UNCHECKED: &str =
+    "no git pre-push hook runs the gate: pushes from this machine are not checked";
+/// Text in a pre-push script that runs the gate: what prek and pre-commit
+/// install, or a hand-written call.
+const RUNNER_MARKERS: [&str; 3] = ["prek", "pre-commit", "oncebitten gate"];
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -440,16 +444,32 @@ pub fn with_gate_hook(existing: Option<&str>, id: &str, rev: &str) -> String {
     out
 }
 
-/// The pre-push hook step: present when git's pre-push hook was written by
-/// prek or pre-commit, else the install command of whichever is on `PATH`.
+/// Whether git would run the hook at `path`: on Unix it ignores one without an execute bit.
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The pre-push hook step: present when git's pre-push hook runs prek,
+/// pre-commit or the gate, else the install command of whichever is on `PATH`.
 pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
     let hook = check::git_paths(inputs, root, &["rev-parse", "--git-path", "hooks/pre-push"])?
         .into_iter()
         .next()
         .context("git rev-parse printed no path")?;
     let hook = root.join(hook);
-    let ours = fs::read_to_string(&hook)
-        .is_ok_and(|text| RUNNER_MARKERS.iter().any(|marker| text.contains(marker)));
+    let ours = is_executable(&hook)
+        && fs::read_to_string(&hook).is_ok_and(|text| {
+            text.lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .any(|line| RUNNER_MARKERS.iter().any(|marker| line.contains(marker)))
+        });
     if ours {
         return Ok(PushStep::Present(hook));
     }

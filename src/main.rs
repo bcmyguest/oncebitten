@@ -13,6 +13,7 @@ use oncebitten::doctor;
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
+use oncebitten::fires;
 use oncebitten::forge;
 use oncebitten::gate::{self, Stage};
 use oncebitten::gate_json;
@@ -1778,7 +1779,12 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
         store::Probe::Missing => stats::empty(since),
         store::Probe::Current => {
             let store = Store::open_read_only(&path)?;
-            stats::report(&store, since, now_millis()?)?
+            let mut report = stats::report(&store, since, now_millis()?)?;
+            match fires::here(&store, &inputs) {
+                Ok(rules) => report.rules = rules,
+                Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
+            }
+            report
         }
         store::Probe::Older(_) | store::Probe::Newer(_) if json => {
             eprintln!("{}", stats::VERSION_DIFFERS);
@@ -1849,6 +1855,15 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exit_could_not_run(failure)
         }
     };
+    if stage == Stage::PrePush {
+        let fired: Vec<&str> = report
+            .checked
+            .iter()
+            .filter(|item| matches!(item.outcome, Outcome::Fired(_)))
+            .map(|item| item.id.as_str())
+            .collect();
+        fires::record(&inputs.vars, &inputs.cwd, &fired);
+    }
     for (id, validity) in &report.proofs {
         let level = match stage {
             Stage::Pr => "error",
@@ -2320,24 +2335,29 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         Scope::Project => "project",
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
-    let finish = |failed: bool| {
+    let finish = |failed: bool, repo: Option<&RepoPlan>| {
         println!("next:");
         for (command, why) in SETUP_NEXT {
             println!("  {command:<34} {why}");
+        }
+        if let Some(PushStep::Manual(command) | PushStep::Failed(command)) =
+            repo.map(|repo| &repo.push)
+        {
+            println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED);
         }
         i32::from(failed)
     };
     if !changes {
         print_setup(scope_name, &hosts, repo.as_ref(), false);
         println!("nothing to change: already set up");
-        return Ok(finish(failed));
+        return Ok(finish(failed, repo.as_ref()));
     }
     if dry_run || !yes {
         print_setup(scope_name, &hosts, repo.as_ref(), false);
     }
     if dry_run {
         println!("dry run: nothing written");
-        return Ok(finish(failed));
+        return Ok(finish(failed, repo.as_ref()));
     }
     if !yes {
         if !std::io::stdin().is_terminal() {
@@ -2375,7 +2395,7 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         }
     }
     print_setup(scope_name, &hosts, repo.as_ref(), true);
-    Ok(finish(failed))
+    Ok(finish(failed, repo.as_ref()))
 }
 
 fn print_setup(

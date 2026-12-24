@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::evidence::{self, Cluster, CLASS_FAILURE};
+use crate::fires::RuleFires;
 use crate::signal::{REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION};
 use crate::store::{
     Decision, Kind, Rejection, SignalRow, State, Store, TriageOutcome, TRIAGE_LIMITED_PREFIX,
@@ -11,6 +14,7 @@ use crate::store::{
 
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const FIRES_TITLE: &str = "times each active rule fired in this repository, all records";
 const NOT_RECORDED: &str = "n/a";
 const ACCEPTED_NOTE: &str =
     "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
@@ -58,6 +62,8 @@ pub struct Row {
 pub struct Report {
     pub since_days: Option<u32>,
     pub kinds: Vec<Row>,
+    /// Every active rule of the current repository; `since_days` does not apply.
+    pub rules: Vec<RuleFires>,
 }
 
 impl Row {
@@ -123,6 +129,7 @@ pub fn empty(since_days: Option<u32>) -> Report {
     Report {
         since_days,
         kinds: ROWS.iter().map(|(class, _)| Row::new(class)).collect(),
+        rules: Vec::new(),
     }
 }
 
@@ -174,7 +181,9 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
         let class = classes.get(&cluster).copied().unwrap_or(UNKNOWN_CLASS);
         if let Some(index) = row_index(class) {
             let runs = report.kinds[index].triage_runs.get_or_insert(0);
-            *runs += usize::from(within(ts) && !outcome.starts_with(SKIPPED_PREFIX));
+            let ran = !outcome.starts_with(SKIPPED_PREFIX)
+                && outcome != TriageOutcome::SpawnFailed.as_str();
+            *runs += usize::from(within(ts) && ran);
         }
         latest.insert(cluster, outcome);
     }
@@ -250,5 +259,25 @@ pub fn text(report: &Report) -> String {
     }
     lines.push(String::new());
     lines.push(ACCEPTED_NOTE.to_owned());
+    if !report.rules.is_empty() {
+        lines.push(String::new());
+        lines.push(FIRES_TITLE.to_owned());
+        lines.extend(report.rules.iter().map(fires_line));
+    }
     lines.join("\n")
+}
+
+fn fires_line(rule: &RuleFires) -> String {
+    let last = rule
+        .last_fire
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok());
+    match last {
+        Some(last) => format!(
+            "  {}  {}, last {}",
+            rule.id,
+            rule.fires,
+            last.to_zoned(TimeZone::system()).date()
+        ),
+        None => format!("  {}  never fired", rule.id),
+    }
 }

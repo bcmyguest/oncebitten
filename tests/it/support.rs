@@ -134,7 +134,7 @@ impl Repo {
         self.spawn(&self.project(), args, env, Some(input))
     }
 
-    fn spawn(
+    pub fn spawn(
         &self,
         cwd: &Path,
         args: &[&str],

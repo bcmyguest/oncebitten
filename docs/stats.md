@@ -1,8 +1,8 @@
 # Stats
 
 `oncebitten stats` prints the funnel from captured signals to rules: how many
-signals each mistake class produced, and where its clusters stopped. It is
-read-only.
+signals each mistake class produced, and where its clusters stopped. It also
+counts how often each rule fired. It is read-only.
 
 ```
 oncebitten stats [--since <days>] [--json]
@@ -31,7 +31,7 @@ gets one block:
 | --- | --- | --- |
 | signals captured | signal rows of the class's kinds | signals table |
 | clusters at threshold | clusters whose sessions meet the minimum | evidence clustering |
-| triage runs | background and manual runs, failed ones included; skips do not count | `triage_runs` table |
+| triage runs | background and manual runs, failed ones included; skips and runs that never started do not count | `triage_runs` table |
 | rule-shaped drafts | triage answers that drafted a rule | proposals queue |
 | proven | drafts whose replay proof stands | proposals queue |
 | accepted from queue | drafts accepted through `proposals accept`; hand-written rules are not counted (`oncebitten rules list` shows them) | proposals queue |
@@ -59,6 +59,23 @@ drops after a decision. `--since` filters on record time.
 | no answer yet | `no_answer` | a run started and stored no answer |
 | no rule | `no_draft` | triage answered without a rule |
 
+## Rule fires
+
+Inside a repository, stats ends with each active rule and how often it fired:
+
+```
+times each active rule fired in this repository, all records
+  no-sudo  12, last 2026-01-31
+  py-utcnow  never fired
+```
+
+- A fire is one time a rule matched and its hook or gate answered: an answer from the `steer` hook, a finding from the `post-edit` hook, or a new violation in `gate pre-push`. A rule counts once per file and edit, however many lines it hits, and every push attempt counts again. A `steer` answer counts even when the host does not show that kind of message.
+- `gate pr` and `check` are not counted.
+- A linked worktree counts for its main repository.
+- `--since` does not change these counts.
+- Counting starts with the version that added it, so `never fired` means no fire since then. A rule that rarely fires can still guard against a serious mistake.
+- The `rule_fires` table of the evidence store holds the repository, rule id, count and time of the last fire. It holds no prompt, command or file text. A fire creates no store, and a count is dropped when the store stays locked for 200 ms.
+
 ## JSON
 
 ```json
@@ -84,9 +101,13 @@ drops after a decision. `--since` filters on record time.
       "rejected": 0,
       "waiting": 1
     }
+  ],
+  "rules": [
+    { "id": "no-sudo", "fires": 12, "last_fire": 1769860800000 },
+    { "id": "py-utcnow", "fires": 0, "last_fire": null }
   ]
 }
 ```
 
-`triage_runs` is `null` where the text prints `n/a`. Each kind row has the
+`rules` is empty outside a repository. `triage_runs` is `null` where the text prints `n/a`. Each kind row has the
 same keys.
