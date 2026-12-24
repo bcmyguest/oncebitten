@@ -544,6 +544,59 @@ fn range(inputs: &Inputs, repo: &Path, stage: Stage, base: Option<&str>) -> Resu
     }
 }
 
+/// The `<from> <to>` pairs git's pre-push hook sends on stdin, one line per
+/// ref: `<local ref> <local id> <remote ref> <remote id>`. A deleted ref sends
+/// nothing. A new branch counts from its first commit `remote` lacks; `None`
+/// as `from` means the remote has no commit to compare with.
+pub fn pushed(
+    inputs: &Inputs,
+    repo: &Path,
+    remote: &str,
+    updates: &str,
+) -> Result<Vec<(Option<String>, String)>> {
+    let is_zero = |id: &str| id.bytes().all(|byte| byte == b'0');
+    let mut ranges = Vec::new();
+    for line in updates.lines().filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [_, local, _, theirs] = fields.as_slice() else {
+            return Err(anyhow!("cannot read git's pre-push line `{line}`"));
+        };
+        if is_zero(local) {
+            continue;
+        }
+        let known = |id: &str| check::git_paths(inputs, repo, &["cat-file", "-t", id]).is_ok();
+        if !is_zero(theirs) && known(theirs) {
+            ranges.push((Some((*theirs).to_owned()), (*local).to_owned()));
+            continue;
+        }
+        let new = check::git_paths(
+            inputs,
+            repo,
+            &[
+                "rev-list",
+                "--topo-order",
+                "--reverse",
+                local,
+                "--not",
+                &format!("--remotes={remote}"),
+            ],
+        )?;
+        let Some(first) = new.first() else {
+            continue;
+        };
+        let parent = check::git_paths(
+            inputs,
+            repo,
+            &["rev-parse", "--verify", "--quiet", &format!("{first}^")],
+        )
+        .ok()
+        .and_then(|lines| lines.into_iter().next());
+        ranges.push((parent, (*local).to_owned()));
+    }
+    ranges.dedup();
+    Ok(ranges)
+}
+
 fn since_merge_base(inputs: &Inputs, repo: &Path, base: &str) -> Result<Range> {
     let from = check::git_paths(inputs, repo, &["merge-base", base, "HEAD"])?
         .into_iter()

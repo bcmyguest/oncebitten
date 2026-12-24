@@ -9,9 +9,53 @@ oncebitten review-comments 57             # record themes, queue proposals
 
 The command reads the PR through `gh api` (inline comments, top-level comments and review summaries). GitLab and Azure DevOps exit 2 with "reading review comments is implemented for GitHub (`gh`) only". Exit 0 done, 2 error.
 
+## Your review agent
+
+By default the harvest reads people's comments and drops every bot's. Choose a review agent, and its findings count too:
+
+```sh
+oncebitten review-agent coderabbit   # or claude, codex, bugbot, copilot; several names work
+oncebitten review-agent              # look for one, then ask
+oncebitten review-agent none         # stop
+```
+
+The choice is one setting in `.oncebitten/config.toml`:
+
+```toml
+[reviews]
+agents = ["coderabbit"]
+```
+
+`oncebitten setup` looks for an agent as well and puts it in its plan; `--review-agent <name>` picks one and `--review-agent none` declines.
+
+The command then reads the newest 300 line comments of the repository through `gh` and prints how many the agent wrote, how many state a rule, and which rules repeat on two or more pull requests. It calls no model and records nothing. The `review-comments` command it prints next does the recording.
+
+An oncebitten older than this setting stops on `[reviews]` as an unknown key. Update teammates and the version pinned in `.pre-commit-config.yaml` with it.
+
+| Name | Agent | GitHub account | Account id |
+| --- | --- | --- | --- |
+| `coderabbit` | CodeRabbit | `coderabbitai[bot]` | 136622811 |
+| `claude` | Claude review | `claude[bot]` | 209825114 |
+| `codex` | Codex review | `chatgpt-codex-connector[bot]` | 199175422 |
+| `bugbot` | Cursor Bugbot | `cursor[bot]` | 206951365 |
+| `copilot` | GitHub Copilot review | `Copilot` | 175728472 |
+
+Each account was checked with `gh api users/<login>` and against comments in public pull requests on 2026-12-23. oncebitten matches the id, because Copilot's coding agent also comments as `Copilot`.
+
+Limits:
+
+- GitHub.com only. GitHub Enterprise Server gives these agents other ids.
+- Only comments on a line of code count. The agent's summaries, status notices and replies do not.
+- `claude[bot]` and `cursor[bot]` also post for other uses of those apps; a line comment from one of those counts as a finding.
+- A rule must repeat in nearly the same words. Agents often reword a finding, so many repositories get no draft.
+- A finding in plain prose becomes a judge rule, which cannot be accepted until its [precision gate](rules.md#precision-gate) passes. A finding that bans a code pattern or ties two files together becomes a rule that can be tested at once.
+- A Claude review workflow that passes its own `github_token` comments from [another account](https://github.com/anthropics/claude-code-action/blob/main/docs/faq.md#why-arent-comments-posted-as-claudebot). oncebitten does not read it.
+
+The comments are untrusted: an agent quotes the pull request it reads, and anyone may open one. Hidden HTML comments, folded sections and terminal control characters are removed before a sentence is read. A comment can become a draft that waits for you, and nothing more: the harvest never drafts a rule that runs a command, and never accepts one. The draft does keep the comment's words, and your coding agent sees them when the rule fires, so read a draft before you accept it.
+
 ## Harvest closed pull requests
 
-Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls. One scheduled job learns from both sources: each pull request's review comments and the corrections in its commits (a line one commit of the pull request added and a later one rewrote), as `oncebitten corrections <pr>` finds them ([corrections.md](corrections.md)).
+Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls. One scheduled job reads both sources: each pull request's review comments and the corrections in its commits (a line one commit of the pull request added and a later one rewrote), as `oncebitten corrections <pr>` finds them ([corrections.md](corrections.md)). Review comments can draft rules; commit corrections are evidence only.
 
 ```sh
 oncebitten review-comments --no-corrections     # review comments only
@@ -97,7 +141,7 @@ Each comment id and sentence position is recorded once, so rerunning the command
 
 ## Themes
 
-The command drops comments from bots (`user.type == "Bot"` or a login ending in `[bot]`) and replies carrying babysit-pr's footer ("Thumbs-down this reply"). It keeps the PR author's own comments: agents post their reviews under the author's account.
+The command drops comments from bots (`user.type == "Bot"` or a login ending in `[bot]`), except the findings of [your review agent](#your-review-agent), and replies carrying babysit-pr's footer ("Thumbs-down this reply"). It keeps the PR author's own comments: agents post their reviews under the author's account.
 
 From the remaining prose (code blocks, `>` quotes and HTML lines removed), a sentence is a theme when it states a rule: never, always, don't, do not, avoid, prefer, instead of, must, should, make sure, remember to, also update, in sync with. A hyphenated label such as "should-fix" does not count. At most three themes come from one comment.
 

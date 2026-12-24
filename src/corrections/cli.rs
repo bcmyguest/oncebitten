@@ -11,10 +11,7 @@ use anyhow::{Context as _, Result};
 use super::learn::{self, Learned, Theme};
 use super::{commits, scan, Kind, Scan, ScanContext, Scope};
 use crate::config::{self, Inputs};
-use crate::proof::Replayed;
-use crate::proposals::Recorded;
 use crate::reviews;
-use crate::rule::Rule;
 use crate::store::Store;
 
 const DAY_MS: i64 = 86_400_000;
@@ -27,16 +24,9 @@ pub struct Report {
     pub learned: Vec<Learned>,
 }
 
-/// Reads `scope`, records its themes in `store` (none in a dry run) and
-/// queues proposals. A history run without `..` starts after the stored
+/// Reads `scope` and records its themes in `store` (none in a dry run). A history run without `..` starts after the stored
 /// cursor and moves it to the newest commit read.
-pub fn run(
-    inputs: &Inputs,
-    scope: &Scope,
-    store: Option<&Store>,
-    prove: &dyn Fn(&Rule) -> Replayed,
-    now: i64,
-) -> Result<Report> {
+pub fn run(inputs: &Inputs, scope: &Scope, store: Option<&Store>, now: i64) -> Result<Report> {
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
     let loaded = config::load(inputs)?;
     let settings = &loaded.config.corrections;
@@ -73,16 +63,7 @@ pub fn run(
     if let Some(store) = store {
         store.expire(now - i64::from(loaded.config.evidence.ttl_days) * DAY_MS)?;
         let root = commits.first().map(|c| c.sha.as_str());
-        report.learned = learn::learn(
-            store,
-            inputs,
-            &repo,
-            scope,
-            root,
-            &report.themes,
-            prove,
-            now,
-        )?;
+        report.learned = learn::learn(store, &repo, scope, root, &report.themes, now)?;
         if let (Scope::History(_), Some(head)) = (scope, &scan.head) {
             store.set_correction_cursor(&source, head)?;
         }
@@ -167,7 +148,7 @@ pub fn render(report: &Report, dry_run: bool) -> String {
 }
 
 /// The run's themes: in a dry run each theme with the commits that raised
-/// it, otherwise each recorded theme's cluster and what was queued.
+/// it, otherwise each recorded theme's cluster.
 pub fn render_themes(report: &Report, dry_run: bool) -> String {
     let mut out = String::new();
     let short = |sha: &str| sha[..7.min(sha.len())].to_owned();
@@ -208,21 +189,6 @@ pub fn render_themes(report: &Report, dry_run: bool) -> String {
             item.status,
             item.theme.text
         ));
-    }
-    for item in &report.learned {
-        let id = &item.cluster;
-        match &item.queued {
-            None => {}
-            Some(Ok(Recorded::Proposed { proven })) => out.push_str(&format!(
-                "queued {} proposal: oncebitten proposals show {id}\n",
-                if *proven { "proven" } else { "unproven" }
-            )),
-            Some(Ok(Recorded::Finding)) => out.push_str(&format!(
-                "queued finding (no fixtures to draft from): oncebitten proposals show {id}\n"
-            )),
-            Some(Ok(other)) => out.push_str(&format!("{id}: not queued ({other:?})\n")),
-            Some(Err(error)) => out.push_str(&format!("warning: {id} not queued: {error}\n")),
-        }
     }
     out
 }

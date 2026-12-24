@@ -2,7 +2,8 @@
 //! comments, recorded as evidence and drafted as proposals once they recur.
 //! Comment bodies stay in memory; the store keeps one theme sentence each.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
@@ -20,6 +21,7 @@ use crate::forge::{self, ReviewComment};
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded};
 use crate::replay::Verdict;
+use crate::review_agent::{self, Agent};
 use crate::rule::{Check, Mode, Rule};
 use crate::signal::{Signal, REVIEW_COMMENT};
 use crate::store::{hex_sha256, Capture, NewEvent, Store};
@@ -142,12 +144,31 @@ pub fn is_reviewer(comment: &ReviewComment) -> bool {
 /// The rule-like sentences of every reviewer comment, each with its shape.
 /// `tracked` holds the repo's tracked paths, `/`-separated.
 pub fn themes(comments: &[ReviewComment], tracked: &BTreeSet<String>) -> Vec<Theme> {
+    themes_with(comments, tracked, &[])
+}
+
+/// Whether the harvest reads `comment`: a reviewer's, or a finding of a chosen agent.
+pub fn reads(comment: &ReviewComment, agents: &[Agent]) -> bool {
+    is_reviewer(comment) || agents.iter().any(|agent| agent.wrote(comment))
+}
+
+/// `themes`, with the findings of the chosen review `agents` read too.
+pub fn themes_with(
+    comments: &[ReviewComment],
+    tracked: &BTreeSet<String>,
+    agents: &[Agent],
+) -> Vec<Theme> {
     let mut out = Vec::new();
     for (index, comment) in comments.iter().enumerate() {
-        if !is_reviewer(comment) {
+        if !reads(comment, agents) {
             continue;
         }
-        let sentences = sentences(&comment.body)
+        let body = if comment.bot {
+            Cow::Owned(review_agent::prose(&comment.body))
+        } else {
+            Cow::Borrowed(comment.body.as_str())
+        };
+        let sentences = sentences(&body)
             .into_iter()
             .filter(|s| is_rule_like(s))
             .take(MAX_THEMES_PER_COMMENT);
@@ -160,6 +181,40 @@ pub fn themes(comments: &[ReviewComment], tracked: &BTreeSet<String>) -> Vec<The
             });
         }
     }
+    out
+}
+
+/// A theme that two or more pull requests raised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repeat {
+    pub text: String,
+    pub prs: usize,
+}
+
+/// The themes `learn` would draft from if it read `comments`, most pull
+/// requests first. `comments` are newest first; nothing is stored.
+pub fn repeats(comments: &[ReviewComment], themes: &[Theme]) -> Vec<Repeat> {
+    let mut judged = Vec::new();
+    let mut seen: BTreeMap<String, (String, BTreeSet<u64>)> = BTreeMap::new();
+    for theme in themes.iter().rev() {
+        let key = theme.fixed_key().unwrap_or_else(|| {
+            let key = judge_key(&theme.text, &judged);
+            judged.push((key.clone(), theme.text.clone()));
+            key
+        });
+        let entry = seen.entry(key).or_default();
+        entry.0.clone_from(&theme.text);
+        entry.1.insert(comments[theme.comment].pr);
+    }
+    let mut out: Vec<Repeat> = seen
+        .into_values()
+        .filter(|(_, prs)| prs.len() > 1)
+        .map(|(text, prs)| Repeat {
+            text,
+            prs: prs.len(),
+        })
+        .collect();
+    out.sort_by_key(|repeat| std::cmp::Reverse(repeat.prs));
     out
 }
 

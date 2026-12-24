@@ -32,11 +32,13 @@ use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
 use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, Verdict};
+use oncebitten::review_agent;
 use oncebitten::reviews;
 use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
+use oncebitten::starter;
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
@@ -45,20 +47,9 @@ use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
-const SETUP_NEXT: &[(&str, &str)] = &[
-    (
-        "oncebitten doctor",
-        "check the installation and this repository",
-    ),
-    (
-        "oncebitten corrections --history",
-        "seed rules from corrections in this repository's commit history",
-    ),
-    (
-        "oncebitten review-comments",
-        "seed rules from review comments on closed pull requests",
-    ),
-];
+/// This preset checks the whole crate, so one old hit would refuse every push.
+const WHOLE_CRATE_PRESET: &str = "rust-no-unwrap";
+const ANY_SENTENCE: &str = "\"Never use X, use Y\"";
 
 #[derive(Parser)]
 #[command(
@@ -158,12 +149,17 @@ enum Command {
         #[arg(long, conflicts_with = "pr")]
         no_corrections: bool,
     },
+    /// Learn from the review agent you already use (coderabbit, claude, codex, bugbot, copilot) and show what its past comments hold; without a name, look for it and ask; no model runs; exit 0 done, 2 error
+    ReviewAgent {
+        /// One or more names, replacing the earlier choice, or `none`
+        agents: Vec<String>,
+    },
     /// Review rules triage drafted: list, show, accept or reject
     Proposals {
         #[command(subcommand)]
         action: ProposalsAction,
     },
-    /// Mine corrections from commit history (no model call), record their recurring themes as evidence and queue proposals: one pull request's commits, a local range, or the main line; exit 0 done, 2 error
+    /// Mine corrections from commit history (no model call) and record their recurring themes as evidence; they draft no rule: one pull request's commits, a local range, or the main line; exit 0 done, 2 error
     Corrections {
         /// Pull request number on the `origin` forge (GitHub)
         pr: Option<u64>,
@@ -188,6 +184,9 @@ enum Command {
         /// Only this host, detected or not (repeatable; default: every detected host)
         #[arg(long = "host")]
         hosts: Vec<String>,
+        /// Learn from this review agent, or `none` (repeatable; default: the ones that already comment)
+        #[arg(long = "review-agent")]
+        review_agents: Vec<String>,
         /// Where the hooks go
         #[arg(long, value_enum, default_value = "user")]
         scope: Scope,
@@ -445,6 +444,9 @@ enum GateStage {
         /// Check changes since the merge-base with this ref instead of the pushed range
         #[arg(long)]
         base: Option<String>,
+        /// Read the pushed refs from stdin, as git's own pre-push hook gets them for this remote
+        #[arg(long, value_name = "REMOTE", conflicts_with = "base")]
+        git_hook: Option<String>,
         /// Output format on stdout
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -557,6 +559,13 @@ fn main() -> Result<()> {
             dry_run,
             no_corrections,
         } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
+        Command::ReviewAgent { agents } => {
+            if let Err(error) = review_agent::run(&agents, &ask_at_terminal) {
+                eprintln!("oncebitten review-agent: {error:#}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
         Command::Proposals { action } => run_proposals(action),
         Command::FileLines { max, allow, files } => {
             let cwd = std::env::current_dir()?;
@@ -592,8 +601,9 @@ fn main() -> Result<()> {
             yes,
             dry_run,
             hosts,
+            review_agents,
             scope,
-        } => match run_setup(yes, dry_run, &hosts, scope) {
+        } => match run_setup(yes, dry_run, &hosts, &review_agents, scope) {
             Ok(code) => std::process::exit(code),
             Err(error) => {
                 eprintln!("oncebitten setup: {error:#}");
@@ -720,7 +730,7 @@ fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
 fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let root = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let (plan, config_path, config) = setup::plan_presets(&root)?;
+    let (plan, config_path, config) = setup::plan_presets(&root, &[])?;
     if plan.tools.is_empty() {
         println!("detected: nothing");
     }
@@ -781,6 +791,16 @@ fn confirm(question: &str) -> Result<bool> {
         .read_line(&mut answer)
         .context("reading the answer")?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// The person's answer, or `None` when stdin is not a terminal.
+fn ask_at_terminal(question: &str) -> Result<Option<bool>> {
+    use std::io::IsTerminal;
+
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    confirm(question).map(Some)
 }
 
 fn run_triage(id: &str, host: Option<&str>, queue: bool) -> Result<()> {
@@ -1200,6 +1220,7 @@ struct ReviewRun<'a> {
     inputs: &'a Inputs,
     repo: &'a Path,
     forge: &'a dyn forge::Forge,
+    agents: &'a [review_agent::Agent],
     tracked: &'a BTreeSet<String>,
     store: Option<&'a Store>,
     prove: &'a dyn Fn(&Rule) -> proof::Replayed,
@@ -1238,6 +1259,7 @@ fn run_review_comments(
         inputs: &inputs,
         repo: &repo,
         forge: backend.as_ref(),
+        agents: &loaded.config.reviews.agents,
         tracked: &tracked,
         store: store.as_ref(),
         prove: &prove,
@@ -1298,19 +1320,16 @@ fn read_only_review_cursor(inputs: &Inputs, source: &str) -> Result<Option<(i64,
 /// its commit-history corrections; prints both sources' themes.
 fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
     let comments = run.forge.review_comments(pr)?;
-    let themes = reviews::themes(&comments, run.tracked);
-    let reviewers = comments.iter().filter(|c| reviews::is_reviewer(c)).count();
+    let themes = reviews::themes_with(&comments, run.tracked, run.agents);
+    let reviewers = comments
+        .iter()
+        .filter(|c| reviews::reads(c, run.agents))
+        .count();
     let mined = run
         .corrections
         .then(|| {
-            corrections::cli::run(
-                run.inputs,
-                &CorrectionScope::Pr(pr),
-                run.store,
-                run.prove,
-                run.now,
-            )
-            .with_context(|| format!("reading the commit corrections of pull request #{pr}"))
+            corrections::cli::run(run.inputs, &CorrectionScope::Pr(pr), run.store, run.now)
+                .with_context(|| format!("reading the commit corrections of pull request #{pr}"))
         })
         .transpose()?;
     let counts = match &mined {
@@ -1821,9 +1840,7 @@ fn run_corrections(
     } else {
         Some(open_store(&inputs)?)
     };
-    let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
-    let report = corrections::cli::run(&inputs, &scope, store.as_ref(), &prove, now_millis()?)?;
+    let report = corrections::cli::run(&inputs, &scope, store.as_ref(), now_millis()?)?;
     print!("{}", corrections::cli::render(&report, dry_run));
     Ok(())
 }
@@ -1951,10 +1968,39 @@ fn run_check(base: &str) -> Result<()> {
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let (stage, base, format) = match &stage {
-        GateStage::PrePush { base, format } => (Stage::PrePush, base.as_deref(), *format),
+        GateStage::PrePush {
+            git_hook: Some(remote),
+            format,
+            ..
+        } => std::process::exit(run_git_hook(&inputs, remote, *format)?),
+        GateStage::PrePush { base, format, .. } => (Stage::PrePush, base.as_deref(), *format),
         GateStage::Pr { base, format } => (Stage::Pr, Some(base.as_str()), *format),
     };
-    let report = match gate::run(&inputs, stage, base) {
+    std::process::exit(gate_once(&inputs, stage, base, format)?)
+}
+
+/// Runs the gate on each ref git is about to push and returns the worst exit code.
+fn run_git_hook(inputs: &Inputs, remote: &str, format: Format) -> Result<i32> {
+    use std::io::Read;
+
+    let mut updates = String::new();
+    std::io::stdin().read_to_string(&mut updates)?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let mut worst = 0;
+    for (from, to) in gate::pushed(inputs, &repo, remote, &updates)? {
+        let mut inputs = inputs.clone();
+        inputs.vars.remove(gate::FROM_REF);
+        if let Some(from) = from {
+            inputs.vars.insert(gate::FROM_REF.to_owned(), from);
+            inputs.vars.insert(gate::TO_REF.to_owned(), to);
+        }
+        worst = worst.max(gate_once(&inputs, Stage::PrePush, None, format)?);
+    }
+    Ok(worst)
+}
+
+fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) -> Result<i32> {
+    let report = match gate::run(inputs, stage, base) {
         Ok(report) => report,
         Err(failure) => {
             let errors: Vec<String> = match &failure {
@@ -2026,10 +2072,10 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exceptions::describe(exception)
         );
     }
-    if let Some(notice) = proposals_notice(&inputs) {
+    if let Some(notice) = proposals_notice(inputs) {
         eprintln!("{notice}");
     }
-    std::process::exit(report.exit_code(stage))
+    Ok(report.exit_code(stage))
 }
 
 fn report_excepted(excepted: usize) {
@@ -2402,19 +2448,30 @@ struct RepoPlan {
     config: Option<(String, Vec<String>)>,
     gate: ConfigStep,
     push: PushStep,
+    review_agent: review_agent::Step,
+    survey: Result<starter::Survey>,
+    /// A preset that fits but would refuse every push today.
+    left_off: Option<&'static str>,
 }
 
 impl RepoPlan {
     fn changes(&self) -> bool {
         self.config.is_some()
             || matches!(self.gate, ConfigStep::Write { .. })
-            || matches!(self.push, PushStep::Run(_))
+            || matches!(self.push, PushStep::Run(_) | PushStep::Write { .. })
+            || self.review_agent.changes()
     }
 }
 
 /// Plans hooks, presets and the gate, prints the plan, asks once and applies
 /// it. Returns the exit code: 0 done or declined, 1 a host or the hook runner failed, 2 refused.
-fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result<i32> {
+fn run_setup(
+    yes: bool,
+    dry_run: bool,
+    names: &[String],
+    review_agents: &[String],
+    scope: Scope,
+) -> Result<i32> {
     use std::io::IsTerminal;
 
     let inputs = Inputs::from_process()?;
@@ -2448,7 +2505,9 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         }
         hosts.push((host, setup::plan_host(host, detected, &target)));
     }
-    let mut repo = root.map(|root| plan_repo(&inputs, root)).transpose()?;
+    let mut repo = root
+        .map(|root| plan_repo(&inputs, root, review_agents))
+        .transpose()?;
     let changes = hosts.iter().any(|(_, plan)| {
         plan.as_ref()
             .is_ok_and(|plan| plan.changes().next().is_some())
@@ -2459,14 +2518,19 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
     let finish = |failed: bool, repo: Option<&RepoPlan>| {
-        println!("next:");
-        for (command, why) in SETUP_NEXT {
-            println!("  {command:<34} {why}");
+        if let Some(repo) = repo {
+            print_survey(repo);
         }
-        if let Some(PushStep::Manual(command) | PushStep::Failed(command)) =
-            repo.map(|repo| &repo.push)
-        {
-            println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED);
+        match repo.map(|repo| &repo.push) {
+            Some(PushStep::Manual(hook)) => println!(
+                "warning: {}; {}",
+                setup::PUSH_UNCHECKED,
+                setup::push_by_hand(hook)
+            ),
+            Some(PushStep::Failed(command)) => {
+                println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED)
+            }
+            _ => {}
         }
         i32::from(failed)
     };
@@ -2506,6 +2570,7 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
         if let Some((text, _)) = &repo.config {
             init::write(&repo.config_path, text)?;
         }
+        repo.review_agent.apply(&repo.root)?;
         if let ConfigStep::Write { path, text, .. } = &repo.gate {
             init::write(path, text)?;
         }
@@ -2513,6 +2578,13 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
             if let Err(error) = setup::run_push(command, &repo.root) {
                 eprintln!("oncebitten setup: {error:#}");
                 repo.push = PushStep::Failed(command.join(" "));
+                failed = true;
+            }
+        }
+        if let PushStep::Write { path, text } = &repo.push {
+            if let Err(error) = setup::write_push(path, text) {
+                eprintln!("oncebitten setup: {error:#}");
+                repo.push = PushStep::Failed("oncebitten setup".to_owned());
                 failed = true;
             }
         }
@@ -2545,11 +2617,20 @@ fn print_setup(
     }
 }
 
-fn plan_repo(inputs: &Inputs, root: PathBuf) -> Result<RepoPlan> {
-    let (plan, config_path, config) = setup::plan_presets(&root)?;
+fn plan_repo(inputs: &Inputs, root: PathBuf, review_agents: &[String]) -> Result<RepoPlan> {
+    let survey = starter::survey(inputs, &root, starter::TIME_LIMIT);
+    let leave_off: Vec<&'static str> = match &survey {
+        Ok(survey) if survey.hits(WHOLE_CRATE_PRESET).is_some() => vec![WHOLE_CRATE_PRESET],
+        _ => Vec::new(),
+    };
+    let (plan, config_path, config) = setup::plan_presets(&root, &leave_off)?;
     let rev = format!("v{}", env!("CARGO_PKG_VERSION"));
     let gate = setup::plan_config(&root, setup::gate_hook_id(), &rev)?;
     let push = setup::plan_push(inputs, &root)?;
+    let left_off = leave_off
+        .into_iter()
+        .find(|id| plan.presets.iter().all(|preset| preset.id != *id));
+    let review_agent = review_agent::plan(inputs, &root, review_agents)?;
     Ok(RepoPlan {
         preset_ids: plan.presets.iter().map(|preset| preset.id).collect(),
         root,
@@ -2557,7 +2638,50 @@ fn plan_repo(inputs: &Inputs, root: PathBuf) -> Result<RepoPlan> {
         config,
         gate,
         push,
+        review_agent,
+        survey,
+        left_off,
     })
+}
+
+/// What the starter rules found, then the one next step.
+fn print_survey(repo: &RepoPlan) {
+    let survey = match &repo.survey {
+        Ok(survey) => survey,
+        Err(error) => {
+            println!("starter rules: not run: {error:#}");
+            println!("next: tell your agent one rule in one sentence: {ANY_SENTENCE}");
+            return;
+        }
+    };
+    if survey.found.is_empty() {
+        println!("starter rules: none fit; they cover Python, JavaScript, TypeScript and Rust");
+    } else {
+        let read = match survey.read < survey.files {
+            true => format!("the first {} of {}", survey.read, survey.files),
+            false => survey.files.to_string(),
+        };
+        println!("starter rules, run on {read} tracked file(s):");
+    }
+    for found in &survey.found {
+        if found.hits.count == 0 {
+            println!("  {:<14} finds nothing", found.id);
+            continue;
+        }
+        println!("  {:<14} {}", found.id, hits::summary_text(&found.hits));
+        for sample in &found.hits.samples {
+            println!("  {:<14}   {}", "", check::terminal_safe(sample));
+        }
+    }
+    let sentence = survey
+        .found
+        .iter()
+        .filter(|found| found.hits.count > 0)
+        .find_map(|found| found.sentence)
+        .map_or(ANY_SENTENCE.to_owned(), |sentence| {
+            format!("\"{sentence}\"")
+        });
+    println!("next: tell your agent one rule in one sentence: {sentence}");
 }
 
 /// One line per host: the hooks setup installs, finds present, leaves to the
@@ -2642,6 +2766,9 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             repo.preset_ids.join(", ")
         ),
     }
+    if let Some(id) = repo.left_off {
+        println!("  presets        left {id} off: it checks the whole crate, so the hits below would stop every push");
+    }
     match &repo.gate {
         ConfigStep::Present { path, id } => {
             println!("  gate hook      already present: {id} in {}", path.display())
@@ -2660,11 +2787,19 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             println!("  pre-push hook  already installed: {}", path.display())
         }
         PushStep::Run(command) => println!("  pre-push hook  {run} {}", command.join(" ")),
-        PushStep::Manual(command) => {
-            println!("  pre-push hook  neither prek nor pre-commit is on PATH; run: {command}")
+        PushStep::Write { path, .. } => println!(
+            "  pre-push hook  {} {}",
+            if applied { "wrote" } else { "would write" },
+            path.display()
+        ),
+        PushStep::Manual(hook) => {
+            println!("  pre-push hook  left alone: {}", hook.display())
         }
         PushStep::Failed(command) => {
             println!("  pre-push hook  failed: {command}; fix the error above and run it again")
         }
+    }
+    if let Err(error) = repo.review_agent.print(&repo.root, applied) {
+        println!("  review agent   {error:#}");
     }
 }
