@@ -49,12 +49,12 @@ fn repo() -> Repo {
 }
 
 fn inputs(repo: &Repo) -> Inputs {
+    let home = repo.root.path().join("home").to_string_lossy().into_owned();
+    // Windows finds the user config and data through the last two.
+    let vars = ["HOME", "APPDATA", "LOCALAPPDATA"];
     Inputs {
         cwd: repo.project(),
-        vars: BTreeMap::from([(
-            "HOME".to_owned(),
-            repo.root.path().join("home").to_string_lossy().into_owned(),
-        )]),
+        vars: BTreeMap::from(vars.map(|name| (name.to_owned(), home.clone()))),
     }
 }
 
