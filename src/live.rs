@@ -161,7 +161,7 @@ pub fn scan_file(
                 renames: BTreeMap::new(),
                 text: match std::fs::read_to_string(path) {
                     Ok(disk) if disk == text => Text::Disk,
-                    _ => Text::Unsaved,
+                    _ => Text::Unsaved(text),
                 },
                 written_at: WrittenAt::default(),
             });

@@ -294,9 +294,9 @@ fn a_banned_call_on_two_prs_queues_an_ast_grep_proposal_from_the_hunk() {
         .unwrap();
     let check = fs::read_to_string(dir.join("check.yml")).unwrap();
     assert!(check.contains("$RECV.unwrap($$$ARGS)"), "{check}");
-    let bad = fs::read_to_string(dir.join("fixtures").join("bad.rs")).unwrap();
+    let bad = fs::read_to_string(dir.join("fixtures").join("bad.rs.txt")).unwrap();
     assert!(bad.contains("read(path).unwrap()"), "{bad}");
-    let fixed = fs::read_to_string(dir.join("fixtures").join("fixed.rs")).unwrap();
+    let fixed = fs::read_to_string(dir.join("fixtures").join("fixed.rs.txt")).unwrap();
     assert!(!fixed.contains("unwrap"), "{fixed}");
     assert!(matches!(
         rule::load_rule(&dir).unwrap().check,

@@ -7,7 +7,7 @@ use oncebitten::proof::{self, BackendKind};
 use oncebitten::replay::{LocalRunner, Verdict};
 use oncebitten::rule::load_rule;
 use serde_json::{json, Value};
-use support::{both, code, stdout, Repo};
+use support::{approval_secret, both, code, stderr, stdout, Repo};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_oncebitten-checker");
 const CALL: &str = "datetime.datetime.utcnow()";
@@ -30,7 +30,7 @@ fn read_baseline(repo: &Repo) -> Value {
 }
 
 fn update(repo: &Repo) {
-    let output = repo.run(&["baseline", "update"], &[]);
+    let output = repo.run(&["baseline", "update", "--yes"], &[]);
     assert_eq!(code(&output), 0, "{}", both(&output));
 }
 
@@ -84,8 +84,8 @@ fn update_says_how_many_findings_it_allowed_and_where() {
     );
     repo.commit_all("two more");
 
-    let second = stdout(&repo.run(&["baseline", "update"], &[]));
-    let third = stdout(&repo.run(&["baseline", "update"], &[]));
+    let second = stdout(&repo.run(&["baseline", "update", "--yes"], &[]));
+    let third = stdout(&repo.run(&["baseline", "update", "--yes"], &[]));
 
     assert!(
         second.ends_with(
@@ -99,7 +99,7 @@ fn update_says_how_many_findings_it_allowed_and_where() {
         "src/b.py",
         &format!("import datetime\nx = {CALL}\ny = {CALL}\nz = {CALL}\n"),
     );
-    let one_more = stdout(&repo.run(&["baseline", "update"], &[]));
+    let one_more = stdout(&repo.run(&["baseline", "update", "--yes"], &[]));
     assert!(one_more.contains("allowed 1 finding(s)"), "{one_more}");
 
     let file = ".oncebitten/baseline.json";
@@ -108,7 +108,7 @@ fn update_says_how_many_findings_it_allowed_and_where() {
         entry.as_object_mut().unwrap().remove("count");
     }
     repo.write(file, &old.to_string());
-    let uncounted = stdout(&repo.run(&["baseline", "update"], &[]));
+    let uncounted = stdout(&repo.run(&["baseline", "update", "--yes"], &[]));
     assert!(uncounted.contains("src/b.py: 2 ("), "{uncounted}");
     assert!(uncounted.contains("without a count"), "{uncounted}");
 }
@@ -177,7 +177,7 @@ require_changed = ["docs/diagram.md"]
     );
     repo.commit_all("rules");
 
-    let output = repo.run(&["baseline", "update"], &[]);
+    let output = repo.run(&["baseline", "update", "--yes"], &[]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     assert!(!both(&output).contains("git-fails"), "{}", both(&output));
@@ -196,7 +196,7 @@ fn update_succeeds_when_a_native_rule_cannot_run() {
     repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
     repo.commit_all("rules");
 
-    let output = repo.run(&["baseline", "update"], &[]);
+    let output = repo.run(&["baseline", "update", "--yes"], &[]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     assert_eq!(read_baseline(&repo)["entries"].as_array().unwrap().len(), 1);
@@ -226,7 +226,7 @@ fn update_writes_nothing_when_a_rule_could_not_run() {
     repo.write(".oncebitten/rules/broken/check.yml", "rule: [\n");
     repo.commit_all("broken");
 
-    let output = repo.run(&["baseline", "update"], &[]);
+    let output = repo.run(&["baseline", "update", "--yes"], &[]);
 
     assert_eq!(code(&output), 2, "{}", both(&output));
     assert!(both(&output).contains("broken"), "{}", both(&output));
@@ -308,4 +308,99 @@ fn update_ignores_the_local_file_even_for_a_hand_made_local_rule() {
         "rules.local/\nbaseline.local.json\n"
     );
     assert!(local_baseline_path(&repo).exists());
+}
+
+#[test]
+fn an_agent_cannot_allow_new_findings_without_a_yes() {
+    let repo = utcnow_repo();
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    repo.commit_all("one");
+    for env in [
+        &[][..],
+        &[("CLAUDECODE", "1")][..],
+        &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", "guess")][..],
+    ] {
+        let refused = repo.run(&["baseline", "update"], env);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        for part in [
+            "in their own terminal: oncebitten baseline update",
+            "src/a.py",
+        ] {
+            assert!(stderr(&refused).contains(part), "{}", both(&refused));
+        }
+        assert!(!baseline_path(&repo).exists());
+    }
+    // The flag for scripts opens nothing in an agent's shell.
+    let flagged = repo.run(&["baseline", "update", "--yes"], &[("CLAUDECODE", "1")]);
+    assert_eq!(code(&flagged), 2, "{}", both(&flagged));
+    assert!(!baseline_path(&repo).exists());
+
+    let allowed = repo.run_with_yes(&["baseline", "update"]);
+    assert_eq!(code(&allowed), 0, "{}", both(&allowed));
+    assert_eq!(read_baseline(&repo)["entries"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_script_allows_new_findings_with_the_flag() {
+    let repo = utcnow_repo();
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    repo.commit_all("one");
+
+    let written = repo.run(&["baseline", "update", "--yes"], &[]);
+
+    assert_eq!(code(&written), 0, "{}", both(&written));
+    assert!(baseline_path(&repo).exists());
+}
+
+#[test]
+fn an_update_that_only_removes_entries_needs_no_yes() {
+    let repo = utcnow_repo();
+    repo.write(
+        "src/a.py",
+        &format!("import datetime\nx = {CALL}\ny = {CALL}\n"),
+    );
+    repo.commit_all("two");
+    update(&repo);
+    repo.write("src/a.py", &format!("import datetime\nx = {CALL}\n"));
+
+    let fewer = repo.run(&["baseline", "update"], &[("CLAUDECODE", "1")]);
+
+    assert_eq!(code(&fewer), 0, "{}", both(&fewer));
+    assert_eq!(read_baseline(&repo)["entries"][0]["count"], 1);
+}
+
+#[test]
+fn a_yes_to_the_baseline_covers_only_the_findings_it_showed() {
+    let repo = utcnow_repo();
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    let ask = || {
+        let payload = json!({
+            "session_id": "s",
+            "cwd": repo.project(),
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "oncebitten baseline update"},
+        });
+        let output = repo.run_with_stdin(&["steer", "--host", "claude"], &[], &payload.to_string());
+        stdout(&output)
+    };
+    repo.commit_all("one");
+    let answer: Value = serde_json::from_str(&ask()).unwrap();
+    let shown = answer["hookSpecificOutput"]["permissionDecisionReason"].to_string();
+    for part in ["Let these findings through", "src/a.py: 1 (py-utcnow)"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &*secret)];
+    let later = format!("import datetime\nz = {CALL}\n{CALL}\n");
+    repo.write("src/a.py", &later);
+
+    let more = repo.run(&["baseline", "update"], &yes);
+    assert_eq!(code(&more), 2, "{}", both(&more));
+    repo.write("src/a.py", &format!("import datetime\nz = {CALL}\n"));
+    let same = repo.run(&["baseline", "update"], &yes);
+    assert_eq!(code(&same), 0, "{}", both(&same));
+    // Nothing new to allow, so nobody is asked.
+    assert_eq!(ask(), "");
 }

@@ -144,7 +144,7 @@ fn a_retired_rule_needs_no_proof_and_never_gates() {
 #[test]
 fn baseline_update_prunes_a_retired_rule() {
     let repo = violating_branch();
-    let update = repo.run(&["baseline", "update"], &[]);
+    let update = repo.run(&["baseline", "update", "--yes"], &[]);
     assert_eq!(code(&update), 0, "{}", both(&update));
     let baseline = repo.project().join(".oncebitten/baseline.json");
     assert!(fs::read_to_string(&baseline).unwrap().contains("py-utcnow"));

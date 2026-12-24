@@ -1,7 +1,8 @@
 //! Who may turn a rule on or off: a person, never the agent on its own. A
 //! person does it in their own terminal, or answers the host's permission
 //! prompt that the steer hook raises when an agent runs `proposals accept`,
-//! `rules retire`, `rules rollback` or `exception add`.
+//! `rules retire`, `rules rollback`, `exception add` or a `baseline update`
+//! that lets more through.
 //! The hook puts a one-use secret into the very command it asks about, so a
 //! "no" releases nothing and no other process can use the question.
 
@@ -12,9 +13,11 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::baseline::{self, Baseline};
 use crate::config::{self, Inputs, Platform};
 use crate::engine::astgrep::Scanner;
 use crate::exceptions::{self, Exception};
+use crate::gate;
 use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::lifecycle;
@@ -55,10 +58,13 @@ const HIDDEN: [std::ops::RangeInclusive<char>; 7] = [
 const FIXTURES_DIR: &str = "fixtures";
 const ACCEPT_PATTERN: &str =
     r"(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+proposals\s+accept(\s.*)?$";
-const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add)(\s.*)?$";
+const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add|baseline\s+update)(\s.*)?$";
 const REASON_FLAG: &str = "--reason";
 const PATHS_FLAG: &str = "--paths";
 const EXPIRES_FLAG: &str = "--expires";
+const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
+/// Files named in the question about a baseline.
+const BASELINE_FILES: usize = 20;
 
 /// What the hook showed the person: this rule, in these bytes, with or without
 /// `--deny`. Only the hash of the secret is stored.
@@ -78,8 +84,8 @@ struct Grant {
 pub struct Change {
     /// What a yes to it is recorded under.
     key: String,
-    /// The rule's directory; a yes covers these bytes only.
-    dir: PathBuf,
+    /// The rule's directory, of a change to one rule; a yes covers these bytes only.
+    dir: Option<PathBuf>,
     /// The question, with what the person needs to answer it.
     pub shown: String,
     refusal: String,
@@ -180,7 +186,7 @@ pub fn review(
             continue;
         }
         let grant = Grant {
-            dir_sha256: proof::dir_hash(&change.dir)?,
+            dir_sha256: bytes_of(change.dir.as_deref())?,
             deny: false,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
@@ -212,7 +218,7 @@ pub fn require(
         return Ok(());
     };
     if let Some(dir) = row.dir.as_deref() {
-        if granted(inputs, &row.cluster, dir, deny, replaces, now)? {
+        if granted(inputs, &row.cluster, Some(dir), deny, replaces, now)? {
             return Ok(());
         }
     }
@@ -225,7 +231,14 @@ pub fn require_change(inputs: &Inputs, change: &Change, terminal: bool, now: i64
         return Ok(());
     };
     let shown = Some(change.shown.as_str());
-    if granted(inputs, &change.key, &change.dir, false, shown, now)? {
+    if granted(
+        inputs,
+        &change.key,
+        change.dir.as_deref(),
+        false,
+        shown,
+        now,
+    )? {
         return Ok(());
     }
     bail!("{why}. {}", change.refusal)
@@ -235,7 +248,7 @@ pub fn require_change(inputs: &Inputs, change: &Change, terminal: bool, now: i64
 fn granted(
     inputs: &Inputs,
     key: &str,
-    dir: &Path,
+    dir: Option<&Path>,
     deny: bool,
     replaces: Option<&str>,
     now: i64,
@@ -253,7 +266,11 @@ fn granted(
     std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
     let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
     let same = grant.deny == deny && grant.replaces.as_deref() == replaces;
-    Ok(fresh && same && grant.dir_sha256 == proof::dir_hash(dir)?)
+    Ok(fresh && same && grant.dir_sha256 == bytes_of(dir)?)
+}
+
+fn bytes_of(dir: Option<&Path>) -> Result<String> {
+    dir.map_or(Ok(String::new()), proof::dir_hash)
 }
 
 impl Change {
@@ -269,7 +286,7 @@ impl Change {
         let dir = dir_of(&rule.rule)?;
         Ok(Change {
             key: format!("{} {}", off.verb(), canonical(dir)?.display()),
-            dir: dir.to_owned(),
+            dir: Some(dir.to_owned()),
             shown: visible(&lines.join("\n")),
             refusal: format!(
                 "Only a person can turn a rule off. Tell the user why it should go and ask them \
@@ -319,7 +336,7 @@ impl Change {
                 repo.display(),
                 canonical(dir)?.display()
             ),
-            dir: dir.to_owned(),
+            dir: Some(dir.to_owned()),
             shown: visible(&lines.join("\n")),
             refusal: format!(
                 "Only a person can except a file from a rule. Fix the code, or tell the user why \
@@ -327,6 +344,37 @@ impl Change {
                 visible(&command)
             ),
         })
+    }
+
+    /// Letting through what `current` holds in `repo` and the baseline there does
+    /// not; `None` when that is nothing.
+    pub fn allow(repo: &Path, known: &Baseline, current: &Baseline) -> Result<Option<Change>> {
+        let files = baseline::allowed_lines(known, current);
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let repo = canonical(repo)?;
+        let mut lines = vec![
+            "Let these findings through (baseline)? The baseline does not hold them yet:"
+                .to_owned(),
+            format!("in: {}", repo.display()),
+        ];
+        lines.extend(files.iter().take(BASELINE_FILES).cloned());
+        if files.len() > BASELINE_FILES {
+            lines.push(format!("  ({} more files)", files.len() - BASELINE_FILES));
+        }
+        let shown = visible(&lines.join("\n"));
+        // The whole new file, so that a yes covers the findings the question does not name.
+        let after = proof::text_sha256(&baseline::render(current)?);
+        Ok(Some(Change {
+            key: format!("baseline {} {after}", repo.display()),
+            dir: None,
+            refusal: format!(
+                "Only a person can put findings in the baseline. Fix the code, or show the user \
+                 this and ask them to run this in their own terminal: oncebitten baseline update\n{shown}"
+            ),
+            shown,
+        }))
     }
 }
 
@@ -364,6 +412,7 @@ fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
         let change = match matched[1].split_whitespace().last() {
             Some("retire") => off(Off::Retire),
             Some("rollback") => off(Off::Rollback),
+            Some("update") => allowed(args, inputs),
             _ => excepted(args, inputs),
         };
         if let Some(change) = change.transpose()? {
@@ -373,6 +422,19 @@ fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
         }
     }
     Ok(found)
+}
+
+/// What `baseline update` would let through now; `None` when nothing, or when it cannot run.
+fn allowed(args: &str, inputs: &Inputs) -> Option<Result<Change>> {
+    if args
+        .split_whitespace()
+        .any(|word| HELP_FLAGS.contains(&word))
+    {
+        return None;
+    }
+    let (repo, current) = gate::current_baseline(inputs).ok()?;
+    let known = baseline::read_all(&repo, false).unwrap_or_default();
+    Change::allow(&repo, &known, &current).transpose()
 }
 
 /// The exception that `exception add` with `args` would write; `None` when it would refuse them.
@@ -422,12 +484,16 @@ fn first_name(args: &str) -> Option<String> {
     None
 }
 
+/// The variable that says an agent runs this shell.
+pub fn agent(inputs: &Inputs) -> Option<&'static str> {
+    AGENT_VARS
+        .into_iter()
+        .find(|name| inputs.vars.contains_key(*name))
+}
+
 /// Why no person can be typing this command; `None` when one may be.
 pub fn no_person(inputs: &Inputs, terminal: bool) -> Option<String> {
-    let agent = AGENT_VARS
-        .iter()
-        .find(|name| inputs.vars.contains_key(**name));
-    match agent {
+    match agent(inputs) {
         Some(name) => Some(format!("{name} is set, so an agent runs this shell")),
         None if !terminal => Some("this command does not run in a terminal".to_owned()),
         None => None,

@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::host::shown;
+use super::host::{shown, shown_name};
 use super::{Backend, RawRun, ReplaySpec};
 
 pub const DEFAULT_BASE_IMAGE: &str = "nvcr.io/nvidia/base/ubuntu:24.04";
@@ -168,11 +168,8 @@ fn build_context(
     std::fs::copy(&spec.checker, context.join("checker")).map_err(io)?;
     std::fs::copy(&spec.rule, context.join("rule").join(spec.rule_name())).map_err(io)?;
     for (index, file) in files.iter().enumerate() {
-        let name = file
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        std::fs::copy(file, context.join(format!("corpus/{index}-{name}"))).map_err(io)?;
+        let target = context.join("corpus").join(shown_name(index, file));
+        std::fs::copy(file, target).map_err(io)?;
     }
     let dockerfile = format!(
         "FROM {base_image}\nCOPY checker {CHECKER_IN_SANDBOX}\nCOPY rule /rule\nCOPY corpus {CORPUS_IN_SANDBOX}\n"

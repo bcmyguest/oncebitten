@@ -30,7 +30,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone |
 | `command --wider` | Also block the same tool's other spellings, which a draft without it lists as not blocked |
 
-The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
+The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued; its example files end in `.txt`, so your linters and tests skip them ([rules.md](rules.md)). The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
 
 A test on two examples says nothing about other spellings of the command, so `draft command` also tries the rule on those and prints what it blocks and what it does not:
 
@@ -93,7 +93,7 @@ The draft is the optional `draft` key of the triage answer, `null` when no rule 
 | `command`, `fired_exit_codes`, `fired_output_contains` | native only |
 | `when_changed`, `require_changed` | diff only, non-empty glob arrays |
 | `prompt` | prompt steer only: a regex on the user's prompt, at most 1000 characters |
-| `bad`, `fixed` | `{name, content}`; named `bad.<ext>` and `fixed.<ext>` (diff: `.diff`), at most 64 KiB each |
+| `bad`, `fixed` | `{name, content}`; named `bad.<ext>` and `fixed.<ext>` (diff: `.diff`), at most 64 KiB each; written with `.txt` added |
 | `corpus` | up to 10 `{name, content}` files the check must pass; replay needs at least one |
 
 Validation is as strict as for a hand-written rule: the written `rule.toml` must load, `check.yml` must compile, globs must parse, and file names must be plain names that Windows can also write (no `<>:"|?*` or control characters, no trailing dot or space, no reserved device names such as `nul`, `con` or `com1`). A write that fails midway removes the rule directory. Keys for another engine are rejected.

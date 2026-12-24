@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use super::{plan_push, push_paths, PushStep};
+use super::{created, plan_push, push_paths, PushStep};
 use crate::approval;
 use crate::config::{self, Inputs, Platform};
 use crate::sources;
@@ -69,6 +69,10 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
         (
             approval::grants_dir(&db),
             "questions about turning a rule on",
+        ),
+        (
+            created::record_path(&inputs.vars)?,
+            "which agent settings files setup created",
         ),
         (
             sources::sources_root(&inputs.vars, platform)?,
@@ -179,7 +183,7 @@ fn npm_cache(inputs: &Inputs, platform: Platform) -> Option<PathBuf> {
 }
 
 /// A line for the shell people have there: a POSIX one, or PowerShell.
-fn delete(paths: &[PathBuf], tree: bool, platform: Platform) -> String {
+pub fn delete(paths: &[PathBuf], tree: bool, platform: Platform) -> String {
     let shown = paths.iter().map(|path| path.display().to_string());
     match platform {
         Platform::Unix => {

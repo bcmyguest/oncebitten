@@ -253,14 +253,16 @@ Run it in each repository you set up, then remove the package, then for npm the 
 | Push hook | Deletes the hook that `setup` wrote. A hook that prek or pre-commit installed goes when no other hook is configured, or when `setup` installed it and no other hook names the pre-push stage; the hook you had before (`pre-push.legacy`) comes back. A script of `setup` in `pre-push.legacy` goes, and the runner's hook stays. All worktrees of a repository share this hook. Otherwise it stays, with a line that says so. |
 | Gate entry | Takes this repository's entry out of `.pre-commit-config.yaml`, other lines unchanged, and deletes the file when nothing else is in it (it keeps `repos: []` when another pre-commit hook still reads the file). Commit the change: it turns the push check off for everybody who pulls it. |
 | Project files | Takes the line that `setup` wrote out of `info/exclude`. Deletes `.oncebitten/config.toml` when `setup` created it and nobody changed it, and `.oncebitten/` when nothing else is in it. Files that git tracks stay. |
-| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. |
+| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. Deletes a settings file of Claude Code, Codex or Cursor when `setup` created it (0.10.0 and older did not record that) and nothing else is in it. |
 | Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
 | Stays | Your rules and every other setting in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
 | Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine. |
 
-It ends with what is left and the command for each part:
+It ends with what is left and the command for each part. When git tracks files in `.oncebitten/`, it says that the folder belongs to the team and prints no command for it:
 
 ```text
+still there: /home/you/api/.oncebitten
+  your rules, drafts and baseline of this repository; to delete it: rm -r '/home/you/api/.oncebitten'
 still there: /home/you/.local/share/oncebitten/events.db (recorded prompts, commands and proposals of every repository)
 still there: /home/you/.local/share/oncebitten/approvals (questions about turning a rule on)
 to remove the rest, in this order:

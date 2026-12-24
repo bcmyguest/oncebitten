@@ -76,7 +76,7 @@ if [ -n "$id" ]; then
   echo "# touched" >> src/app.py
   git add -A && commit touch
   oncebitten gate pr --base "$base" && ok "gate passes existing code" || ko "gate passes existing code"
-  cp "$bad" "src/new_case.${bad##*.}"
+  code=${bad%.txt}; cp "$bad" "src/new_case.${code##*.}"
   git add -A && commit new
   oncebitten gate pr --base "$base"; [ $? = 1 ] && ok "gate fails a new copy of the bad fixture" || ko "gate fails a new copy of the bad fixture"
 fi

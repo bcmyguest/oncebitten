@@ -1009,7 +1009,7 @@ fn a_secret_in_a_fixture_stops_the_delivery_and_names_the_line() {
             .unwrap_err();
 
         let error = format!("{error:#}");
-        assert!(error.contains("bad.diff:2"), "{error}");
+        assert!(error.contains("bad.diff.txt:2"), "{error}");
         assert!(error.contains("<token>"), "{error}");
         assert!(!error.contains(&secret), "{error}");
         assert!(world.draft_dir().exists());

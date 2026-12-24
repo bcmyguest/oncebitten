@@ -337,7 +337,7 @@ fn a_known_match_is_known_by_the_pushed_commit() {
     repo.git(&["checkout", "-q", "main"]);
     repo.write(FILE, BAD);
     repo.commit_all("old");
-    ok(&repo, &["baseline", "update"]);
+    ok(&repo, &["baseline", "update", "--yes"]);
     repo.commit_all("known");
     repo.git(&["push", "-q", "origin", "main"]);
     repo.git(&["checkout", "-q", "-B", "feature"]);

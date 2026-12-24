@@ -2,6 +2,7 @@
 //! the hooks `hooks install` would add, the presets `init` would enable and
 //! the pre-push gate, and applies that plan.
 
+pub mod created;
 pub mod left;
 pub mod remove;
 
@@ -381,6 +382,9 @@ fn would_change(kind: HookKind, host: Host, path: &Path, target: &Target) -> Res
 
 /// Writes every hook the plan marks `Install`.
 pub fn apply_host(plan: &HostPlan, target: &Target) -> Result<()> {
+    if hooks::shares_settings(plan.host) {
+        created::record(target.vars, plan.changes().map(|(_, path)| path))?;
+    }
     for (kind, path) in plan.changes() {
         hooks::install_hook(kind, plan.host, path, target.exe, target.platform)?;
     }
