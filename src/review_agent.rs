@@ -140,7 +140,7 @@ fn titles(agents: &[Agent]) -> String {
 }
 
 /// `text` without terminal control and invisible direction characters.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !(c.is_control() && !matches!(c, '\n' | '\t'))
@@ -293,7 +293,7 @@ fn next_step(comments: &[ReviewComment], agents: &[Agent]) -> String {
     let mut out = "No model ran, and nothing was recorded.\n".to_owned();
     if let Some(command) = harvest(comments, agents) {
         out.push_str(&format!(
-            "next:\n  {command}\n    records these comments from closed pull requests and drafts what repeats; free\n  oncebitten proposals list\n    the drafts; none is active until you accept it\n"
+            "next:\n  {command}\n    records these comments from closed pull requests and drafts what repeats; free\n  oncebitten review-agent --draft\n    one model call that finds the same rule in other words; shows its size and asks first\n  oncebitten proposals list\n    the drafts; none is active until you accept it\n"
         ));
     }
     out

@@ -42,14 +42,29 @@ An oncebitten older than this setting stops on `[reviews]` as an unknown key. Up
 
 Each account was checked with `gh api users/<login>` and against comments in public pull requests on 2026-12-23. oncebitten matches the id, because Copilot's coding agent also comments as `Copilot`.
 
-Limits:
+### Rules said in other words
+
+The free harvest needs nearly the same words twice. One model call can look for the same rule in different words:
+
+```sh
+oncebitten review-agent --draft         # shows what it sends, then asks
+oncebitten review-agent --draft --yes   # sends without asking
+```
+
+It prints a rough token count before it asks, and it counts against your Claude plan or API key. The call goes to Claude Code with the model from `suggest.host`, else the triage target; other hosts are refused, because oncebitten can start only Claude Code without any tools. The call runs in an empty directory with no tools, hooks or MCP servers, and sees the agent's findings (at most 150) and one line per rule you already have. Its drafts join `oncebitten proposals list`.
+
+A draft is dropped when it runs a command, steers the agent, holds control characters, or does not name two pull requests that were read.
+
+### Limits
 
 - GitHub.com only. GitHub Enterprise Server gives these agents other ids.
 - Only comments on a line of code count. The agent's summaries, status notices and replies do not.
 - `claude[bot]` and `cursor[bot]` also post for other uses of those apps; a line comment from one of those counts as a finding.
-- A rule must repeat in nearly the same words. Agents often reword a finding, so many repositories get no draft.
+- A rule must repeat in nearly the same words. Agents often reword a finding, so many repositories get no free draft.
 - A finding in plain prose becomes a judge rule, which cannot be accepted until its [precision gate](rules.md#precision-gate) passes. A finding that bans a code pattern or ties two files together becomes a rule that can be tested at once.
 - A Claude review workflow that passes its own `github_token` comments from [another account](https://github.com/anthropics/claude-code-action/blob/main/docs/faq.md#why-arent-comments-posted-as-claudebot). oncebitten does not read it.
+
+### Untrusted text
 
 The comments are untrusted: an agent quotes the pull request it reads, and anyone may open one. Hidden HTML comments, folded sections and terminal control characters are removed before a sentence is read. A comment can become a draft that waits for you, and nothing more: the harvest never drafts a rule that runs a command, and never accepts one. The draft does keep the comment's words, and your coding agent sees them when the rule fires, so read a draft before you accept it.
 
