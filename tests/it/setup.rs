@@ -1178,7 +1178,7 @@ mod cli {
         );
 
         fs::remove_file(bin(repo.root.path()).join("ruff")).unwrap();
-        venv(&repo, "ruff", "touch ran");
+        venv(&repo, "ruff", ": > ran");
         repo.commit_all("ship a ruff");
         let out = done(&repo, &["--dry-run"]);
         assert!(
@@ -1188,6 +1188,30 @@ mod cli {
             "{out}"
         );
         assert!(!repo.project().join("ran").exists());
+    }
+
+    #[test]
+    fn setup_never_runs_import_linter_which_can_load_the_repositorys_code() {
+        let repo = sandbox();
+        repo.write("app.py", "x = 1\n");
+        repo.write(
+            ".importlinter",
+            "[importlinter]\nroot_package = app\n\n[importlinter:contract:acyclic-siblings]\nname = a\ntype = acyclic_siblings\n",
+        );
+        repo.commit_all("contract");
+        fake(repo.root.path(), "lint-imports", ": > ran");
+        for args in [["--dry-run"], ["--yes"]] {
+            let out = done(&repo, &args);
+            assert!(
+                out.contains("left py-acyclic-siblings off: import-linter can load"),
+                "{out}"
+            );
+            assert!(
+                out.contains("run oncebitten init --preset py-acyclic-siblings"),
+                "{out}"
+            );
+            assert!(!repo.project().join("ran").exists());
+        }
     }
 
     #[test]

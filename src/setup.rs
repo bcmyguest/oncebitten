@@ -56,8 +56,17 @@ const INSTALLER: &str = "https://raw.githubusercontent.com/bcmyguest/oncebitten/
 /// What a refused push says when the binary is gone.
 const GONE: &str = "push refused: oncebitten is no longer installed, so nothing checked this push. Install it again: https://oncebitten.dev/docs/install/";
 
-/// Checking this preset builds the crate, which runs its build scripts.
-const WHOLE_CRATE_PRESET: &str = "rust-no-unwrap";
+/// Presets whose check runs code of the repository, so setup never tries them, and why.
+const UNTRIED_PRESETS: [(&str, &str); 2] = [
+    (
+        "rust-no-unwrap",
+        "checking it builds this crate, which setup does not do",
+    ),
+    (
+        "py-acyclic-siblings",
+        "import-linter can load this repository's code, which setup does not do",
+    ),
+];
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -758,11 +767,13 @@ pub fn try_preset(
             ),
         );
     }
-    if id == WHOLE_CRATE_PRESET {
-        let why = "checking it builds this crate, which setup does not do";
+    if let Some((_, why)) = UNTRIED_PRESETS.iter().find(|(preset, _)| *preset == id) {
         return match listed {
             true => Ok(None),
-            false => held(why.to_owned(), format!("run oncebitten init --preset {id}")),
+            false => held(
+                (*why).to_owned(),
+                format!("run oncebitten init --preset {id}"),
+            ),
         };
     }
     let files: Vec<String> = check::git_names(inputs, root, &["ls-files", "-z"])?
@@ -770,7 +781,7 @@ pub fn try_preset(
         .filter(|name| root.join(name).is_file())
         .collect();
     let mut command = command.clone();
-    // Both ruff and lint-imports take it; a dry run writes nothing.
+    // A dry run writes nothing, so ruff keeps no cache.
     command.push("--no-cache".to_owned());
     let outcome = native::run_scoped(
         &command,
