@@ -20,6 +20,21 @@ const RUNNERS: [(&str, &str); 4] = [
     ("pnpm", "dlx"),
     ("yarn", "dlx"),
 ];
+/// Subcommands that start the program after them: the rule is about that program.
+const STARTERS: [(&str, &str); 12] = [
+    ("bundle", "exec"),
+    ("hatch", "run"),
+    ("mise", "exec"),
+    ("mise", "x"),
+    ("pdm", "run"),
+    ("pipenv", "run"),
+    ("pixi", "run"),
+    ("pnpm", "exec"),
+    ("poetry", "run"),
+    ("rye", "run"),
+    ("uv", "run"),
+    ("yarn", "exec"),
+];
 /// Subcommands that take one more: `docker volume prune`; `*` is every one.
 const NESTED: [(&str, &str); 17] = [
     ("aws", "*"),
@@ -295,6 +310,11 @@ pub fn trigger_for(sentence: &str, command: &str, allowed: &[&str]) -> String {
         Some(same) if !tried.broader => return same,
         _ => {}
     }
+    if !tried.known {
+        if let Some(whole) = named::whole_program(sentence, bad, allowed) {
+            return whole;
+        }
+    }
     let sentence = if tried.known { "" } else { sentence };
     named::narrowed(sentence, bad, allowed, &typed).unwrap_or(typed)
 }
@@ -341,6 +361,18 @@ pub struct Head<'a> {
     pub flag: Option<&'a str>,
     /// Whether `flag` stands before the subcommand.
     pub leading: bool,
+    /// What stands before the program a runner starts, when its usual options do not say it.
+    before: Option<Before<'a>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Before<'a> {
+    /// Tools, options and `--`: `mise exec node@20 -- node`.
+    Dashes,
+    /// `mise exec node`, which names a tool and no program.
+    NoDashes,
+    /// An option nobody listed, and whether the word after it was read as its value.
+    Unknown { option: &'a str, valued: bool },
 }
 
 impl Head<'_> {
@@ -351,8 +383,40 @@ impl Head<'_> {
 
     fn subcommand(&self) -> String {
         let options = spellings::options(&self.program);
-        let word = |word: &&str| format!(r"{options}\s+{}", regex::escape(word));
-        self.words.iter().map(word).collect()
+        let own = match self.before {
+            Some(Before::Dashes) => Some(spellings::before_dashes()),
+            Some(Before::Unknown {
+                option,
+                valued: true,
+            }) => Some(spellings::options_and(&self.program, option)),
+            _ => None,
+        };
+        let word = |(at, word): (usize, &&str)| {
+            let before = own.as_ref().filter(|_| at == 1).unwrap_or(&options);
+            format!(r"{before}\s+{}", regex::escape(word))
+        };
+        self.words.iter().enumerate().map(word).collect()
+    }
+
+    /// The program and its subcommand as a person types them.
+    pub fn said(&self) -> String {
+        let mut said = self.program.clone();
+        for (at, word) in self.words.iter().enumerate() {
+            if at == 1 && self.before == Some(Before::Dashes) {
+                said.push_str(" --");
+            }
+            said.push(' ');
+            said.push_str(word);
+        }
+        said
+    }
+
+    /// Whether only `base`, and no regex for `said`, finds the command.
+    pub fn odd(&self) -> bool {
+        matches!(
+            self.before,
+            Some(Before::Dashes | Before::Unknown { valued: true, .. })
+        )
     }
 
     /// A regex for the program and its subcommand.
@@ -374,6 +438,10 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
         rest.drain(..2);
     } else if rest.len() > 1 && RUNNERS.contains(&(program.as_str(), rest[0])) {
         program = format!("{program} {}", rest.remove(0));
+    }
+    let tool = |(name, sub): &(&str, &str)| program == format!("{name} {sub}");
+    if RUNNERS.iter().any(tool) {
+        rest.drain(..before_tool(&rest));
     }
     let mut leading = None;
     let mut at = 0;
@@ -400,14 +468,101 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
     if words.first().is_some_and(|sub| nested(sub)) {
         words.extend(rest.get(at + 1).filter(plain));
     }
-    let mut after = rest.iter().skip(at + words.len()).copied();
+    let mut end = at + words.len();
+    let mut before = None;
+    let starts = |sub: &&str| STARTERS.contains(&(program.as_str(), *sub));
+    if words.first().is_some_and(starts) {
+        (end, before) = before_program(&program, &rest, end);
+        let started = rest.get(end).copied();
+        words.extend(started);
+        end += usize::from(started.is_some());
+        let module = started.is_some_and(|name| name.starts_with("python"));
+        if module && rest.get(end) == Some(&"-m") && rest.len() > end + 1 {
+            words.extend(&rest[end..end + 2]);
+            end += 2;
+        }
+    }
+    let mut after = rest.iter().skip(end).copied();
     let flag = leading.or_else(|| after.find(|word| word.starts_with('-')));
     Some(Head {
         program,
         words,
         flag,
         leading: leading.is_some(),
+        before,
     })
+}
+
+/// Where in `rest` the program that `runner` starts stands, looking from `at` on.
+fn before_program<'a>(
+    runner: &str,
+    rest: &[&'a str],
+    mut at: usize,
+) -> (usize, Option<Before<'a>>) {
+    if runner == "mise" {
+        let dashes = rest.iter().skip(at).position(|word| *word == "--");
+        return match dashes {
+            Some(found) => (at + found + 1, Some(Before::Dashes)),
+            None => (at, Some(Before::NoDashes)),
+        };
+    }
+    let mut before = None;
+    while let Some(word) = rest.get(at).copied() {
+        at += 1;
+        match word {
+            "--" => break,
+            _ if word.starts_with('+') && runner == "hatch" => continue,
+            _ if !word.starts_with('-') => return (at - 1, before),
+            _ => {}
+        }
+        if matches!(spellings::takes_value(runner, word), Some(Valued::Next)) {
+            at += 1;
+        } else if spellings::may_take_value(runner, word) && rest.get(at) != Some(&"--") {
+            let valued = rest.get(at + 1) == Some(&"--");
+            before = Some(Before::Unknown {
+                option: word,
+                valued,
+            });
+            at += usize::from(valued);
+        }
+    }
+    (at, before)
+}
+
+/// What to tell a person when the program that the runner in `bad` starts is a guess.
+pub fn unsure(bad: &str) -> Option<String> {
+    let head = command_head(after_cd(bad.trim()))?;
+    let runner = format!("{} {}", head.program, head.words.first()?);
+    let took = match head.words.get(1) {
+        Some(word) => format!("it took `{word}`"),
+        None => "it took none".to_owned(),
+    };
+    let (why, dashes) = match head.before? {
+        Before::Dashes => return None,
+        Before::NoDashes => (
+            format!("`{runner}` runs the word after `--` and there is no `--`"),
+            " --",
+        ),
+        Before::Unknown { option, .. } => (
+            format!("oncebitten does not know whether `{option}` of `{runner}` takes a value"),
+            "",
+        ),
+    };
+    Some(format!(
+        "not sure which word is the program: {why}, so {took}\n\
+         if that is wrong, draft the rule again with the program right after `{runner}{dashes}`: \
+         --bad '{runner}{dashes} <program> ...'"
+    ))
+}
+
+/// How many of a runner's `words` end its own options: `--yes --` in `npm exec --yes -- jest`.
+pub fn before_tool(words: &[&str]) -> usize {
+    let options = words.iter().take_while(|word| word.starts_with('-'));
+    let options = options.take_while(|word| **word != "--").count();
+    match words.get(options) {
+        Some(&"--") if words.len() > options + 1 => options + 1,
+        _ => 0,
+    }
 }
 
 /// Whether both commands run the same program and subcommand, after any

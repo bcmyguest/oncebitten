@@ -369,7 +369,10 @@ fn a_manual_triage_upgrades_a_finding_to_a_proven_prompt_steer_proposal() {
     let out = repo.run(&["triage", &id, "--host", "claude"], &env.pairs());
     assert_eq!(code(&out), 0, "{}", both(&out));
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(stderr.contains("proposed a proven rule"), "{stderr}");
+    assert!(
+        stderr.contains("proposed a rule that passes its own examples"),
+        "{stderr}"
+    );
 
     let line = list_line(&repo, &env, &id);
     assert!(line.contains("stop-means-stop"), "{line}");

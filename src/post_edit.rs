@@ -330,16 +330,17 @@ fn render(scans: &[Written], writer: Writer, left: &Left) -> Option<Report> {
                             Some(line) => format!("{}:{line}", scanned.rel),
                             None => scanned.rel.clone(),
                         };
-                        let mut lines = vec![format!(
-                            "{at}: {}: {}",
-                            resolved.id,
-                            hit.finding.message.trim()
-                        )];
-                        for extra in [hit.note.as_deref(), Some(&resolved.rule.description)]
+                        let sentence = resolved.rule.description.trim();
+                        let message = match hit.finding.message.trim() {
+                            "" => sentence,
+                            message => message,
+                        };
+                        let mut lines = vec![format!("{at}: {}: {message}", resolved.id)];
+                        for extra in [hit.note.as_deref(), Some(sentence)]
                             .into_iter()
                             .flatten()
                             .map(str::trim)
-                            .filter(|extra| !extra.is_empty())
+                            .filter(|extra| !extra.is_empty() && *extra != message)
                         {
                             lines.extend(extra.lines().map(|line| format!("  {line}")));
                         }

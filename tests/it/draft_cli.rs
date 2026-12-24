@@ -1428,3 +1428,125 @@ fn a_rule_about_a_flag_says_that_it_needs_the_flag() {
         "{shown}"
     );
 }
+
+/// Drafts `bad` with `fixed` and returns the output.
+fn shown(sentence: &str, bad: &str, fixed: &str) -> String {
+    let drafted = Repo::new().run(&pipe(sentence, bad, fixed), &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    stdout(&drafted)
+}
+
+/// The lines under "blocked" and those under "NOT blocked".
+fn nearby(shown: &str) -> (Vec<&str>, Vec<&str>) {
+    let under = |title: &str| -> Vec<&str> {
+        let lines = shown.lines().skip_while(|line| *line != title).skip(1);
+        let lines = lines.take_while(|line| line.starts_with("  "));
+        lines.map(|line| &line[2..]).collect()
+    };
+    (
+        under("also tried, blocked:"),
+        under("also tried, NOT blocked:"),
+    )
+}
+
+#[test]
+fn a_piped_program_behind_a_runner_is_held_and_its_neighbour_is_shown() {
+    for (bad, fixed, neighbour) in [
+        (
+            "uv run pytest | tail",
+            "uv run pytest",
+            "uv run other | tail",
+        ),
+        (
+            "uv run --frozen pytest | tail",
+            "uv run pytest",
+            "uv run other | tail",
+        ),
+        ("make -j4 test | tail", "make -j4 test", "make other | tail"),
+    ] {
+        let shown = shown("Never pipe test output", bad, fixed);
+        let (_, missed) = nearby(&shown);
+        assert!(missed.contains(&neighbour), "{bad}: {shown}");
+    }
+}
+
+#[test]
+fn a_draft_for_any_program_lists_nearby_commands_on_both_sides() {
+    let bare = shown("Never run bare pytest", "pytest -q", "uv run pytest -q");
+    let (blocked, _) = nearby(&bare);
+    assert!(blocked.contains(&"pytest"), "{bare}");
+    let kubectl = shown(
+        "Never touch production",
+        "kubectl delete ns prod",
+        "kubectl get ns",
+    );
+    let (blocked, missed) = nearby(&kubectl);
+    assert!(blocked.contains(&"kubectl delete other"), "{kubectl}");
+    assert!(missed.contains(&"kubectl other"), "{kubectl}");
+    let flag = shown("Never let pytest be quiet", "pytest -q", "uv run pytest");
+    let (_, missed) = nearby(&flag);
+    assert!(missed.contains(&"pytest"), "{flag}");
+}
+
+#[test]
+fn a_comment_pattern_says_how_many_lines_a_text_search_finds_more() {
+    let repo = Repo::new();
+    let ignored =
+        "a = f()  # type: ignore\nb = f()  # type: ignore[code]\nc = f()  # type: ignore[arg]\n";
+    repo.write("app.py", ignored);
+    repo.write("notes.txt", "# type: ignore[text]\n");
+    repo.commit_all("app");
+    let mut args = CODE;
+    args[6] = "# type: ignore";
+    args[8] = "x = f()  # type: ignore";
+    args[10] = "x = f()";
+    let drafted = repo.run(&args, &[]);
+    let shown = stdout(&drafted);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let line =
+        "NOT caught: 2 of the 3 lines a text search finds for `type: ignore`, such as app.py:2";
+    assert!(shown.contains(line), "{shown}");
+    let rule = "kind: comment, regex: 'type: ignore'";
+    assert!(shown.contains(rule), "{shown}");
+    repo.write("app.py", "a = f()  # type: ignore\n");
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(!shown.contains("text search"), "{shown}");
+}
+
+#[test]
+fn list_and_show_say_that_only_the_rules_own_examples_were_tried() {
+    let repo = Repo::new();
+    let id = proposal(&repo.run(&CODE, &[]));
+    let list = stdout(&repo.run(&["proposals", "list"], &[]));
+    assert!(list.contains("  passes-own-examples  "), "{list}");
+    let show = stdout(&repo.run(&["proposals", "show", &id], &[]));
+    let tested = "tested: blocks its bad example, lets its 1 allowed example through; no other code was tried";
+    assert!(show.contains(tested), "{show}");
+    assert!(!format!("{list}{show}").contains("proven"), "{list}{show}");
+}
+
+#[test]
+fn a_draft_says_when_it_is_unsure_which_word_is_the_program() {
+    for (sentence, pipe) in [("Never do that", ""), ("Never pipe rake", " | tail")] {
+        let bad = format!("bundle exec --odd x rake{pipe}");
+        let drafted = shown(sentence, &bad, "bin/rake");
+        let line = "not sure which word is the program: oncebitten does not know whether `--odd` of `bundle exec` takes a value, so it took `x`";
+        assert!(drafted.contains(line), "{drafted}");
+        let way = "if that is wrong, draft the rule again with the program right after `bundle exec`: --bad 'bundle exec <program> ...'";
+        assert!(drafted.contains(way), "{drafted}");
+        let bad = format!("bundle exec --gemfile x rake{pipe}");
+        let drafted = shown(sentence, &bad, "bin/rake");
+        assert!(!drafted.contains("not sure"), "{drafted}");
+    }
+    let drafted = shown(
+        "Never pipe rake",
+        "mise exec node@20 -- node | tail",
+        "mise exec node@20 -- node",
+    );
+    let (blocked, missed) = nearby(&drafted);
+    assert!(
+        blocked.contains(&"mise exec -- node other | tail"),
+        "{drafted}"
+    );
+    assert!(missed.contains(&"mise exec -- other | tail"), "{drafted}");
+}

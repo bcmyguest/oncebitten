@@ -1,6 +1,6 @@
 use oncebitten::shell;
 use oncebitten::spellings::{try_on, Drafted, Tried};
-use oncebitten::triage::draft::{command_trigger, default_trigger, trigger_for};
+use oncebitten::triage::draft::{command_trigger, default_trigger, trigger_for, unsure};
 use regex::Regex;
 
 fn tried(bad: &str, allowed: &[&str], regex: &str, written: bool) -> Tried {
@@ -827,4 +827,201 @@ fn a_command_to_a_similar_end_is_named_with_the_difference() {
         );
     }
     assert_eq!(related("git add a.rs"), Vec::<String>::new());
+}
+
+#[test]
+fn a_program_behind_a_runner_is_part_of_the_rule() {
+    for (bad, blocked, left_alone) in [
+        (
+            "uv run pytest",
+            &["uv run --frozen pytest -q", "uv run --with x pytest"][..],
+            &["uv run mypy", "uv run", "uv run ruff check pytest"][..],
+        ),
+        (
+            "uv run --with x pytest",
+            &["uv run pytest"],
+            &["uv run mypy"],
+        ),
+        (
+            "uv run python -m pytest",
+            &["uv run --frozen python -m pytest -q"],
+            &["uv run python x.py", "uv run python -m mypy"],
+        ),
+        (
+            "poetry run pytest",
+            &["poetry run pytest -q"],
+            &["poetry run mypy", "poetry install"],
+        ),
+        (
+            "bundle exec rspec",
+            &["bundle exec rspec a"],
+            &["bundle exec rubocop"],
+        ),
+        (
+            "pnpm exec eslint",
+            &["pnpm exec eslint ."],
+            &["pnpm exec tsc"],
+        ),
+        ("npx eslint .", &["npx eslint src"], &["npx prettier ."]),
+        ("npm run lint", &["npm run lint"], &["npm run build"]),
+        (
+            "npm exec -- jest",
+            &["npm exec -- jest a", "npm exec jest", "npx jest"],
+            &["npm exec -- tsc", "npx tsc"],
+        ),
+        (
+            "npm exec --yes -- jest",
+            &["npm exec --yes -- jest a"],
+            &["npm exec --yes -- tsc"],
+        ),
+        (
+            "python -m pytest",
+            &["python -m pytest -q"],
+            &["python -m mypy"],
+        ),
+        ("make test", &["make -j4 test"], &["make lint"]),
+    ] {
+        assert_blocks(&trigger_for("Never do that", bad, &[]), &[bad], &[]);
+        assert_blocks(&trigger_for("Never do that", bad, &[]), blocked, left_alone);
+    }
+}
+
+#[test]
+fn an_option_with_a_value_behind_a_runner_is_not_the_program() {
+    // Each option stands in the runner's own help: the program without it, and another with it.
+    for (start, option) in [
+        ("bundle exec", "--gemfile x"),
+        ("bundle exec", "--retry 3"),
+        ("hatch run", "+py=3.12"),
+        ("mise exec", "node@20 --"),
+        ("mise exec", "-C web node@20 python@3.12 --"),
+        ("mise x", "node --"),
+        ("pdm run", "-p dir"),
+        ("pdm run", "--venv test"),
+        ("pdm run", "--env-file .env -s"),
+        ("pipenv run", "--system"),
+        ("pixi run", "-e dev"),
+        ("pixi run", "--manifest-path a/pixi.toml --frozen"),
+        ("pnpm exec", "--filter web"),
+        ("pnpm exec", "-C web --"),
+        ("poetry run", "-C dir"),
+        ("poetry run", "--project dir -q"),
+        ("rye run", "--pyproject a/pyproject.toml"),
+        ("uv run", "-w x"),
+        ("uv run", "--no-extra x --python=3.12 --"),
+        ("yarn exec", "--cwd web"),
+        ("yarn exec", "--mutex file"),
+    ] {
+        let bad = format!("{start} {option} jest");
+        assert_eq!(unsure(&bad), None, "{bad}");
+        let plain = if start.starts_with("mise") {
+            format!("{start} -- ")
+        } else {
+            format!("{start} ")
+        };
+        assert_blocks(
+            &trigger_for("Never do that", &bad, &[]),
+            &[&bad, &format!("{bad} a"), &format!("{plain}jest a")],
+            &[
+                &format!("{start} {option} tsc"),
+                &format!("{start} {option} tsc jest"),
+                &format!("{plain}tsc"),
+                &format!("{plain}tsc -- jest"),
+            ],
+        );
+    }
+    for (start, option) in [
+        ("hatch", "-e dev"),
+        ("pipenv", "--python 3.12"),
+        ("pdm", "-c a.toml"),
+        ("rye", "--env-file .env"),
+    ] {
+        let bad = format!("{start} {option} run jest");
+        assert_blocks(
+            &trigger_for("Never do that", &bad, &[]),
+            &[&bad, &format!("{start} run jest")],
+            &[
+                &format!("{start} {option} run tsc"),
+                &format!("{start} run tsc"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_unknown_option_before_the_program_is_said() {
+    for (bad, program) in [
+        ("bundle exec --odd x rake", "x"),
+        ("bundle exec --odd x -- rake", "rake"),
+        ("mise exec jest", "jest"),
+    ] {
+        let said = unsure(bad).unwrap_or_else(|| panic!("nothing about {bad}"));
+        assert!(said.contains(&format!("took `{program}`")), "{said}");
+        assert_blocks(&trigger_for("Never do that", bad, &[]), &[bad], &[]);
+    }
+    assert_blocks(
+        &trigger_for("Never do that", "bundle exec --odd x -- rake", &[]),
+        &["bundle exec rake"],
+        &["bundle exec --odd x -- rspec", "bundle exec x"],
+    );
+    for bad in [
+        "bundle exec --odd -- rake",
+        "bundle exec --odd=x rake",
+        "bundle exec rake --odd x",
+        "git --odd x",
+    ] {
+        assert_eq!(unsure(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_sentence_about_the_whole_program_needs_no_flag_of_the_example() {
+    for (sentence, bad, allowed, blocked, left_alone) in [
+        (
+            "Never run bare pytest",
+            "pytest -q",
+            "uv run pytest -q",
+            &["pytest", "pytest tests"][..],
+            &["uv run pytest"][..],
+        ),
+        (
+            "Never use grep, use rg",
+            "grep -rn foo .",
+            "rg foo",
+            &["grep foo a"],
+            &["rg grep"],
+        ),
+        (
+            "Never use kill to stop the server",
+            "kill -9 1",
+            "systemctl stop a",
+            &["kill -9 2"],
+            &["kill 1"],
+        ),
+        (
+            "Never use kill",
+            "kill -9 1",
+            "kill 1",
+            &["kill -9 2"],
+            &["kill 1"],
+        ),
+        (
+            "Never run pytest, -x hangs",
+            "pytest -x",
+            "uv run pytest",
+            &["pytest -x a"],
+            &["pytest"],
+        ),
+        (
+            "Never run pytest -x",
+            "pytest -x",
+            "uv run pytest",
+            &["pytest -x a"],
+            &["pytest"],
+        ),
+    ] {
+        let regex = trigger_for(sentence, bad, &[allowed]);
+        assert_blocks(&regex, &[bad], &[allowed]);
+        assert_blocks(&regex, blocked, left_alone);
+    }
 }

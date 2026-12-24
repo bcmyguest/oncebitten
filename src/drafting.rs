@@ -32,9 +32,12 @@ use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
 use crate::triage::draft::{
-    after_cd, command_trigger, exact_trigger, trigger_for, CommandTrigger, Draft, DraftFile, Engine,
+    after_cd, command_trigger, exact_trigger, trigger_for, unsure, CommandTrigger, Draft,
+    DraftFile, Engine,
 };
 
+/// What a comment starts with in the languages a pattern can be in.
+const COMMENT_MARKS: [&str; 4] = ["#", "//", "/*", "--"];
 /// Every host's shell tool, as the shipped steer rules name it.
 const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
 /// Host recorded on the evidence of a rule a person asked for.
@@ -201,6 +204,27 @@ pub fn tested(request: &Request) -> String {
     format!("tested: blocks your bad example, lets your fixed {also} through")
 }
 
+/// `tested` for the waiting rule in `dir`, from its fixtures alone.
+pub fn tested_in(dir: &Path) -> String {
+    let corpus = std::fs::read_dir(dir.join(CORPUS_DIR));
+    let corpus = corpus.into_iter().flatten().flatten();
+    let files = rule::fixture(dir, "fixed").into_iter();
+    // A code draft keeps its fixed example in the corpus too.
+    let texts: std::collections::BTreeSet<Vec<u8>> = files
+        .chain(corpus.map(|entry| entry.path()))
+        .filter_map(|path| std::fs::read(path).ok())
+        .collect();
+    let allowed = texts.len();
+    let examples = if allowed == 1 { "example" } else { "examples" };
+    let others = match rule::load_rule(dir) {
+        Ok(rule) if command_regex(&rule).is_some() => "the other commands tried follow",
+        _ => "no other code was tried",
+    };
+    format!(
+        "tested: blocks its bad example, lets its {allowed} allowed {examples} through; {others}"
+    )
+}
+
 /// What a drafted command rule does with other spellings of its bad example,
 /// and the command that drafts the rule with other ones.
 pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
@@ -211,9 +235,22 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
         return tried_pipe(&pipe, request);
     }
     let asked = drafted(request, regex);
-    let forms = spellings::try_on(&asked);
-    let mut lines = report(&forms, request);
-    let narrow = forms.wider.is_none() && !forms.missed.is_empty();
+    let mut forms = spellings::try_on(&asked);
+    let missed_some = !forms.missed.is_empty();
+    let nearby = match forms.known {
+        true => Vec::new(),
+        false => named::nearby(asked.bad),
+    };
+    let nearby = nearby
+        .into_iter()
+        .filter(|text| !forms.blocked.contains(text) && !forms.missed.contains(text));
+    let (blocked, spared): (Vec<_>, Vec<_>) = nearby.partition(|text| spellings::hits(regex, text));
+    forms.blocked.extend(blocked);
+    let mut lines = report(&forms, &spared, request);
+    if !asked.written {
+        lines.extend(unsure(asked.bad));
+    }
+    let narrow = forms.wider.is_none() && missed_some;
     if !asked.written && (!forms.known || narrow) {
         lines.extend(named::reach(asked.bad, regex));
     }
@@ -352,6 +389,7 @@ fn tried_pipe(pipe: &Pipe, request: &Request) -> Vec<String> {
     if !tried.known {
         lines.push(unknown(&tried.command));
     }
+    lines.extend(unsure(&tried.command));
     let exact = |exact: bool| pipe_for(request, exact).as_ref() == Some(pipe);
     let forms = match &request.look {
         Look::Command { forms, .. } => *forms,
@@ -430,7 +468,7 @@ fn related_lines(related: &[(String, &'static str)]) -> Vec<String> {
     related.iter().map(line).collect()
 }
 
-fn report(tried: &Tried, request: &Request) -> Vec<String> {
+fn report(tried: &Tried, spared: &[String], request: &Request) -> Vec<String> {
     let mut lines = Vec::new();
     if !tried.blocked_after.is_empty() || !tried.blocked.is_empty() {
         lines.push("also tried, blocked:".to_owned());
@@ -442,7 +480,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
         }
         lines.extend(tried.blocked.iter().map(|text| format!("  {text}")));
     }
-    let missed = tried.missed.iter().chain(&tried.missed_after);
+    let missed = tried.missed.iter().chain(&tried.missed_after).chain(spared);
     let mut missed: Vec<String> = missed.map(|text| format!("  {text}")).collect();
     let others = tried.others.iter();
     let program = |text: &str| text.split_whitespace().next().map(str::to_owned);
@@ -897,9 +935,70 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
             }
         }
         linters.extend(pattern_advice::linter(language, pattern, import.as_ref()));
+        notes.extend(comment_notes(&repo, request, language, pattern, &files));
     }
     linters.dedup();
     notes.extend(linters);
+    notes
+}
+
+/// Says when a text search finds more lines than a pattern that is one comment:
+/// `# type: ignore` is not `# type: ignore[code]`.
+fn comment_notes(
+    repo: &Path,
+    request: &Request,
+    language: &str,
+    pattern: &str,
+    files: &[String],
+) -> Vec<String> {
+    let text = pattern.trim();
+    let marker = COMMENT_MARKS.iter().find(|mark| text.starts_with(**mark));
+    let Some(text) = marker.map(|mark| text.trim_start_matches(*mark).trim()) else {
+        return Vec::new();
+    };
+    let text = text.trim_end_matches("*/").trim();
+    let scanner = build(request)
+        .ok()
+        .and_then(|draft| Scanner::new(draft.check.as_deref()?, "check.yml").ok());
+    let Some(scanner) = scanner.filter(|_| !text.is_empty() && !text.contains('\n')) else {
+        return Vec::new();
+    };
+    let (mut all, mut missed) = (0, Vec::new());
+    for file in files.iter().filter(|file| scanner.applies(file)) {
+        let Ok(source) = std::fs::read_to_string(repo.join(file)) else {
+            continue;
+        };
+        if !source.contains(text) {
+            continue;
+        }
+        let found = scanner.scan(file, &source);
+        for (index, line) in source.lines().enumerate() {
+            if line.contains(text) {
+                all += 1;
+                if !found.iter().any(|hit| hit.line == Some(index + 1)) {
+                    missed.push(format!("{file}:{}: {}", index + 1, line.trim()));
+                }
+            }
+        }
+    }
+    let Some(first) = missed.first() else {
+        return Vec::new();
+    };
+    let mut notes = vec![format!(
+        "NOT caught: {} of the {all} lines a text search finds for `{text}`, such as {first}",
+        missed.len()
+    )];
+    let quoted = regex::escape(text).replace("\\-", "-").replace('\'', "''");
+    for kind in ["comment", "line_comment"] {
+        let rule = format!("rule: {{ kind: {kind}, regex: '{quoted}' }}");
+        let check = format!("id: comment\nlanguage: {language}\n{rule}\n");
+        if Scanner::new(&check, "check.yml").is_ok() {
+            notes.push(format!(
+                "to find every such comment, draft the rule with --check and a rule file that has:\n  {rule}"
+            ));
+            break;
+        }
+    }
     notes
 }
 

@@ -598,6 +598,7 @@ mod cli {
     #[test]
     fn setup_ends_with_what_the_starter_rules_find_and_one_next_step() {
         let repo = sandbox();
+        fs::create_dir_all(home(&repo).join(".claude")).unwrap();
         repo.write("app.py", "import x\nnow = datetime.utcnow()\n");
         repo.write("web.js", "import a from \"a\";\n");
         repo.commit_all("start");
@@ -613,6 +614,89 @@ mod cli {
              next: tell your agent one rule in one sentence: \
              \"Never use datetime.utcnow(), use datetime.now(UTC)\"\n"
         );
+    }
+
+    #[test]
+    fn setup_offers_rules_from_the_guidance_file_and_names_the_cost() {
+        let repo = sandbox();
+        fs::create_dir_all(home(&repo).join(".claude")).unwrap();
+        repo.write("CLAUDE.md", "Never call eval.\n");
+        repo.commit_all("start");
+        let last = |repo: &Repo| {
+            let out = stdout(&setup(repo, &["--dry-run"]));
+            out.lines().last().unwrap().to_owned()
+        };
+        assert!(
+            last(&repo).starts_with("next: tell your agent"),
+            "no claude to run"
+        );
+
+        let ran = repo.root.path().join("ran");
+        fake(
+            repo.root.path(),
+            "claude",
+            &format!("touch '{}'", ran.display()),
+        );
+        let line = last(&repo);
+        assert!(
+            line.starts_with("or draft rules from CLAUDE.md: ")
+                && line.contains("suggest --focus guidance (runs claude once, on your account"),
+            "{line}"
+        );
+        assert!(!ran.exists());
+
+        fs::remove_file(repo.project().join("CLAUDE.md")).unwrap();
+        assert!(last(&repo).starts_with("next: tell your agent"));
+    }
+
+    #[test]
+    fn setup_without_an_agent_says_to_install_one_first() {
+        let repo = sandbox();
+        repo.write("CLAUDE.md", "Never call eval.\n");
+        repo.commit_all("start");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        let last = out.lines().last().unwrap();
+        assert!(last.starts_with("next: install a coding agent"), "{out}");
+        assert!(!out.contains("tell your agent"), "{out}");
+    }
+
+    #[test]
+    fn setup_counts_an_agent_on_path_that_never_ran() {
+        let repo = sandbox();
+        fake(repo.root.path(), "claude", "exit 1");
+        repo.write("a.md", "a\n");
+        repo.commit_all("start");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        assert!(!home(&repo).join(".claude").exists());
+        assert!(!out.contains("install a coding agent"), "{out}");
+        assert!(out.contains("next: tell your agent"), "{out}");
+    }
+
+    #[test]
+    fn setup_says_there_is_nothing_to_do_without_a_github_remote() {
+        let repo = sandbox();
+        repo.write("app.py", "x = 1\n");
+        repo.commit_all("start");
+        for remote in [
+            None,
+            Some("/srv/git/x.git"),
+            Some("https://gitlab.com/o/r.git"),
+        ] {
+            if let Some(url) = remote {
+                let _ = std::process::Command::new("git")
+                    .args(["remote", "remove", "origin"])
+                    .current_dir(repo.project())
+                    .output();
+                repo.git(&["remote", "add", "origin", url]);
+            }
+            let out = stdout(&setup(&repo, &["--dry-run"]));
+            let line = out
+                .lines()
+                .find(|line| line.contains("review agent"))
+                .unwrap();
+            assert!(line.contains("nothing to do"), "{line}");
+            assert!(!line.contains("forge"), "{line}");
+        }
     }
 
     #[test]

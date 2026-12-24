@@ -55,6 +55,8 @@ use oncebitten::suggest;
 use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
+/// A drafted rule whose replay passed: nothing but its fixtures was tried.
+const OWN_EXAMPLES: &str = "a rule that passes its own examples";
 const ALL_HOSTS_ARG: &str = "all";
 /// One of these is set in every shell that Claude Code or Codex runs.
 const NOTICED_SHELL_VARS: [&str; 2] = ["CLAUDECODE", "CODEX_THREAD_ID"];
@@ -1081,7 +1083,7 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     );
     match recorded {
         Ok(Recorded::Proposed { proven: true }) => {
-            eprintln!("proposed a proven rule: oncebitten proposals show {id}")
+            eprintln!("proposed {OWN_EXAMPLES}: oncebitten proposals show {id}")
         }
         Ok(Recorded::Proposed { proven: false }) => {
             eprintln!("proposed an unproven rule: oncebitten proposals show {id}");
@@ -1457,7 +1459,7 @@ fn queue_candidates(
         match suggest::queue(store, inputs, repo, candidate, rules, &prove, now) {
             Ok(suggest::Outcome::Queued { cluster, recorded }) => {
                 let what = match recorded {
-                    Recorded::Proposed { proven: true } => "a proven rule",
+                    Recorded::Proposed { proven: true } => OWN_EXAMPLES,
                     Recorded::Proposed { proven: false } => "an unproven rule",
                     Recorded::Rejected => "nothing: rejected earlier",
                     _ => "nothing: already queued",
@@ -1867,8 +1869,12 @@ fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
         match &item.queued {
             None => {}
             Some(Ok(Recorded::Proposed { proven })) => {
-                let proof = if *proven { "proven" } else { "unproven" };
-                println!("queued {proof} proposal: oncebitten proposals show {id}")
+                let rule = if *proven {
+                    OWN_EXAMPLES
+                } else {
+                    "an unproven rule"
+                };
+                println!("queued {rule}: oncebitten proposals show {id}")
             }
             Some(Ok(Recorded::Finding)) => {
                 println!(
@@ -2278,7 +2284,7 @@ fn proposal_line(inputs: &Inputs, row: &ProposalRow) -> String {
     let proof = match row.kind {
         Kind::Finding => "-",
         Kind::Proposal if rule_dir_missing(row) => "rule-dir-missing",
-        Kind::Proposal if row.proven => "proven",
+        Kind::Proposal if row.proven => "passes-own-examples",
         Kind::Proposal => "unproven",
     };
     let hits = row.hits.as_ref().map_or("-".to_owned(), hits::summary_text);
@@ -2354,6 +2360,9 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     }
     if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
     {
+        if row.proven {
+            println!("{}", drafting::tested_in(dir));
+        }
         let everywhere = proposals::is_everywhere(&row, inputs);
         for line in drafting::tried_in(dir, everywhere, store.replaces(&row.cluster)?) {
             println!("{line}");
@@ -2874,7 +2883,7 @@ fn report_gate(
     }
     if report.known > 0 {
         eprintln!(
-            "{} known violation(s) matched {}",
+            "not counted, they were there before: {} known violation(s) matched {}",
             report.known,
             report.known_in.join(" and ")
         );
@@ -3195,6 +3204,12 @@ fn report_ways_out(
         let Some(resolved) = rules.iter().find(|resolved| resolved.id == item.id) else {
             continue;
         };
+        if let Outcome::Fired(findings) = &item.outcome {
+            let sentence = resolved.rule.description.trim();
+            if !findings.iter().any(|f| f.message.contains(sentence)) {
+                eprintln!("{}: {}", item.id, check::terminal_safe(sentence));
+            }
+        }
         match (&item.outcome, stage) {
             (Outcome::CouldNotRun(_), Some(Stage::Pr)) => {
                 eprintln!("to run {}: {}", item.id, check::repair(&repo, resolved))
@@ -3645,9 +3660,18 @@ fn run_setup(
         Scope::Project => "project",
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
+    let no_agent = hosts.is_empty();
     let finish = |failed: bool, repo: Option<&RepoPlan>| {
         if let Some(repo) = repo {
-            print_survey(repo);
+            let sentence = print_survey(repo);
+            if no_agent {
+                println!("next: install a coding agent (claude, codex, copilot, cursor, opencode or pi), then run setup again");
+            } else {
+                println!("next: tell your agent one rule in one sentence: {sentence}");
+                if let Some(offer) = guidance_offer(&inputs, &repo.root) {
+                    println!("{offer}");
+                }
+            }
         }
         match repo.map(|repo| &repo.push) {
             Some(PushStep::Manual(hook)) => println!(
@@ -3873,14 +3897,29 @@ fn plan_repo(
     })
 }
 
-/// What the starter rules found, then the one next step.
-fn print_survey(repo: &RepoPlan) {
+/// How to draft rules from the repository's guidance file and what it costs,
+/// when it has one and the agent `suggest` calls is on `PATH`.
+fn guidance_offer(inputs: &Inputs, root: &Path) -> Option<String> {
+    let config = config::load(inputs).ok()?.config;
+    let file = suggest::guidance_files(root, &config.suggest.guidance)
+        .into_iter()
+        .find(|file| !file.text.trim().is_empty())?;
+    let host = suggest_target(&config, None).ok()?.0.as_str();
+    oncebitten::engine::native::find_on_path(host)?;
+    Some(format!(
+        "or draft rules from {}: {} suggest --focus guidance (runs {host} once, on your account; no draft blocks anything until you accept it)",
+        check::terminal_safe(&file.path),
+        hooks::command_name()
+    ))
+}
+
+/// Prints what the starter rules found; returns an example sentence for the next step.
+fn print_survey(repo: &RepoPlan) -> String {
     let survey = match &repo.survey {
         Ok(survey) => survey,
         Err(error) => {
             println!("starter rules: not run: {error:#}");
-            println!("next: tell your agent one rule in one sentence: {ANY_SENTENCE}");
-            return;
+            return ANY_SENTENCE.to_owned();
         }
     };
     if survey.found.is_empty() {
@@ -3902,15 +3941,14 @@ fn print_survey(repo: &RepoPlan) {
             println!("  {:<14}   {}", "", check::terminal_safe(sample));
         }
     }
-    let sentence = survey
+    survey
         .found
         .iter()
         .filter(|found| found.hits.count > 0)
         .find_map(|found| found.sentence)
         .map_or(ANY_SENTENCE.to_owned(), |sentence| {
             format!("\"{sentence}\"")
-        });
-    println!("next: tell your agent one rule in one sentence: {sentence}");
+        })
 }
 
 /// One line per host: the hooks setup installs, finds present, leaves to the
