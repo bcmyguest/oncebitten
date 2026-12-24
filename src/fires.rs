@@ -201,21 +201,29 @@ fn narrow(resolved: &Resolved) -> Option<String> {
     let Check::Steer(steer) = &resolved.rule.check else {
         return None;
     };
-    let command = matches!(
-        steer.trigger,
-        Trigger::Tool {
-            command: Some(_),
-            ..
-        }
-    );
-    (command && matches!(resolved.layer, Layer::Local | Layer::Project)).then(|| {
-        format!(
-            "{} draft command \"<the rule>\" --regex '<narrower pattern>' --bad '<call to refuse>' \
-             --fixed '<call to make instead>' --clean '<call to let through>' --replaces {}",
-            hooks::command_name(),
-            resolved.id
-        )
-    })
+    let Trigger::Tool {
+        command: Some(_),
+        piped_into,
+        ..
+    } = &steer.trigger
+    else {
+        return None;
+    };
+    let everywhere = match resolved.layer {
+        Layer::Local | Layer::Project => "",
+        Layer::Everywhere => " --everywhere",
+        _ => return None,
+    };
+    let pipe = match piped_into {
+        Some(_) => " --piped-into '<pattern of what it is piped into>'",
+        None => "",
+    };
+    Some(format!(
+        "{} draft command \"<the rule>\" --regex '<narrower pattern>'{pipe} --bad '<call to refuse>' \
+         --fixed '<call to make instead>' --clean '<call to let through>' --replaces {}{everywhere}",
+        hooks::command_name(),
+        resolved.id
+    ))
 }
 
 /// The active warn rules in the current repository that fired at least

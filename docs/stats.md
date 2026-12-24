@@ -97,7 +97,9 @@ Under a rule that refused calls in the agent, stats shows how many, in how many 
 - A command is shown on one line of at most 100 characters. `--json` has all that is stored: up to 2000 characters, [known secrets removed](capture.md#privacy). A refused edit shows the tool and the files, never the content.
 - The window is `evidence.ttl_days` (default 30), or `--since` when that is shorter.
 - When no rule refused a call, one sentence says so. `no refused call recorded` under a rule that fired means that it only asked, or that an oncebitten before 0.12.0 counted it.
-- The narrowing command is shown for a project or local rule on a command. A shipped or shared rule shows the way to turn it off. Both changes need [your yes](lifecycle.md#change-a-rule).
+- The narrowing command is shown for a project or local rule on a command, and with `--everywhere` for [one that applies everywhere](rules.md#rules-for-every-directory). For a rule about a [pipe](steer.md#pipes) it has `--piped-into`. A shipped or shared rule shows the way to turn it off.
+- A rule that applies everywhere shows the calls it refused in this repository. Outside a git repository it still refuses, but nothing is counted or recorded.
+- Narrowing and turning off need [your yes](lifecycle.md#change-a-rule).
 - `oncebitten doctor` gives the total in one line.
 
 ## Old warnings

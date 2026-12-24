@@ -149,6 +149,107 @@ fn the_narrowing_command_in_the_text_is_one_draft_accepts() {
     assert_eq!(code(&drafted), 0, "{}", both(&drafted));
 }
 
+/// Drafts a rule and says yes to it.
+fn accept(repo: &Repo, draft: &[&str]) {
+    let drafted = repo.run(draft, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let said = stdout(&drafted);
+    let mut words = said.split_whitespace().skip_while(|word| *word != "accept");
+    let id = words.nth(1).unwrap_or_else(|| panic!("{said}"));
+    let yes = ["proposals", "accept", id, "--deny"];
+    let accepted = repo.run_with_yes_in(&repo.project(), &yes);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+}
+
+/// The offered narrowing command with `values` in place of its blanks.
+fn filled(text: &str, values: &[(&str, &str)]) -> Vec<String> {
+    let line = text.lines().find(|line| line.contains("--replaces"));
+    let line = line.unwrap_or_else(|| panic!("{text}"));
+    let mut words = shlex::split(&line[line.find("oncebitten draft").unwrap()..]).unwrap();
+    words.remove(0);
+    for (blank, value) in values {
+        let word = words.iter_mut().find(|word| word.contains(blank));
+        *word.unwrap_or_else(|| panic!("{blank}: {text}")) = (*value).to_owned();
+    }
+    assert!(!words.iter().any(|word| word.starts_with('<')), "{text}");
+    words
+}
+
+#[test]
+fn a_rule_that_applies_everywhere_is_narrowed_everywhere() {
+    let repo = repo();
+    let sentence = "Never run npm install, use pnpm add";
+    accept(
+        &repo,
+        &[
+            "draft",
+            "command",
+            sentence,
+            "--bad",
+            "npm install left-pad",
+            "--fixed",
+            "pnpm add left-pad",
+            "--everywhere",
+        ],
+    );
+    bash(&repo, "s1", "npm install react");
+    let id = "everywhere/never-run-npm-install";
+    assert_eq!(refused(&repo, &[], id)["count"], 1);
+
+    let text = stats(&repo);
+    assert!(text.contains(&format!("rules retire {id}")), "{text}");
+    let narrowed = filled(
+        &text,
+        &[
+            ("the rule", sentence),
+            ("narrower pattern", "^npm install left-pad"),
+            ("call to refuse", "npm install left-pad"),
+            ("call to make instead", "pnpm add left-pad"),
+            ("call to let through", "npm install react"),
+        ],
+    );
+    let narrowed: Vec<&str> = narrowed.iter().map(String::as_str).collect();
+    accept(&repo, &narrowed);
+    let text = stats(&repo);
+    assert!(!text.contains(&format!("  {id}  ")), "{text}");
+}
+
+#[test]
+fn a_pipe_rule_shows_the_whole_line_and_is_narrowed_as_a_pipe() {
+    let repo = repo();
+    let sentence = "Never pipe npm test";
+    accept(
+        &repo,
+        &[
+            "draft",
+            "command",
+            sentence,
+            "--bad",
+            "npm test | tail -5",
+            "--fixed",
+            "npm test",
+        ],
+    );
+    bash(&repo, "s1", "npm test 2>&1 | tee log.txt");
+    let text = stats(&repo);
+    assert!(text.contains("npm test 2>&1 | tee log.txt"), "{text}");
+    let narrowed = filled(
+        &text,
+        &[
+            ("the rule", sentence),
+            ("narrower pattern", "^npm test"),
+            ("piped into", "^tail"),
+            ("call to refuse", "npm test | tail -5"),
+            ("call to make instead", "npm test"),
+            ("call to let through", "npm test | tee log.txt"),
+        ],
+    );
+    let narrowed: Vec<&str> = narrowed.iter().map(String::as_str).collect();
+    accept(&repo, &narrowed);
+    let text = stats(&repo);
+    assert!(!text.contains("tee log.txt"), "{text}");
+}
+
 #[test]
 fn a_shipped_example_names_the_config_line_that_turns_it_off() {
     let repo = Repo::new();
