@@ -28,7 +28,7 @@ oncebitten setup
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
 
-<!-- one line on undoing setup goes here, with the command that does it -->
+To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall). Your rules and records stay.
 
 ## Your first rule
 
