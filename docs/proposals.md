@@ -2,6 +2,34 @@
 
 Triage turns an evidence cluster into a queued result (see [triage.md](triage.md)). A verdict that names a rule-shaped mistake carries a drafted rule; oncebitten writes the draft as a proposed rule, replays it, and queues it for review. Proposals never become active by themselves.
 
+## Write a rule yourself
+
+`oncebitten draft` turns one sentence into a tested proposal. Your agent runs it for you, or you do; no model is called.
+
+```sh
+oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
+  --lang python --pattern 'datetime.utcnow()' \
+  --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
+
+oncebitten draft command "Never run npm install, use pnpm add" \
+  --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
+```
+
+| Part | Meaning |
+|---|---|
+| the sentence | The rule's description, and what the agent reads when it is blocked |
+| `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
+| `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
+| `--id <name>` | The rule's name. Default: the first words of the sentence |
+| `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
+| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
+| `code --check <file>` | A full ast-grep rule file instead of a pattern |
+| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad` |
+
+The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
+
+When you type a prompt with a sentence that starts with "never", "always", "from now on" or "going forward", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for prompts relayed by another agent.
+
 ## From cluster to proposal
 
 <p align="center">
@@ -15,7 +43,7 @@ Triage turns an evidence cluster into a queued result (see [triage.md](triage.md
 - An invalid draft rejects the whole answer as "could not run": nothing is printed or written.
 - The draft lands in the repo's local layer, `.oncebitten/rules.local/<id>/`, the repo being the git root of the triage working directory. The layer is gitignored (see [rules.md](rules.md#local-rules)): an accepted draft is an active rule on this machine only, until `proposals deliver` shares it. A draft whose id matches a loaded rule, or that breaks the rule set, is not written.
 - Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. By default it runs on this machine and needs nothing else installed; see [What a replay can run](rules.md#what-a-replay-can-run). When replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. In a project with `sandbox.runtime = "openshell"` the replay needs OpenShell; when `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
-- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and a queued proposal or a decided cluster is never replaced. A rejected cluster is never queued.
+- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and triage never replaces a queued proposal or a decided cluster. A rejected cluster is never queued.
 
 ## Draft
 
@@ -172,4 +200,5 @@ When a proposal is recorded, its rule runs over the tracked files as they are on
 - The forge is chosen as in [configuration.md](configuration.md) (`forge` key, else the `origin` remote). A forge CLI that is missing or exits non-zero is an error that carries its stderr.
 - The store records the target, commit and PR URL; `proposals list` and `proposals show` print them. Older databases gain the three columns on open.
 - The `Hits:` line and `existing hits will be baselined` line appear in the PR body when the proposal has hits. For `rules-repo` the line says that only the proposal's repo is baselined, by `oncebitten proposals accept <id>`.
+- The rule gates in CI from the first pull request after this one merges: `gate pr` judges with the base branch's rules ([gate.md](gate.md#rules-come-from-the-base-branch)).
 - Exit 0 delivered; 2 a finding, a rejected proposal, no target, or any failure.

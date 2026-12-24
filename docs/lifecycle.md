@@ -29,7 +29,7 @@ expires = "2027-03-31"           # required, YYYY-MM-DD, last day it applies (UT
 - At `gate pr`, a live exception with `"**"` in `paths` also clears a judge rule that could not run (input over the size cap, a timeout, malformed model output), which no finding-level exception can reach. The gate prints `warning: judge <id> could not run and is excepted on every path: <reason>` and counts it as one excepted violation. A could-not-run judge rule with no such exception still exits 2.
 - `baseline update` leaves excepted findings out of the baseline, so they fail the gate again once the exception expires.
 - A missing file means no exceptions. A file that does not parse, or an entry with a missing or empty key, an invalid glob or an invalid date, exits 2 in `check`, `gate` and `baseline update`.
-- The gate reads the file from the pull request's checkout. Review a change to it like a change to the rules.
+- `gate pr` reads the file from the base branch, so an exception takes effect after its own pull request merges ([gate.md](gate.md#rules-come-from-the-base-branch)).
 
 ### Commands
 
@@ -50,6 +50,7 @@ Sets `status = "retired"` and `retired_reason` in the rule's `rule.toml`, keepin
 
 - Only a project rule (`.oncebitten/rules/<id>/`) or a local rule (`.oncebitten/rules.local/<id>/`, id `local/<id>`) retires here. A source rule exits 2: retire it in its rules repo, or override it with a project rule that sets `overrides = "<source>/<id>"`. A shipped example exits 2: remove it from `rules.use_examples`.
 - `--reason` must be non-empty. A rule already retired exits 2.
+- In CI a retired rule gates until the pull request that retires it merges. The same holds for a rollback.
 - `retired_reason` is optional in `rule.toml`; when present it must be non-empty.
 
 ## Rollback

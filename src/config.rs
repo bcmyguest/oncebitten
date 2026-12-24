@@ -731,8 +731,20 @@ pub fn load_for_hook(inputs: &Inputs) -> Result<Loaded> {
     load_with(inputs, true)
 }
 
+/// Loads like `load`, with `project` in place of the checkout's project config.
+pub fn load_with_project(inputs: &Inputs, project: Option<PathBuf>) -> Result<Loaded> {
+    let paths = ConfigPaths {
+        user: user_config_path(&inputs.vars)?,
+        project,
+    };
+    load_from(inputs, paths, false)
+}
+
 fn load_with(inputs: &Inputs, skip_unknown_examples: bool) -> Result<Loaded> {
-    let paths = config_paths(inputs)?;
+    load_from(inputs, config_paths(inputs)?, skip_unknown_examples)
+}
+
+fn load_from(inputs: &Inputs, paths: ConfigPaths, skip_unknown_examples: bool) -> Result<Loaded> {
     let mut skipped = Vec::new();
     let mut unknown = skip_unknown_examples.then_some(&mut skipped);
     let mut merged: BTreeMap<String, (toml::Value, Origin)> = BTreeMap::new();

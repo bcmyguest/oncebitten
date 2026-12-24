@@ -419,7 +419,7 @@ fn except(repo: &Repo, paths: &str) {
             "[[exception]]\nrule = \"py-constant-source\"\npaths = [{paths}]\nreason = \"judge input too large\"\nexpires = \"2999-01-01\"\n"
         ),
     );
-    repo.commit_all("except");
+    repo.land_on_main("except");
 }
 
 #[test]
@@ -583,6 +583,7 @@ fn pr_runs_a_judge_rule_once_the_configured_threshold_admits_its_precision() {
         ".oncebitten/config.toml",
         "[judge]\nmin_precision_percent = 50\n",
     );
+    repo.land_on_main("threshold");
     let fake = FakeClaude::new();
     fake.set_reply(&reply(FIRED));
 
@@ -599,7 +600,7 @@ fn pr_skips_a_judge_rule_edited_after_its_precision_record() {
         ".oncebitten/rules/py-constant-source/fixtures/bad.diff",
         "edited\n",
     );
-    repo.commit_all("edit fixture");
+    repo.land_on_main("edit fixture");
     let fake = FakeClaude::new();
     fake.set_reply(&reply(FIRED));
 

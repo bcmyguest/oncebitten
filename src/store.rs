@@ -12,6 +12,7 @@ use rusqlite::{
 use sha2::{Digest, Sha256};
 
 use crate::config::{home_dir, windows_app_dir, Platform};
+use crate::redact::redact;
 use crate::signal::{self, Signal, DEFAULT_CORRECTION_LEXICON, KIND_PROMPT, USER_CORRECTION};
 use crate::triage::host::CLAUDE_ERROR;
 
@@ -25,6 +26,9 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const PROMPT_REDELIVERY_WINDOW_MS: i64 = 2000;
 const CORRECTION_CURSORS: &str =
     "CREATE TABLE IF NOT EXISTS correction_cursors (source TEXT PRIMARY KEY, sha TEXT NOT NULL);";
+/// Mode of the store file: its owner reads and writes, nobody else.
+#[cfg(unix)]
+const PRIVATE_MODE: u32 = 0o600;
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -448,6 +452,7 @@ impl Store {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
         }
+        make_private(path);
         let conn =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         Self::setup(conn, wait)
@@ -534,7 +539,7 @@ impl Store {
                     event.host,
                     event.session_id,
                     signal.kind,
-                    signal.detail
+                    redact(&signal.detail)
                 ],
             )?;
         }
@@ -699,7 +704,8 @@ impl Store {
     /// Records `decision` and deletes the evidence behind it. `occurrences`
     /// pairs each event id with the signal kinds the cluster holds on it;
     /// those signals go, and so does any event left without a signal. A
-    /// cluster decided again adds the new counts to its record.
+    /// cluster decided again adds the new counts to its record. The record has no
+    /// expiry, so secrets from events older than redaction are hidden here.
     pub fn decide(&self, decision: &Decision, occurrences: &[(i64, Vec<String>)]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for (event, kinds) in occurrences {
@@ -737,7 +743,7 @@ impl Store {
                 decision.ts,
                 decision.outcome.as_str(),
                 decision.rule,
-                decision.reason,
+                decision.reason.as_deref().map(redact),
                 decision.occurrences,
                 decision.sessions,
                 decision.first_seen,
@@ -745,7 +751,7 @@ impl Store {
                 decision.class,
                 decision.source,
                 decision.tool,
-                decision.pattern,
+                decision.pattern.as_deref().map(redact),
             ],
         )?;
         tx.commit()?;
@@ -922,6 +928,15 @@ impl Store {
         Ok(self
             .conn
             .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?)
+    }
+
+    /// Deletes a proposal nobody has answered, so a corrected draft can take its id.
+    pub fn remove_waiting_proposal(&self, cluster: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM proposals WHERE cluster = ?1 AND state = ?2",
+            params![cluster, State::Waiting.as_str()],
+        )?;
+        Ok(())
     }
 
     pub fn proposal(&self, cluster: &str) -> Result<Option<ProposalRow>> {
@@ -1697,6 +1712,54 @@ fn strip_verbatim(repo: &str) -> String {
     }
 }
 
+/// The store at `path` and the WAL files SQLite keeps beside it.
+#[cfg(unix)]
+fn store_files(path: &Path) -> [PathBuf; 3] {
+    ["", "-wal", "-shm"].map(|suffix| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    })
+}
+
+/// Creates the store readable by its owner alone and tightens an existing one.
+/// SQLite gives new WAL files the store's mode. Best effort: a filesystem
+/// without modes must not stop capture, and `doctor` names a store left open.
+#[cfg(unix)]
+fn make_private(path: &Path) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // `create_new` never opens an existing store: closing it would drop SQLite's locks.
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_MODE)
+        .open(path);
+    if readable_by_others(path) {
+        for file in store_files(path) {
+            let _ = fs::set_permissions(file, fs::Permissions::from_mode(PRIVATE_MODE));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_private(_: &Path) {}
+
+/// Whether the mode of the store or a WAL file lets another account in. Always
+/// false on Windows, where the user profile's access list guards the store.
+#[cfg(unix)]
+pub fn readable_by_others(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    store_files(path)
+        .iter()
+        .filter_map(|file| fs::metadata(file).ok())
+        .any(|meta| meta.is_file() && meta.permissions().mode() & 0o077 != 0)
+}
+
+#[cfg(not(unix))]
+pub fn readable_by_others(_: &Path) -> bool {
+    false
+}
+
 fn stored_event(row: &rusqlite::Row, start: usize) -> rusqlite::Result<StoredEvent> {
     Ok(StoredEvent {
         id: row.get(start)?,
@@ -1803,13 +1866,13 @@ fn migrate(conn: &Connection) -> Result<()> {
 /// A prompt with a `user-correction` signal keeps its text, cut to
 /// `SUMMARY_LIMIT`, because triage drafts the rule from what the user said.
 /// Any other prompt keeps only a SHA-256 digest. Tool summaries keep their
-/// command or path, cut to `SUMMARY_LIMIT`.
+/// command or path, cut to `SUMMARY_LIMIT`. Kept text loses known secrets first.
 fn stored_summary(event: &NewEvent, signals: &[Signal]) -> String {
     let correction = signals.iter().any(|s| s.kind == USER_CORRECTION);
     if event.kind == KIND_PROMPT && !correction {
         prompt_digest(&event.summary)
     } else {
-        truncate_chars(&event.summary, SUMMARY_LIMIT)
+        truncate_chars(&redact(&event.summary), SUMMARY_LIMIT)
     }
 }
 
@@ -1904,7 +1967,7 @@ fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
             event.session_id,
             event.kind,
             prompt_digest(&event.summary),
-            truncate_chars(&event.summary, SUMMARY_LIMIT),
+            truncate_chars(&redact(&event.summary), SUMMARY_LIMIT),
             event.ts - PROMPT_REDELIVERY_WINDOW_MS,
             event.ts + PROMPT_REDELIVERY_WINDOW_MS
         ],

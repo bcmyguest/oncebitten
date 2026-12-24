@@ -117,6 +117,8 @@ fn accept_baselines_existing_hits_so_the_gate_passes_but_a_new_hit_fails() {
         "{entries}"
     );
 
+    repo.land_on_main("accept");
+
     // Touch the file that holds the old hit: the gate must pass.
     repo.write(
         "src/old.py",

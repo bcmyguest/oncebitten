@@ -127,7 +127,7 @@ oncebitten check                  # run active rules against changes since HEAD
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
 oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
-oncebitten gate pr --base origin/main   # CI gate: new violations of active block rules
+oncebitten gate pr --base origin/main   # CI gate: new violations of the base branch's active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
 oncebitten setup [--dry-run] [--yes]   # hooks for every host found, presets, pre-push gate
 oncebitten hooks install --host claude --scope user   # capture, steer and post-edit hooks; also codex, cursor, copilot, opencode, pi, or all

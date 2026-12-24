@@ -548,6 +548,7 @@ fn base_draft(id: &str, text: &str, engine: Engine, bad: DraftFile, fixed: Draft
         require_changed: None,
         prompt: None,
         rubric: None,
+        trigger: None,
         files: None,
         bad,
         fixed,

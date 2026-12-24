@@ -290,7 +290,6 @@ fn pre_push_without_base_or_upstream_checks_all_tracked_files() {
 #[test]
 fn baselined_violation_passes_and_a_new_one_fails() {
     let repo = gated_repo();
-    repo.write("src/app.py", BAD);
     write_baseline(
         &repo,
         serde_json::json!([{
@@ -299,7 +298,9 @@ fn baselined_violation_passes_and_a_new_one_fails() {
             "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
         }]),
     );
-    repo.commit_all("known");
+    repo.land_on_main("known");
+    repo.write("src/app.py", BAD);
+    repo.commit_all("known hit");
 
     let known = pr(&repo);
     repo.write("src/app.py", &format!("{BAD}{OTHER_BAD}"));
@@ -320,7 +321,6 @@ fn baselined_violation_passes_and_a_new_one_fails() {
 #[test]
 fn baseline_entry_is_tied_to_its_path() {
     let repo = gated_repo();
-    repo.write("src/moved.py", BAD);
     write_baseline(
         &repo,
         serde_json::json!([{
@@ -329,7 +329,9 @@ fn baseline_entry_is_tied_to_its_path() {
             "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
         }]),
     );
-    repo.commit_all("elsewhere");
+    repo.land_on_main("elsewhere");
+    repo.write("src/moved.py", BAD);
+    repo.commit_all("hit");
 
     let output = pr(&repo);
 
@@ -360,11 +362,11 @@ fired_exit_codes = [129]
 fn native_rule_is_never_baselined_and_needs_no_proof() {
     let repo = gated_repo();
     repo.add_rule("git-fails", NATIVE);
-    repo.commit_all("native");
+    repo.land_on_main("native");
     let fired = pr(&repo);
 
     write_baseline(&repo, serde_json::json!([{ "rule": "git-fails" }]));
-    repo.commit_all("baseline");
+    repo.land_on_main("baseline");
     let still = pr(&repo);
 
     assert_eq!(code(&fired), 1, "{}", both(&fired));
@@ -404,9 +406,10 @@ require_changed = ["docs/diagram.md"]
         "README.md\n",
     );
     prove(&repo, "diagram");
-    repo.write("src/app.py", "x = 9\n");
     write_baseline(&repo, serde_json::json!([{ "rule": "diagram" }]));
-    repo.commit_all("diff");
+    repo.land_on_main("diff");
+    repo.write("src/app.py", "x = 9\n");
+    repo.commit_all("change");
 
     let output = pr(&repo);
 
@@ -445,7 +448,7 @@ require_changed = ["docs/diagram.md"]
 fn steer_rules_do_not_gate() {
     let repo = gated_repo();
     repo.add_rule("git-fails", &NATIVE.replace("block", "steer"));
-    repo.commit_all("steer");
+    repo.land_on_main("steer");
 
     let output = pr(&repo);
 
@@ -665,7 +668,7 @@ command = ["oncebitten-no-such-tool"]
 fired_exit_codes = [1]
 "#,
     );
-    repo.commit_all("native");
+    repo.land_on_main("native");
 
     let (output, report) = pr_json(&repo);
 
@@ -854,7 +857,7 @@ command = ["oncebitten-no-such-tool"]
 fired_exit_codes = [1]
 "#,
     );
-    repo.commit_all("native");
+    repo.land_on_main("native");
 
     let (output, log) = pr_sarif(&repo);
 
@@ -926,6 +929,7 @@ fn sarif_expired_exception_is_a_configuration_warning() {
         ".oncebitten/exceptions.toml",
         "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2000-01-01\"\n",
     );
+    repo.land_on_main("exception");
     repo.write("src/legacy/old.py", BAD);
     repo.commit_all("legacy");
 
@@ -950,8 +954,6 @@ fn sarif_run_properties_hold_stage_range_and_counts() {
         ".oncebitten/exceptions.toml",
         "[[exception]]\nrule = \"py-utcnow\"\npaths = [\"src/legacy/**\"]\nreason = \"legacy code\"\nexpires = \"2999-01-01\"\n",
     );
-    repo.write("src/legacy/old.py", BAD);
-    repo.write("src/app.py", BAD);
     write_baseline(
         &repo,
         serde_json::json!([{
@@ -960,7 +962,10 @@ fn sarif_run_properties_hold_stage_range_and_counts() {
             "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
         }]),
     );
-    repo.commit_all("known and excepted");
+    repo.land_on_main("known and excepted");
+    repo.write("src/legacy/old.py", BAD);
+    repo.write("src/app.py", BAD);
+    repo.commit_all("hits");
 
     let (output, log) = pr_sarif(&repo);
 

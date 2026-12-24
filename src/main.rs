@@ -11,6 +11,7 @@ use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
+use oncebitten::drafting::{self, Look};
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
@@ -108,6 +109,11 @@ enum Command {
         /// Background mode capture starts: take the cluster's lock, queue the answer, print nothing
         #[arg(long, hide = true)]
         queue: bool,
+    },
+    /// Turn one sentence into a tested rule that waits for a person's yes; exit 0 drafted, 2 refused
+    Draft {
+        #[command(subcommand)]
+        rule: DraftRule,
     },
     /// Ask a coding agent, read-only, which rules the repo's written guidance needs that no rule enforces; queue its candidates as proposals; exit 0 done, 2 error
     Suggest {
@@ -283,6 +289,50 @@ enum Command {
         #[command(subcommand)]
         action: JudgeAction,
     },
+}
+
+#[derive(Subcommand)]
+enum DraftRule {
+    /// Block a code pattern in the agent and at git push
+    Code {
+        #[command(flatten)]
+        examples: DraftExamples,
+        /// python, rust, javascript, typescript or tsx
+        #[arg(long)]
+        lang: String,
+        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`
+        #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+        pattern: Option<String>,
+        /// A full ast-grep rule file, when one pattern is not enough
+        #[arg(long)]
+        check: Option<PathBuf>,
+    },
+    /// Block a shell command the agent runs
+    Command {
+        #[command(flatten)]
+        examples: DraftExamples,
+        /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag)
+        #[arg(long)]
+        regex: Option<String>,
+    },
+}
+
+#[derive(clap::Args)]
+struct DraftExamples {
+    /// What must not happen and what to do instead: "Never use X, use Y"
+    sentence: String,
+    /// The mistake, as short code or one command
+    #[arg(long)]
+    bad: String,
+    /// The same thing done right
+    #[arg(long)]
+    fixed: String,
+    /// Something similar that must stay allowed; repeatable
+    #[arg(long)]
+    clean: Vec<String>,
+    /// Rule name (default: from the sentence)
+    #[arg(long)]
+    id: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -532,6 +582,13 @@ fn main() -> Result<()> {
             }
             if !over.is_empty() {
                 std::process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Draft { rule } => {
+            if let Err(error) = run_draft(rule) {
+                eprintln!("oncebitten draft: {error:#}");
+                std::process::exit(2);
             }
             Ok(())
         }
@@ -922,6 +979,63 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
     let ask = |cluster: &Cluster| ask(&setup, cluster, &context);
     proposals::triage_queued(&setup.store, &setup.inputs, id, &ask, &prove, now_millis()?)?;
+    Ok(())
+}
+
+/// Tests and queues one hand-written rule, then prints it with the command that asks for the yes.
+fn run_draft(rule: DraftRule) -> Result<()> {
+    let (examples, look) = match rule {
+        DraftRule::Code {
+            examples,
+            lang,
+            pattern: Some(pattern),
+            ..
+        } => (
+            examples,
+            Look::Pattern {
+                language: lang,
+                pattern,
+            },
+        ),
+        DraftRule::Code {
+            examples,
+            lang,
+            check: Some(path),
+            ..
+        } => {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            (
+                examples,
+                Look::CheckFile {
+                    language: lang,
+                    text,
+                },
+            )
+        }
+        DraftRule::Code { .. } => anyhow::bail!("name what to find with --pattern or --check"),
+        DraftRule::Command { examples, regex } => (examples, Look::Command { regex }),
+    };
+    let blocks_command = matches!(look, Look::Command { .. });
+    let request = drafting::Request {
+        sentence: examples.sentence,
+        look,
+        bad: examples.bad,
+        fixed: examples.fixed,
+        clean: examples.clean,
+        id: examples.id,
+    };
+    let inputs = Inputs::from_process()?;
+    let store = open_store(&inputs)?;
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
+    let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
+    let row = proposals::find(&store, &queued.proposal)?;
+    println!("{}", approval::preview(&row, blocks_command)?);
+    let flag = if blocks_command { " --deny" } else { "" };
+    println!("tested: finds the bad example, leaves the fixed one alone");
+    println!("not active yet; show it to the user, and when they agree run:");
+    println!("  oncebitten proposals accept {}{flag}", queued.proposal);
     Ok(())
 }
 
@@ -1893,6 +2007,9 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exit_could_not_run(failure)
         }
     };
+    for change in &report.changes {
+        eprintln!("note: {}", gate::change_note(change));
+    }
     if stage == Stage::PrePush {
         let fired: Vec<&str> = report
             .checked
