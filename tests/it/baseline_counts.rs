@@ -3,7 +3,7 @@ use crate::support;
 use std::fs;
 use std::process::Output;
 
-use oncebitten::proof;
+use oncebitten::{baseline, proof};
 use serde_json::json;
 use support::{both, code, stderr, stdout, Repo};
 
@@ -348,6 +348,62 @@ fn an_old_local_baseline_covers_what_was_committed_before_it() {
     let output = pre_push(&repo);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
+}
+
+/// Accepting another rule rewrites the file and leaves the old entry in it.
+#[test]
+fn a_later_baseline_write_does_not_vouch_for_a_match_added_before_it() {
+    for (prefix, file) in [("", "baseline.json"), ("local/", "baseline.local.json")] {
+        let repo = Repo::new();
+        repo.write(
+            ".oncebitten/.gitignore",
+            "rules.local/\nbaseline.local.json\n",
+        );
+        if prefix.is_empty() {
+            repo.add_example(RULE, "active");
+            ok(&repo, &["replay", RULE]);
+            ok(&repo, &["rules", "sync"]);
+        } else {
+            repo.add_local_example(RULE, "active");
+        }
+        repo.write(FILE, &format!("{HEAD}a = {CALL}\n"));
+        let old = json!({ "entries": [{
+            "rule": format!("{prefix}{RULE}"),
+            "path": FILE,
+            "sha256": proof::text_sha256(CALL),
+        }]});
+        repo.write(&format!(".oncebitten/{file}"), &old.to_string());
+        let written = fs::File::options()
+            .write(true)
+            .open(repo.project().join(".oncebitten").join(file))
+            .unwrap();
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        written.set_modified(long_ago).unwrap();
+        drop(written);
+        repo.commit_all("base");
+        push_main(&repo);
+        repo.git(&["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+        repo.write(FILE, &format!("{HEAD}a = {CALL}\nb = {CALL}\n"));
+        repo.commit_all("second");
+        let other = baseline::Entry {
+            rule: format!("{prefix}other"),
+            path: Some("src/other.py".to_owned()),
+            sha256: Some(proof::text_sha256("x")),
+            count: Some(1),
+        };
+        baseline::replace_rule(&repo.project(), &format!("{prefix}other"), vec![other]).unwrap();
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "accept another rule"]);
+
+        let told = hook(&repo);
+        let push = pre_push(&repo);
+
+        assert_eq!(code(&push), 1, "{file}: {}", both(&push));
+        for report in [told, stdout(&push)] {
+            assert!(report.contains(&format!("{FILE}:3:")), "{file}: {report}");
+            assert!(report.contains(REFUSED_TWO), "{file}: {report}");
+        }
+    }
 }
 
 /// Git merges two equal edits of one count into one, so the file says 2 for 3 matches.

@@ -248,7 +248,7 @@ impl Past<'_> {
         )
     }
 
-    /// The last commit that had what an entry without a count was written for.
+    /// The commit whose matches oncebitten 0.9.0 or older wrote the entries without a count for.
     fn written_at(&self, local: bool) -> Option<&str> {
         let last = |args: &[&str]| {
             git(self.vars, self.repo, args)
@@ -264,6 +264,7 @@ impl Past<'_> {
                     config::main_repo(self.repo).to_path_buf(),
                 ]
                 .iter()
+                .filter(|repo| baseline::read_local(repo).is_ok_and(|file| file.has_uncounted()))
                 .filter_map(|repo| std::fs::metadata(baseline::local_path(repo)).ok())
                 .filter_map(|file| file.modified().ok()?.duration_since(UNIX_EPOCH).ok())
                 .max()?;
@@ -275,16 +276,23 @@ impl Past<'_> {
                 ])
             })
         } else {
-            // A pull request's own commits must not vouch for its matches.
-            let tip = self.from.as_deref().filter(|_| self.own_baseline);
             self.written_at.shared.get_or_init(|| {
-                last(&[
-                    "rev-list",
-                    "-1",
-                    tip.unwrap_or("HEAD"),
-                    "--",
-                    ".oncebitten/baseline.json",
-                ])
+                const FILE: &str = ".oncebitten/baseline.json";
+                if self.own_baseline {
+                    // A pull request's own commits must not vouch for its matches.
+                    return last(&["rev-list", "-1", self.from.as_deref()?, "--", FILE]);
+                }
+                // A file with a count is a newer oncebitten's, which only kept the old entry.
+                let commits = last(&["rev-list", "HEAD", "--", FILE])?;
+                commits
+                    .lines()
+                    .find(|commit| {
+                        git(self.vars, self.repo, &["show", &format!("{commit}:{FILE}")])
+                            .ok()
+                            .and_then(|text| baseline::parse(&text).ok())
+                            .is_some_and(|file| !file.has_counted())
+                    })
+                    .map(str::to_owned)
             })
         }
         .as_deref()

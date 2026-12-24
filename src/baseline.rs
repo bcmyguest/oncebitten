@@ -115,6 +115,16 @@ pub fn ignored(baseline: &Baseline) -> impl Iterator<Item = &Entry> {
 }
 
 impl Baseline {
+    /// Whether oncebitten 0.9.0 or older wrote an entry of this file.
+    pub fn has_uncounted(&self) -> bool {
+        self.entries.iter().any(|entry| entry.count.is_none())
+    }
+
+    /// Whether a newer oncebitten wrote an entry of this file.
+    pub fn has_counted(&self) -> bool {
+        self.entries.iter().any(|entry| entry.count.is_some())
+    }
+
     /// Adds the entries for one rule's findings, one per distinct match with its count.
     pub fn record<'a>(
         &mut self,
@@ -197,7 +207,18 @@ pub fn replace_rule(repo: &Path, rule_id: &str, entries: Vec<Entry>) -> Result<P
 /// Writes the local file and makes sure git ignores it.
 fn write_local(repo: &Path, baseline: &Baseline) -> Result<PathBuf> {
     crate::rules::ensure_local_ignored(repo)?;
-    write_file(&local_path(repo), baseline)
+    let path = local_path(repo);
+    let written = std::fs::metadata(&path).and_then(|file| file.modified());
+    let path = write_file(&path, baseline)?;
+    // The file's age dates the entries without a count (`known.rs`), so it must survive this write.
+    if let (true, Ok(written)) = (baseline.has_uncounted(), written) {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(written))
+            .with_context(|| format!("dating {}", path.display()))?;
+    }
+    Ok(path)
 }
 
 /// Moves the local file's entries for `local/<id>` into the shared file as
