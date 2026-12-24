@@ -217,3 +217,182 @@ fn a_command_without_known_spellings_is_not_called_covered() {
         assert!(!tried.known && tried.wider.is_none(), "{bad}: {tried:?}");
     }
 }
+
+#[test]
+fn a_dangerous_command_is_tried_in_its_short_long_and_equivalent_forms() {
+    for (bad, fixed, missed, blocked, left_alone) in [
+        (
+            "git push --force origin main",
+            "git pull --rebase",
+            &[
+                "git push -f origin main",
+                "git push -uf origin main",
+                "git push origin +main",
+            ][..],
+            &[
+                "git push origin main --force",
+                "git -C web push -fu origin dev",
+                "git push origin '+refs/heads/*:refs/heads/*'",
+                "git push -o ci.skip -f",
+                "sudo git push -f",
+            ][..],
+            &[
+                "git push origin main",
+                "git push --force-with-lease origin main",
+                "git push --force-with-lease=main origin main",
+                "git push --follow-tags",
+                "git push -o fast origin feature-f",
+                "git log --grep 'push -f'",
+            ][..],
+        ),
+        (
+            "git clean -fd",
+            "git stash -u",
+            &[
+                "git clean -df",
+                "git clean -f -d",
+                "git clean -d -f",
+                "git clean --force -d",
+                "git clean -fdx",
+            ],
+            &[
+                "git clean -xdf web",
+                "git clean -d --force",
+                "git clean -f -x -d",
+            ],
+            &["git clean -n -d", "git clean -nfd", "git clean -f"],
+        ),
+        (
+            "git clean -f",
+            "git stash -u",
+            &["git clean --force", "git clean -fd", "git clean -fdx"],
+            &["git clean -d -f"],
+            &["git clean -n", "git clean -nf"],
+        ),
+        (
+            "git commit --no-verify -m wip",
+            "git commit -m wip",
+            &[
+                "git commit -n -m wip",
+                "git commit -nm wip",
+                "git commit -anm wip",
+            ],
+            &["git commit -m x --no-verify", "git commit -m 'a b' -n"],
+            &[
+                "git commit -mn",
+                "git commit -am n",
+                "git commit -m 'never use -n here'",
+                "git commit -m \"it's --no-verify now\"",
+                "git push -n",
+            ],
+        ),
+        (
+            "rm -rf build",
+            "trash build",
+            &[
+                "rm -fr build",
+                "rm -r -f build",
+                "rm -f -r build",
+                "rm -Rf build",
+                "rm -rfv build",
+                "rm --recursive --force build",
+            ],
+            &["rm build -rf", "rm --force -v -r x", "/bin/rm -vfR x"],
+            &["rm build", "rm -f build", "rm -r build", "rm -i 'a -rf b'"],
+        ),
+        (
+            "git restore .",
+            "git stash",
+            &[
+                "git checkout .",
+                "git checkout -- .",
+                "git checkout HEAD -- .",
+            ],
+            &[
+                "git restore -W .",
+                "git restore --source=HEAD .",
+                "git restore :/",
+                "git restore --staged --worktree .",
+            ],
+            &[
+                "git restore --staged .",
+                "git restore -S .",
+                "git restore a.txt",
+                "git checkout main",
+                "git checkout -- a.txt",
+                "git checkout -b fix.",
+            ],
+        ),
+        (
+            "docker system prune -f",
+            "docker image ls",
+            &[
+                "docker system prune",
+                "docker system prune -af",
+                "docker system prune --all --force --volumes",
+            ],
+            &["docker --context a system prune -a"],
+            &[
+                "docker system df",
+                "docker volume prune",
+                "docker image prune",
+            ],
+        ),
+    ] {
+        let tried = tried(bad, &[fixed], &command_trigger(bad), false);
+        assert!(tried.known, "{bad}");
+        assert_eq!(tried.missed, missed, "{bad}");
+        let wider = tried.wider.unwrap_or_else(|| panic!("no wider {bad}"));
+        assert_blocks(&wider, &[bad], &[fixed]);
+        assert_blocks(&wider, missed, &[]);
+        assert_blocks(&wider, blocked, left_alone);
+    }
+}
+
+#[test]
+fn a_hard_reset_has_no_short_form_and_every_order_is_blocked() {
+    let bad = "git reset --hard HEAD~1";
+    let tried = tried(bad, &["git stash"], &command_trigger(bad), false);
+    assert_eq!(tried.missed, Vec::<String>::new());
+    let last = "git reset HEAD~1 --hard".to_owned();
+    assert!(tried.blocked.contains(&last), "{tried:?}");
+}
+
+#[test]
+fn a_harmless_command_the_rule_also_blocks_is_named_and_the_wider_rule_leaves_it() {
+    for (bad, harmless) in [
+        ("git checkout .", "git checkout main"),
+        ("git restore .", "git restore --staged ."),
+        ("docker system prune", "docker system df"),
+    ] {
+        let tried = tried(bad, &["git stash"], &command_trigger(bad), false);
+        assert!(tried.harmless.contains(&harmless.to_owned()), "{tried:?}");
+        assert_blocks(&tried.wider.unwrap(), &[bad], &[harmless]);
+    }
+}
+
+#[test]
+fn a_force_push_with_a_lease_is_named_as_left_alone_on_purpose() {
+    let bad = "git push --force";
+    let drafted = tried(bad, &["git push"], &command_trigger(bad), false);
+    let (command, _) = drafted.meant.expect("the lease is named");
+    assert_eq!(command, "git push --force-with-lease");
+    let broad = tried(bad, &["git pull"], "^git push", true);
+    assert_eq!(broad.meant, None);
+    assert!(broad.blocked.contains(&command));
+}
+
+#[test]
+fn an_allowed_form_is_neither_called_missed_nor_widened_over() {
+    let bad = "git clean -fdx";
+    let tried = tried(bad, &["git clean -fd"], &command_trigger(bad), false);
+    assert!(!tried.missed.contains(&"git clean -fd".to_owned()));
+    assert_eq!(tried.wider, None);
+}
+
+#[test]
+fn the_untried_form_of_a_package_flag_is_named() {
+    let bad = "npm install -g left-pad";
+    let tried = tried(bad, &["npm ci"], &command_trigger(bad), false);
+    assert_eq!(tried.untried_flag.as_deref(), Some("-g"));
+}

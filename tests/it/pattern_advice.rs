@@ -1,4 +1,6 @@
-use oncebitten::pattern_advice::{completed, import_of, imported_name, linter, misses, Import};
+use oncebitten::pattern_advice::{
+    completed, import_of, imported_name, linter, misses, other_form, Import,
+};
 
 fn from(module: &str) -> Option<Import> {
     Some(Import::From(module.to_owned()))
@@ -115,4 +117,44 @@ fn a_fragment_is_completed_and_whole_code_is_not() {
     );
     assert_eq!(completed("python", "eval(x)"), Vec::<String>::new());
     assert_eq!(completed("python", " "), Vec::<String>::new());
+}
+
+#[test]
+fn a_dotted_python_name_has_a_qualified_and_a_short_form() {
+    let module = Some(Import::Module);
+    for (pattern, import, other) in [
+        ("datetime.utcnow()", &None, "datetime.datetime.utcnow()"),
+        ("datetime.utcnow()", &module, "datetime.datetime.utcnow()"),
+        ("datetime.datetime.utcnow()", &None, "datetime.utcnow()"),
+        ("datetime.date.today()", &module, "date.today()"),
+        ("Path.cwd()", &None, "pathlib.Path.cwd()"),
+        (
+            "storage.Client($$$A)",
+            &from("google.cloud"),
+            "google.cloud.storage.Client($$$A)",
+        ),
+    ] {
+        let form = other_form("python", pattern, import.as_ref());
+        assert_eq!(form.map(|form| form.0).as_deref(), Some(other), "{pattern}");
+    }
+    for (language, pattern, import) in [
+        ("python", "time.time()", &module),
+        ("python", "df.append($X)", &None),
+        ("python", "clock.now()", &from(".")),
+        ("python", "$X.utcnow()", &None),
+        ("javascript", "date.today()", &None),
+    ] {
+        let form = other_form(language, pattern, import.as_ref());
+        assert_eq!(form, None, "{pattern}");
+    }
+}
+
+#[test]
+fn the_ruff_name_of_a_qualified_pattern_is_not_doubled() {
+    let import = from("datetime");
+    let line = linter("python", "datetime.datetime.utcnow()", import.as_ref()).unwrap();
+    assert!(
+        line.contains("banned-api.\"datetime.datetime.utcnow\""),
+        "{line}"
+    );
 }

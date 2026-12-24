@@ -51,6 +51,7 @@ fixed:
 already here: 1 hit in 1 file
   app.py:3: datetime.utcnow()
 tested: blocks your bad example, lets your fixed example through
+also caught: `datetime.datetime.utcnow()`, as after `import datetime`
 ```
 
 Say yes. In Claude Code you confirm in its permission prompt; with any other agent you run the printed `oncebitten proposals accept <id>` in your own terminal. From then on:
