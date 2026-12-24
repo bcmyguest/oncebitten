@@ -2,7 +2,6 @@
 //! look for become a tested rule that waits for a person. The caller is the
 //! person or their own agent session, so no model runs here.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -11,7 +10,6 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::capture::PROMPT_SOURCE_ENV;
-use crate::check;
 use crate::config::{self, Inputs};
 use crate::engine::{astgrep, Outcome};
 use crate::evidence;
@@ -31,14 +29,9 @@ const EXAMPLE_TOOL: &str = "Bash";
 /// One per supported language; the first the language claims names its examples.
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
 const ID_WORDS: usize = 6;
-const TRACKED: [&str; 2] = ["ls-files", "-z"];
-/// Bounds the search for a clean file in a large repository.
-const MAX_CANDIDATES: usize = 2000;
-const MAX_TRIES: usize = 50;
-const MAX_CLEAN_BYTES: u64 = 16 * 1024;
 /// A clause that opens like a standing rule. A miss costs nothing: the person can ask for one.
 const STATED_RULE: &str =
-    r"(?i)(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\b";
+    r"(?i)(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(\w+)";
 const HINT: &str = "oncebitten: if the user just stated a standing rule for this repository, draft it now, \
 without asking first: a draft blocks nothing. `oncebitten draft code` (a code pattern) or `oncebitten \
 draft command` (a shell command) takes their sentence, a bad and a fixed example, and tests the rule; \
@@ -78,7 +71,10 @@ pub struct Queued {
 /// Prompts another agent or tool relayed say nothing about what the person wants.
 pub fn hint(prompt: &str, inputs: &Inputs) -> Option<&'static str> {
     let stated = Regex::new(STATED_RULE).expect("the pattern is a constant");
-    if inputs.vars.contains_key(PROMPT_SOURCE_ENV) || !stated.is_match(&typed_words(prompt)) {
+    let states = stated
+        .captures_iter(&typed_words(prompt))
+        .any(|found| !found[1].eq_ignore_ascii_case("mind"));
+    if inputs.vars.contains_key(PROMPT_SOURCE_ENV) || !states {
         return None;
     }
     config::repo_root(&inputs.cwd)?;
@@ -101,12 +97,9 @@ pub fn queue(
     now: i64,
 ) -> Result<Queued> {
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let mut draft = build(request)?;
+    let draft = build(request)?;
     draft.validate()?;
     test(&draft)?;
-    if draft.engine == Engine::AstGrep && draft.corpus.is_none() {
-        draft.corpus = Some(vec![own_clean_file(inputs, &repo, &draft)?]);
-    }
     let name = format!("{} in {}", draft.id, proposals::repo_key(&repo));
     let engine = suggest::engine_name(draft.engine);
     let proposal = evidence::cluster_id(SUGGESTION, &engine, &name);
@@ -116,6 +109,12 @@ pub fn queue(
                 "`{}` is already {} as {proposal}; name this one with --id",
                 draft.id,
                 row.state.as_str()
+            );
+        }
+        if row.target.is_some() || row.commit.is_some() {
+            bail!(
+                "`{}` was already delivered as {proposal}; name this one with --id",
+                draft.id
             );
         }
         store.remove_waiting_proposal(&proposal)?;
@@ -134,47 +133,6 @@ pub fn queue(
         (proposal, Recorded::Proposed { proven }) => Ok(Queued { proposal, proven }),
         (proposal, other) => bail!("{proposal} was not queued: {other:?}"),
     }
-}
-
-/// A tracked file of this repository that the rule leaves alone, the one that
-/// shares the most words with the bad example. A code proof needs one.
-fn own_clean_file(inputs: &Inputs, repo: &Path, draft: &Draft) -> Result<DraftFile> {
-    let scratch = tempfile::tempdir().context("cannot create a scratch directory")?;
-    let dir = draft.write(scratch.path())?;
-    let Check::AstGrep { file: check } = rule::load_rule(&dir)?.check else {
-        bail!("only a code rule takes a file of this repository");
-    };
-    let extension = Path::new(&draft.bad.name).extension();
-    let wanted = words(&draft.bad.content);
-    let mut found: Vec<(usize, String, String)> = check::git_names(inputs, repo, &TRACKED)?
-        .into_iter()
-        .filter(|path| Path::new(path).extension() == extension)
-        .take(MAX_CANDIDATES)
-        .filter_map(|path| {
-            let file = repo.join(&path);
-            let small = file.metadata().ok()?.len() <= MAX_CLEAN_BYTES;
-            let text = small.then(|| std::fs::read_to_string(&file).ok())??;
-            let shared = words(&text).intersection(&wanted).count();
-            (shared > 0).then_some((shared, path, text))
-        })
-        .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    for (_, path, text) in found.into_iter().take(MAX_TRIES) {
-        if hits(&check, repo, &path)?.is_empty() {
-            let name = Path::new(&path).file_name().and_then(|name| name.to_str());
-            return Ok(DraftFile {
-                name: name.unwrap_or_default().to_owned(),
-                content: text,
-            });
-        }
-    }
-    bail!("no file here can show what the rule must leave alone; add --clean with similar code that is fine")
-}
-
-fn words(text: &str) -> BTreeSet<&str> {
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|word| !word.is_empty())
-        .collect()
 }
 
 /// The rule `request` describes, still untested.
@@ -218,9 +176,13 @@ pub fn build(request: &Request) -> Result<Draft> {
             content,
         })
     };
+    // A code proof needs a clean file. The fixed example is one, and quotes no repository code.
+    let fallback =
+        (request.clean.is_empty() && engine == Engine::AstGrep).then(|| request.fixed.clone());
     let clean: Vec<DraftFile> = request
         .clean
         .iter()
+        .chain(&fallback)
         .enumerate()
         .map(|(index, text)| example(&format!("clean-{}", index + 1), text))
         .collect::<Result<_>>()?;

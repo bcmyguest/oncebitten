@@ -48,7 +48,7 @@ Set `status = "active"` in the copy to enable it.
 `oncebitten gate pr` needs a proof for each active ast-grep rule. A proof written for a shipped example stays on the machine that wrote it, so copy the example into `.oncebitten/rules/` first, then prove the copy and commit the proof:
 
 ```sh
-oncebitten replay team-utcnow     # runs in an OpenShell sandbox; writes proof.json
+oncebitten replay team-utcnow     # checks its fixtures on this machine; writes proof.json
 git add .oncebitten/rules/team-utcnow
 ```
 

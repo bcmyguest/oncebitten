@@ -28,7 +28,7 @@ Status as of 2026-12-03:
 | --- | --- | --- |
 | 2. Registry | One TOML file per rule, `oncebitten rules list` and `rules validate`. Rules from several repositories, with repo-prefixed ids, explicit overrides and pinned revisions; the same result locally and in CI. See [Rules](rules.md). | Done |
 | 3. Block engine | Checks that run on ast-grep, on native linters, or on the diff (`when_changed` requires `require_changed`). Inactive example rules with bad and fixed fixtures, and `llms.txt`. Rust `unwrap` ships as the clippy `unwrap_used` lint. | Done |
-| 4. Replay | `oncebitten replay` proves a rule in a sandbox: it fires on the bad fixture and passes on the fixed one and on a valid corpus. A run that cannot complete reports "could not run", never "fired". | Done |
+| 4. Replay | `oncebitten replay` proves a rule, on this machine or in an OpenShell sandbox: it fires on the bad fixture and passes on the fixed one and on a valid corpus. A run that cannot complete reports "could not run", never "fired". | Done |
 | 5. Gate | `oncebitten gate pre-push` and `gate pr`, a pre-commit hook and a required CI check. See [Gate](gate.md). | Done |
 
 ## M3: steps 6-9

@@ -7,7 +7,7 @@ use oncebitten::approval;
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
-use oncebitten::config::{self, Inputs, Platform};
+use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
@@ -29,8 +29,9 @@ use oncebitten::lifecycle;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
+use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
-use oncebitten::replay::{Backend, LocalRunner, Verdict};
+use oncebitten::replay::{Backend, Verdict};
 use oncebitten::reviews;
 use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
@@ -254,13 +255,13 @@ enum Command {
         /// Replay every project rule that is active or proposed and has a missing or stale proof
         #[arg(long)]
         stale: bool,
-        /// The oncebitten-checker binary to bake into the sandbox image (default: next to oncebitten)
+        /// The oncebitten-checker binary to run (default: next to oncebitten)
         #[arg(long)]
         checker: Option<PathBuf>,
-        /// OpenShell gateway endpoint (default: the openshell CLI's own)
+        /// Replay in OpenShell through this gateway endpoint, whatever sandbox.runtime says
         #[arg(long)]
         gateway: Option<String>,
-        /// Run the checker on the host without a sandbox; reports only, writes no proof
+        /// Run on this machine, print the verdict and write no proof
         #[arg(long)]
         local: bool,
     },
@@ -851,17 +852,29 @@ fn ask(setup: &TriageSetup, cluster: &Cluster, context: &str) -> Result<Answer> 
     )
 }
 
-/// Replays a new proposal: a steer rule with the matcher, any other in the
-/// OpenShell sandbox, without which it stays unproven.
-fn prove_in_sandbox(checker: &Path, rule: &Rule) -> proof::Replayed {
+/// Replays a new proposal: a steer rule with the matcher, any other where the
+/// `sandbox.runtime` of the rule's own repository says.
+fn prove_rule(inputs: &Inputs, checker: &Path, rule: &Rule) -> proof::Replayed {
     let matcher = std::env::current_exe().unwrap_or_else(|_| checker.to_path_buf());
-    proof::replay_any(
-        rule,
-        checker,
-        &matcher,
-        &OpenShell::new(None),
-        BackendKind::OpenShell,
-    )
+    let runtime = match config::runtime_at(&inputs.vars, proof::rule_dir(rule)) {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return proof::Replayed {
+                verdict: Verdict::CouldNotRun(format!("{error:#}")),
+                written: None,
+            }
+        }
+    };
+    let (backend, kind) = backend_for(runtime, None);
+    proof::replay_any(rule, checker, &matcher, backend.as_ref(), kind)
+}
+
+/// The backend a runtime names; a `gateway` asks for OpenShell whatever it is.
+fn backend_for(runtime: Runtime, gateway: Option<String>) -> (Box<dyn Backend>, BackendKind) {
+    match (runtime, &gateway) {
+        (Runtime::Local, None) => (Box::new(Bounded(LIMITS)), BackendKind::Local),
+        _ => (Box::new(OpenShell::new(gateway)), BackendKind::OpenShell),
+    }
 }
 
 /// Prints the verdict, then queues it and its draft. Queueing problems are
@@ -889,7 +902,7 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     let answer = ask(&setup, cluster, &context)?;
     println!("{}", serde_json::to_string_pretty(&answer.verdict)?);
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&setup.inputs, &checker, rule);
     let recorded = proposals::record_upgrading(
         &setup.store,
         &setup.inputs,
@@ -904,10 +917,12 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
         }
         Ok(Recorded::Proposed { proven: false }) => {
             eprintln!("proposed an unproven rule: oncebitten proposals show {id}");
-            let sandboxed = answer
-                .draft
-                .as_ref()
-                .is_some_and(|d| d.engine != oncebitten::triage::draft::Engine::Steer);
+            let runtime = config::runtime_at(&setup.inputs.vars, &setup.inputs.cwd);
+            let sandboxed = matches!(runtime, Ok(Runtime::Openshell))
+                && answer
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.engine != oncebitten::triage::draft::Engine::Steer);
             if let Some(notice) = doctor::openshell_notice(sandboxed, doctor::openshell_on_path()) {
                 eprintln!("{notice}");
             }
@@ -926,7 +941,7 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
 fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&setup.inputs, &checker, rule);
     let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
     let ask = |cluster: &Cluster| ask(&setup, cluster, &context);
     proposals::triage_queued(&setup.store, &setup.inputs, id, &ask, &prove, now_millis()?)?;
@@ -979,7 +994,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
     println!("{}", approval::preview(&row, blocks_command)?);
@@ -1118,7 +1133,7 @@ fn run_suggest(
         eprintln!("invalid candidate {line}");
     }
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let now = now_millis()?;
     for candidate in candidates.iter().take(settings.max_candidates) {
         let id = &candidate.draft.id;
@@ -1211,7 +1226,7 @@ fn run_review_comments(
         Some(store)
     };
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let run = ReviewRun {
         inputs: &inputs,
         repo: &repo,
@@ -1378,7 +1393,8 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
         proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?
     } else {
-        proposals::accept(store, id)?
+        let runtime = config::runtime_at(&inputs.vars, &repo)?;
+        proposals::accept_under(store, id, runtime)?
     };
     let in_repo = Inputs {
         cwd: repo,
@@ -1454,7 +1470,7 @@ fn run_deliver(
     push: bool,
 ) -> Result<()> {
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(inputs, &checker, rule);
     let to = to.map(|target| match target {
         DeliverTarget::Pr => delivery::Target::Pr,
         DeliverTarget::RulesRepo => delivery::Target::RulesRepo,
@@ -1799,7 +1815,7 @@ fn run_corrections(
         Some(open_store(&inputs)?)
     };
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_in_sandbox(&checker, rule);
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let report = corrections::cli::run(&inputs, &scope, store.as_ref(), &prove, now_millis()?)?;
     print!("{}", corrections::cli::render(&report, dry_run));
     Ok(())
@@ -2136,8 +2152,15 @@ fn run_replay(
         Ok(rules) => rules,
         Err(failure) => exit_could_not_run(failure),
     };
+    let runtime = config::load(&inputs)?.config.sandbox.runtime;
+    let run = ReplayRun {
+        checker,
+        gateway,
+        report_only: local,
+        runtime,
+    };
     if stale {
-        let code = replay_stale(&rules, checker.as_deref(), gateway, local)?;
+        let code = replay_stale(&rules, &run)?;
         std::process::exit(code)
     }
     let id = id.context("replay needs a rule id or --stale")?;
@@ -2145,33 +2168,35 @@ fn run_replay(
         eprintln!("error: no rule named `{id}`; see oncebitten rules list");
         std::process::exit(2)
     };
-    if matches!(resolved.rule.check, Check::Steer(_)) && (local || gateway.is_some()) {
+    if matches!(resolved.rule.check, Check::Steer(_)) && (local || run.gateway.is_some()) {
         eprintln!("{id}: steer rules replay with the matcher; ignoring --local and --gateway");
     }
-    let (replayed, runner) = replay_resolved(&resolved.rule, checker.as_deref(), gateway, local)?;
+    let (replayed, runner) = replay_resolved(&resolved.rule, &run)?;
     std::process::exit(report_replay(id, &replayed, runner))
 }
 
-/// Replays one rule: a steer rule with the matcher, any other in the sandbox
-/// (or on the host with `local`).
-fn replay_resolved(
-    rule: &Rule,
-    checker: Option<&Path>,
+/// How `oncebitten replay` runs a rule: its flags and `sandbox.runtime`.
+struct ReplayRun {
+    checker: Option<PathBuf>,
     gateway: Option<String>,
-    local: bool,
-) -> Result<(proof::Replayed, &'static str)> {
+    /// `--local`: run on this machine and write no proof.
+    report_only: bool,
+    runtime: Runtime,
+}
+
+/// Replays one rule: a steer rule with the matcher, any other as `run` says.
+fn replay_resolved(rule: &Rule, run: &ReplayRun) -> Result<(proof::Replayed, &'static str)> {
     if matches!(rule.check, Check::Steer(_)) {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
         return Ok((proof::replay_steer(rule, &exe), proof::MATCHER));
     }
-    let checker = match checker {
-        Some(path) => path.to_path_buf(),
+    let checker = match &run.checker {
+        Some(path) => path.clone(),
         None => default_checker()?,
     };
-    let (backend, kind): (Box<dyn Backend>, BackendKind) = if local {
-        (Box::new(LocalRunner), BackendKind::Local)
-    } else {
-        (Box::new(OpenShell::new(gateway)), BackendKind::OpenShell)
+    let (backend, kind) = match run.report_only {
+        true => (backend_for(Runtime::Local, None).0, BackendKind::ReportOnly),
+        false => backend_for(run.runtime, run.gateway.clone()),
     };
     Ok((
         proof::replay_rule(rule, &checker, backend.as_ref(), kind),
@@ -2181,15 +2206,10 @@ fn replay_resolved(
 
 /// Exit code of `replay --stale`: 2 if any rule could not run, else 1 if any
 /// was rejected, else 0.
-fn replay_stale(
-    rules: &[oncebitten::registry::Resolved],
-    checker: Option<&Path>,
-    gateway: Option<String>,
-    local: bool,
-) -> Result<i32> {
+fn replay_stale(rules: &[oncebitten::registry::Resolved], run: &ReplayRun) -> Result<i32> {
     let mut code = 0;
-    for resolved in proof::needing_replay(rules) {
-        let (replayed, _) = replay_resolved(&resolved.rule, checker, gateway.clone(), local)?;
+    for resolved in proof::needing_replay(rules, run.runtime) {
+        let (replayed, _) = replay_resolved(&resolved.rule, run)?;
         let id = &resolved.id;
         match &replayed.verdict {
             Verdict::Proven => println!("{id}: proven"),

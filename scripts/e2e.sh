@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end run of a release binary in a scratch repo: rules, replay (OpenShell),
+# End-to-end run of a release binary in a scratch repo: rules, replay,
 # check, the pre-push gate through pre-commit, exceptions, baseline, stale proofs,
 # rollback and retire, steer, capture, hooks install, proposals and doctor.
 # Every step states the exit code it expects; the script exits 1 if any differs.
@@ -7,13 +7,12 @@
 #
 #   cargo build --release && scripts/e2e.sh [<oncebitten source dir>]
 #
-# Needs git, pre-commit and an OpenShell gateway. HOME and the XDG dirs point at
+# Needs git and pre-commit. HOME and the XDG dirs point at
 # a scratch directory, so the real user config stays untouched.
 set -u
 SRC=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 export PATH=$SRC/target/release:$PATH
 ROOT=$(mktemp -d); trap 'rm -rf "$ROOT"' EXIT; mkdir -p $ROOT/home/.config
-for d in $HOME/.config/openshell; do [ -d "$d" ] && cp -r "$d" $ROOT/home/.config/; done
 export HOME=$ROOT/home XDG_DATA_HOME=$ROOT/home/.local/share XDG_CONFIG_HOME=$ROOT/home/.config
 export PRE_COMMIT_HOME=$ROOT/pc-cache
 git config --global user.email e2e@example.invalid; git config --global user.name e2e; git config --global init.defaultBranch main
@@ -44,7 +43,7 @@ echo "== rules"
 expect 0 "rules validate" oncebitten rules validate
 expect 0 "rules list" oncebitten rules list; show 8
 
-echo "== replay (OpenShell)"
+echo "== replay"
 for r in py-utcnow arch-diagram no-sudo; do expect 0 "replay $r" oncebitten replay $r; show 3; done
 expect 0 "rules sync" oncebitten rules sync
 git add -A && ci proofs && git push -q

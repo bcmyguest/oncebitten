@@ -3,6 +3,7 @@ use crate::support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use oncebitten::config::Runtime;
 use oncebitten::proof::{self, BackendKind, Proof, Validity, PROOF_FILE};
 use oncebitten::replay::{Backend, LocalRunner, RawRun, ReplaySpec, Verdict};
 use oncebitten::rule::load_rule;
@@ -109,11 +110,11 @@ fn proven_openshell_replay_writes_a_valid_proof() {
 }
 
 #[test]
-fn local_replay_reports_but_writes_no_proof() {
+fn report_only_replay_writes_no_proof() {
     let (_root, dir) = utcnow_dir();
     let rule = load_rule(&dir).unwrap();
 
-    let replayed = proof::replay_rule(&rule, &checker(), &LocalRunner, BackendKind::Local);
+    let replayed = proof::replay_rule(&rule, &checker(), &LocalRunner, BackendKind::ReportOnly);
 
     assert_eq!(replayed.verdict, Verdict::Proven);
     assert_eq!(replayed.written, None);
@@ -150,11 +151,12 @@ fn write_proof(dir: &Path, edit: impl FnOnce(&mut Proof)) {
 }
 
 #[test]
-fn local_backend_proof_is_not_proven() {
+fn local_backend_proof_is_not_proven_when_openshell_is_required() {
     let (_root, dir) = utcnow_dir();
     write_proof(&dir, |proof| proof.backend = "local".to_owned());
     let rule = load_rule(&dir).unwrap();
-    assert!(matches!(proof::validity(&rule), Validity::NotProven(ref r) if r.contains("local")));
+    let validity = proof::validity_under(&rule, None, Runtime::Openshell);
+    assert!(matches!(validity, Validity::NotProven(ref r) if r.contains("local")));
 }
 
 #[test]

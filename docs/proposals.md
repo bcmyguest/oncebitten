@@ -26,7 +26,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad` |
 
-The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. A code rule also needs a clean file: without `--clean` it takes a tracked file of at most 16 KiB that the rule leaves alone and that shares the most words with the bad example, and copies it into the rule's `corpus/`. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal.
+The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on" or "going forward", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for prompts relayed by another agent.
 
@@ -35,15 +35,15 @@ When you type a prompt with a sentence that starts with "never", "always", "from
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="media/proposals-flow-dark.svg" />
-<img src="media/proposals-flow.svg" alt="Flowchart: a cluster reaching its threshold, or oncebitten triage id, yields a verdict. A rule-shaped verdict with a valid draft is written to .oncebitten/rules.local/id/ as proposed and replayed in OpenShell: proven writes proof.json, while no sandbox, rejection, or a failed run leaves it unproven. A verdict without a draft queues a finding." width="624" />
+<img src="media/proposals-flow.svg" alt="Flowchart: a cluster reaching its threshold, or oncebitten triage id, yields a verdict. A rule-shaped verdict with a valid draft is written to .oncebitten/rules.local/id/ as proposed and replayed: proven writes proof.json, while rejection or a failed run leaves it unproven. A verdict without a draft queues a finding." width="624" />
 </picture>
 </p>
 
 - A verdict is rule-shaped when `repeatable` is true, `proposed_fix_kind` is not `none` and `generality` is not `one-off`. A draft beside any other verdict is dropped; the verdict queues as a finding.
 - An invalid draft rejects the whole answer as "could not run": nothing is printed or written.
 - The draft lands in the repo's local layer, `.oncebitten/rules.local/<id>/`, the repo being the git root of the triage working directory. The layer is gitignored (see [rules.md](rules.md#local-rules)): an accepted draft is an active rule on this machine only, until `proposals deliver` shares it. A draft whose id matches a loaded rule, or that breaks the rule set, is not written.
-- Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. Without a sandbox, or when replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. When `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
-- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and a queued proposal or a decided cluster is never replaced. A rejected cluster is never queued.
+- Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. By default it runs on this machine and needs nothing else installed; see [What a replay can run](rules.md#what-a-replay-can-run). When replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. In a project with `sandbox.runtime = "openshell"` the replay needs OpenShell; when `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
+- A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and triage never replaces a queued proposal or a decided cluster. A rejected cluster is never queued.
 
 ## Draft
 
@@ -73,7 +73,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 - A user-correction cluster's evidence is a prompt, not a command. Its `bad` is the latest command in the corrected turns (see [triage.md](triage.md#call-contract)) that the model's own `bad` command matches once turned into the trigger below. With no such command nothing is written and triage warns `not queued`.
 - The trigger is `bad`'s tool plus a regex on its program, its first subcommand (a word before any flag) and its first flag, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. Leading `NAME=value` assignments and a path on the program are ignored.
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
-- A steer draft is proven when it is queued, with the matcher in the running binary. It needs no OpenShell sandbox; every other engine does.
+- A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
 - Every steer draft writes `action = "inform"`. The draft has no `action` key, so a model request for `deny` fails to parse. Use `accept --deny` to upgrade a command steer.
 

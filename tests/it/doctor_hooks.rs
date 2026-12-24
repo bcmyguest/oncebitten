@@ -94,7 +94,7 @@ mod cli {
         repo.write(".pre-commit-config.yaml", DOGFOOD);
         let out = doctor(&repo, &[]);
         assert!(
-            out.contains("ok    pre-push hook: oncebitten-gate-dogfood"),
+            out.contains("ok    gate config: oncebitten-gate-dogfood"),
             "{out}"
         );
     }
