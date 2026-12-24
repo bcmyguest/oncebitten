@@ -901,6 +901,207 @@ mod cli {
         assert_eq!(text(hook), before);
     }
 
+    /// The hook setup wrote, with its text changed by `edit`.
+    fn edited_hook(repo: &Repo, edit: &dyn Fn(&str) -> String) -> PathBuf {
+        assert_eq!(code(&setup(repo, &["--yes"])), 0);
+        let hook = repo.project().join(".git/hooks/pre-push");
+        let script = text(hook.clone());
+        let changed = edit(&script);
+        assert_ne!(script, changed);
+        fs::write(&hook, changed).unwrap();
+        hook
+    }
+
+    /// Pushes a new commit after the program is gone.
+    fn push_without_the_program(repo: &Repo, hook: &Path) -> std::process::Output {
+        let script = text(hook.to_owned());
+        let exe = script.lines().find(|line| line.starts_with("exe="));
+        if let Some((path, _)) = exe.and_then(|exe| exe[5..].split_once('\'')) {
+            fs::write(hook, script.replace(path, "/gone/oncebitten")).unwrap();
+        }
+        repo.write("a.txt", "a\n");
+        repo.commit_all("a");
+        let remote = repo.root.path().join("remote.git");
+        repo.git(&["init", "-q", "--bare", remote.to_str().unwrap()]);
+        repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        push(repo, &["-u", "origin", "HEAD"])
+    }
+
+    #[test]
+    fn an_edited_hook_lets_the_push_through_when_the_binary_is_gone() {
+        for edit in [
+            (|script: &str| format!("{script}echo my own check >&2\n")) as fn(&str) -> String,
+            |script| script.replace("needs $needs or later", "needs more"),
+        ] {
+            let repo = sandbox();
+            let hook = edited_hook(&repo, &edit);
+            let output = push_without_the_program(&repo, &hook);
+            assert_eq!(code(&output), 0, "{}", both(&output));
+            let said = both(&output);
+            let ours: Vec<&str> = said
+                .lines()
+                .filter(|l| l.contains("oncebitten is no longer"))
+                .collect();
+            assert_eq!(ours.len(), 1, "{said}");
+            assert!(ours[0].contains("nothing checked this push"), "{said}");
+            let mine = text(hook).contains("my own check");
+            assert_eq!(said.contains("my own check"), mine, "{said}");
+        }
+    }
+
+    #[test]
+    fn remove_takes_only_our_lines_out_of_an_edited_hook() {
+        let mine = "echo my own check >&2\n";
+        for edit in [
+            &|script: &str| format!("{script}{mine}") as String,
+            &|script: &str| script.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{mine}"), 1),
+            &|script: &str| script.replacen("found=$(", &format!("{mine}found=$("), 1),
+        ] as [&dyn Fn(&str) -> String; 3]
+        {
+            let repo = sandbox();
+            let hook = edited_hook(&repo, edit);
+            let output = setup(&repo, &["--remove", "--yes"]);
+            assert_eq!(code(&output), 0, "{}", both(&output));
+            assert!(stdout(&output).contains("yours stay"), "{}", both(&output));
+            assert_eq!(text(hook.clone()), format!("#!/bin/sh\n{mine}"));
+            let pushed = push_without_the_program(&repo, &hook);
+            assert_eq!(code(&pushed), 0, "{}", both(&pushed));
+            assert!(both(&pushed).contains("my own check"), "{}", both(&pushed));
+        }
+    }
+
+    #[test]
+    fn remove_names_the_lines_of_a_hook_it_cannot_take_apart() {
+        let repo = sandbox();
+        let hook = edited_hook(&repo, &|script| {
+            let changed = script.replace("&& exec \"$found\"", "&& \"$found\"");
+            format!("{changed}echo mine\n")
+        });
+        let before = text(hook.clone());
+        let output = setup(&repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 1, "{}", both(&output));
+        let last = before.lines().count() - 1;
+        let named =
+            format!("pre-push: somebody edited the lines setup wrote; delete lines 2-{last}");
+        assert!(
+            stdout(&output).contains(&named),
+            "{named}: {}",
+            both(&output)
+        );
+        assert_eq!(text(hook), before);
+    }
+
+    #[test]
+    fn remove_leaves_a_block_around_our_lines_that_sh_accepts() {
+        let repo = sandbox();
+        let hook = edited_hook(&repo, &|script| {
+            let ours = script.strip_prefix("#!/bin/sh\n").unwrap();
+            format!("#!/bin/sh\nif [ -z \"$SKIP\" ]; then\n{ours}fi\n")
+        });
+        let output = setup(&repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert_eq!(
+            text(hook.clone()),
+            "#!/bin/sh\nif [ -z \"$SKIP\" ]; then\n:\nfi\n"
+        );
+        let pushed = push_without_the_program(&repo, &hook);
+        assert_eq!(code(&pushed), 0, "{}", both(&pushed));
+    }
+
+    /// The hook when a person deletes the lines that `setup --remove` names.
+    fn without_the_named_lines(repo: &Repo, hook: &Path) -> String {
+        let before = text(hook.to_owned());
+        let output = setup(repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 1, "{}", both(&output));
+        assert_eq!(text(hook.to_owned()), before);
+        let out = stdout(&output);
+        let named = out.split_once("delete lines ").expect("the lines").1;
+        let named = named.lines().next().unwrap();
+        let (named, emptied) = named
+            .split_once("; write `:` in place of ")
+            .unwrap_or((named, ""));
+        let numbers = |ranges: &str| -> Vec<(usize, usize)> {
+            let ranges = ranges.split(", ").filter(|range| !range.is_empty());
+            ranges
+                .map(|range| range.split_once('-').unwrap_or((range, range)))
+                .map(|(first, last)| (first.parse().unwrap(), last.parse().unwrap()))
+                .collect()
+        };
+        let (named, emptied) = (numbers(named), numbers(emptied));
+        let mut kept = String::new();
+        for (index, line) in before.split_inclusive('\n').enumerate() {
+            let number = index + 1;
+            if emptied.iter().any(|(first, _)| *first == number) {
+                kept.push_str(":\n");
+            }
+            if !named.iter().any(|(a, b)| (*a..=*b).contains(&number)) {
+                kept.push_str(line);
+            }
+        }
+        kept
+    }
+
+    #[test]
+    fn remove_does_not_name_the_lines_of_a_block_somebody_added() {
+        let edited = |script: &str| script.replace("&& exec \"$found\"", "&& \"$found\"");
+        let block = "# oncebitten is off in CI\nif [ -n \"$CI\" ]; then\n    say mine\n    echo oncebitten skipped\n    exit 1\nfi\nfor a in b; do\n    say \"$a\"\ndone\nif true; then true; fi\n";
+        let repo = sandbox();
+        let hook = edited_hook(&repo, &|script| {
+            let changed = edited(script).replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{block}"), 1);
+            let changed = changed.replacen("found=$(", &format!("{block}found=$("), 1);
+            format!("{changed}{block}")
+        });
+        let kept = without_the_named_lines(&repo, &hook);
+        assert_eq!(kept, format!("#!/bin/sh\n{}", block.repeat(3)));
+
+        let old = include_str!("../fixtures/git-hooks/pre-push-0.11.0.sh");
+        for (script, start, end) in [
+            (None, "found=$(", None),
+            (None, "found=$(", Some("if [ \"$(grep")),
+            (None, "# Written by", None),
+            (Some(old), "# Written by", None),
+        ] {
+            let repo = sandbox();
+            let hook = edited_hook(&repo, &|new| {
+                let script = edited(script.unwrap_or(new)).replace("\nfi\n", "\nfi # end\n");
+                let open = format!("if [ -z \"$SKIP\" ]; then\n{start}");
+                let script = script.replacen(start, &open, 1);
+                match end {
+                    Some(end) => script.replacen(end, &format!("fi\n{end}"), 1),
+                    None => format!("{script}fi\n"),
+                }
+            });
+            let kept = without_the_named_lines(&repo, &hook);
+            assert_eq!(kept, "#!/bin/sh\nif [ -z \"$SKIP\" ]; then\n:\nfi\n");
+        }
+    }
+
+    #[test]
+    fn remove_takes_out_a_runner_hook_and_our_edited_script_beside_it() {
+        let repo = sandbox();
+        let hook = edited_hook(&repo, &|script| format!("{script}\n"));
+        let legacy = hook.with_file_name("pre-push.legacy");
+        fs::rename(&hook, &legacy).unwrap();
+        super::support::write_script(&hook, "# File generated by pre-commit: x");
+        assert!(setup(&repo, &["--yes", "--share"]).status.code().is_some());
+        let output = setup(&repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert!(!hook.exists() && !legacy.exists(), "{}", both(&output));
+        assert!(!repo.project().join(".pre-commit-config.yaml").exists());
+    }
+
+    #[test]
+    fn remove_deletes_the_hook_of_an_earlier_version() {
+        let repo = sandbox();
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        let hook = repo.project().join(".git/hooks/pre-push");
+        let old = include_str!("../fixtures/git-hooks/pre-push-0.11.0.sh");
+        fs::write(&hook, old).unwrap();
+        let output = setup(&repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert!(!hook.exists());
+    }
+
     #[test]
     fn remove_leaves_no_runner_hook_without_a_config_it_accepts() {
         for (runner, shared, exit) in [

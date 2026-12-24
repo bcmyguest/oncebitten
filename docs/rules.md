@@ -11,10 +11,12 @@ A rule is a directory. Rules come from four layers: local, project, sources and 
   fixtures/
     bad.<ext>        # exactly one
     fixed.<ext>      # exactly one; diff rules use bad.diff and fixed.diff, steer rules bad.json and fixed.json
-  corpus/            # replay and judge eval: files that must stay clean
+  corpus/            # files that must stay clean; an ast-grep or diff rule needs at least one
   proof.json         # written by a proven replay; not part of the hash
   precision.json     # judge only: written by `judge eval`; not part of the hash
 ```
+
+A rule you write by hand needs at least one file in `corpus/`, or `oncebitten replay` cannot prove it: `missing input: …/corpus`. For a `diff` rule, a `corpus/clean.diff.txt` with one path that may change alone, such as `README.md`, will do. A steer rule may leave `corpus/` empty; `native` rules do not replay. `oncebitten draft` writes these files for you.
 
 `id` must equal the directory name.
 

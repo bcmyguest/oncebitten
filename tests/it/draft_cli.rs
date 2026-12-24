@@ -721,6 +721,68 @@ fn draft_error(repo: &Repo, args: &[&str]) -> String {
 }
 
 #[test]
+fn a_code_rule_without_a_pattern_takes_the_call_the_sentence_names() {
+    let repo = Repo::new();
+    let draft = |sentence: &str, lang: &str, bad: &str, fixed: &str| {
+        let args = ["draft", "code", sentence, "--lang", lang];
+        repo.run(
+            &[&args[..], &["--bad", bad, "--fixed", fixed]].concat(),
+            &[],
+        )
+    };
+    for (sentence, lang, bad, fixed, pattern) in [
+        (
+            SENTENCE,
+            "python",
+            "x = eval(clean(text))",
+            "x = ast.literal_eval(clean(text))",
+            "eval($$$ARGS)",
+        ),
+        (
+            "Never use console.log, use the logger",
+            "javascript",
+            "console.log('a')",
+            "logger.info('a')",
+            "console.log($$$ARGS)",
+        ),
+    ] {
+        let drafted = draft(sentence, lang, bad, fixed);
+        assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+        let shown = stdout(&drafted);
+        let line = format!("pattern: {pattern} (from your bad example)");
+        assert!(shown.contains(&line), "{line}: {shown}");
+    }
+    for (sentence, bad, fixed, hint) in [
+        (
+            "Never normalize names here",
+            "name.normalize('NFC')",
+            "clean(name)",
+            "--pattern '$X.normalize($$$ARGS)'",
+        ),
+        (
+            "Never cast to any",
+            "x as any",
+            "x as User",
+            "--pattern 'x as any'",
+        ),
+        (
+            "Never use foo or bar",
+            "foo(bar(1))",
+            "baz(1)",
+            "--pattern 'foo($$$ARGS)'",
+        ),
+    ] {
+        let refused = draft(sentence, "typescript", bad, fixed);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        let said = stderr(&refused);
+        assert!(
+            said.contains("give --pattern") && said.contains(hint),
+            "{said}"
+        );
+    }
+}
+
+#[test]
 fn a_fragment_is_answered_with_a_pattern_that_works() {
     let repo = Repo::new();
     let draft = |pattern: &str| {

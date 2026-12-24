@@ -45,6 +45,7 @@ pub const PUSH_UNCHECKED: &str =
 /// Text in a pre-push script that runs the gate: what prek and pre-commit
 /// install, or a hand-written call.
 const RUNNER_MARKERS: [&str; 4] = ["prek", "pre-commit", "oncebitten gate", GATE_ARGS];
+const CKSUM_POLYNOMIAL: u32 = 0x04C1_1DB7;
 const GATE_ARGS: &str = "gate pre-push";
 const PUSH_EVENT: &str = "pre-push";
 /// Where prek lists the events it registered in a git config file.
@@ -53,6 +54,10 @@ const PREK_KEY: &str = "prek.managedHook";
 const OWN_HOOK_LINE: &str = "# Written by `oncebitten setup`: checks what this push sends.";
 /// The line of that hook that names the binary, up to its path.
 const OWN_HOOK_EXE: &str = "exe='";
+/// What an edited hook says then: it must not stop a push that only a person can fix.
+const GONE_EDITED: &str = "oncebitten is no longer installed, so nothing checked this push. Delete its lines from this hook, or install it again: https://oncebitten.dev/docs/install/";
+/// The line that holds the checksum of the others, up to its value.
+const OWN_HOOK_SUM: &str = "sum='";
 /// Where the install scripts are, up to the extension.
 const INSTALLER: &str = "https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install";
 /// What a refused push says when the binary is gone.
@@ -663,15 +668,70 @@ pub fn plan_push(inputs: &Inputs, root: &Path, share: bool) -> Result<PushStep> 
 
 /// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it:
 /// setup through `npx` leaves no command on `PATH`, only the launcher's cached binary.
-/// It refuses the push when that binary does not know `--git-hook`.
+/// It refuses the push when that binary does not know `--git-hook`, or is gone
+/// and nobody edited the hook.
 fn push_script(exe: &Path) -> String {
+    let script = script_text(exe, true);
+    let body: String = script
+        .split_inclusive('\n')
+        .filter(|line| !varies(line))
+        .collect();
+    let sum = cksum(body.as_bytes());
+    script.replacen(
+        &format!("\n{OWN_HOOK_SUM}"),
+        &format!("\n{OWN_HOOK_SUM}{sum}"),
+        1,
+    )
+}
+
+/// Whether the hook's own checksum leaves out `line`: it differs per machine.
+fn varies(line: &str) -> bool {
+    [OWN_HOOK_EXE, OWN_HOOK_SUM]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+/// What the POSIX `cksum` prints for `bytes` on stdin.
+fn cksum(bytes: &[u8]) -> String {
+    let length = std::iter::successors(Some(bytes.len()), |left| Some(left >> 8))
+        .take_while(|left| *left > 0)
+        .map(|left| left as u8);
+    let sum = bytes.iter().copied().chain(length).fold(0, |sum, byte| {
+        (0..8).fold(sum ^ (u32::from(byte) << 24), |sum, _| {
+            (sum << 1) ^ if sum >> 31 == 1 { CKSUM_POLYNOMIAL } else { 0 }
+        })
+    });
+    format!("{} {}", !sum, bytes.len())
+}
+
+/// The hook without its checksum; `lenient` is false for the text up to 0.11.0,
+/// which refuses the push even when somebody edited it.
+fn script_text(exe: &Path, lenient: bool) -> String {
     let exe = exe.display().to_string().replace('\\', "/");
     let exe = exe.replace('\'', r"'\''");
     let needs = env!("CARGO_PKG_VERSION");
+    let sum = if lenient {
+        format!("{OWN_HOOK_SUM}'\n")
+    } else {
+        String::new()
+    };
+    let (when, end) = match lenient {
+        true => (
+            format!(
+                "if [ \"$(grep -v -e \"^{OWN_HOOK_EXE}\" -e \"^{OWN_HOOK_SUM}\" \"$0\" | cksum)\" != \"$sum\" ]; then\n\
+                 \x20   say '{GONE_EDITED}'\n\
+                 else\n"
+            ),
+            "fi\n",
+        ),
+        false => (String::new(), ""),
+    };
+    let indent = if lenient { "    " } else { "" };
     format!(
         "#!/bin/sh\n\
          {OWN_HOOK_LINE} Delete this file to stop it.\n\
          {OWN_HOOK_EXE}{exe}' needs='{needs}'\n\
+         {sum}\
          say() {{ printf '%s\\n' \"$*\" >&2; }}\n\
          folder() {{ (CDPATH= cd \"$(dirname \"$1\")\" && {{ pwd -W 2>/dev/null || pwd; }}); }}\n\
          quoted() {{ folder \"$1\" | sed \"s/'/$2/g\"; }}\n\
@@ -690,23 +750,27 @@ fn push_script(exe: &Path) -> String {
          \x20   esac\n\
          \x20   exit 1\n\
          fi\n\
-         say '{GONE}'\n\
-         say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/$(basename \"$0\")'\"\n\
-         exit 1\n"
+         {when}\
+         {indent}say '{GONE}'\n\
+         {indent}say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/$(basename \"$0\")'\"\n\
+         {indent}exit 1\n\
+         {end}"
     )
 }
 
-/// Whether `text` is the hook this setup or the one of 0.9.0 writes, for any
+/// Whether `text` is the hook this setup or one from 0.9.0 on writes, for any
 /// binary path, and nothing more.
 fn is_push_script(text: &str) -> bool {
     let text = text.replace("/pre-push'\"", "/$(basename \"$0\")'\"");
     let rest = |text: &str| -> Vec<String> {
         text.lines()
-            .filter(|line| !line.starts_with(OWN_HOOK_EXE))
+            .filter(|line| !varies(line))
             .map(str::to_owned)
             .collect()
     };
-    rest(&text) == rest(&push_script(Path::new(BIN_NAME)))
+    [true, false]
+        .into_iter()
+        .any(|lenient| rest(&text) == rest(&script_text(Path::new(BIN_NAME), lenient)))
 }
 
 /// How a person adds the gate to a hook setup leaves alone: one line that finds
