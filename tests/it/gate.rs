@@ -491,8 +491,13 @@ fn hook_and_templates_call_real_gate_commands() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("entry: "))
         .collect();
-    assert_eq!(entries.len(), 2);
-    assert!(entries.iter().all(|entry| *entry == entries[0]));
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[1], "packaging/git/pre-push.sh");
+    assert_eq!(entries[0], entries[2]);
+    let script = fs::read_to_string(root.join(entries[1])).unwrap();
+    // pre-commit on Windows cannot start `#!/bin/sh`.
+    assert!(script.starts_with("#!/usr/bin/env sh\n"));
+    assert!(script.contains(&format!("exec {} \"$@\"", entries[0])));
     let mut args: Vec<&str> = entries[0].split_whitespace().skip(1).collect();
     assert_eq!(args, ["gate", "pre-push"]);
     assert!(hooks.contains("stages: [pre-push]"));

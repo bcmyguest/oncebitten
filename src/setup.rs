@@ -2,6 +2,8 @@
 //! the hooks `hooks install` would add, the presets `init` would enable and
 //! the pre-push gate, and applies that plan.
 
+pub mod remove;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,15 @@ pub const PUSH_UNCHECKED: &str =
 /// install, or a hand-written call.
 const RUNNER_MARKERS: [&str; 4] = ["prek", "pre-commit", "oncebitten gate", GATE_ARGS];
 const GATE_ARGS: &str = "gate pre-push";
+const PUSH_EVENT: &str = "pre-push";
+/// Where prek lists the events it registered in a git config file.
+const PREK_KEY: &str = "prek.managedHook";
+/// Marks a git hook setup wrote itself.
+const OWN_HOOK_LINE: &str = "# Written by `oncebitten setup`: checks what this push sends.";
+/// The line of that hook that names the binary, up to its path.
+const OWN_HOOK_EXE: &str = "exe='";
+/// What a refused push says when the binary is gone.
+const GONE: &str = "push refused: oncebitten is no longer installed, so nothing checked this push. Install it again: https://oncebitten.dev/docs/install/";
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -475,10 +486,8 @@ pub fn calls_gate(hook: &Path) -> bool {
     runs_any(hook, &[GATE_ARGS])
 }
 
-/// The pre-push hook step: present when git's pre-push hook runs prek,
-/// pre-commit or the gate, else the install command of whichever is on `PATH`,
-/// else a hook of our own when there is none to lose.
-pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
+/// The repository's own pre-push hook path, and the one git uses.
+fn push_paths(inputs: &Inputs, root: &Path) -> Result<(PathBuf, PathBuf)> {
     let lines = check::git_paths(
         inputs,
         root,
@@ -493,9 +502,54 @@ pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
         anyhow::bail!("git rev-parse did not print the git directory and the hook path");
     };
     let own = root.join(common).join("hooks").join("pre-push");
-    let hook = root.join(hook);
+    Ok((own, root.join(hook)))
+}
+
+/// The git events prek registered in this repository's git config, each with
+/// its file: from Git 2.54 on, `prek install` writes no hook file (prek 0.6).
+fn prek_registered(inputs: &Inputs, root: &Path) -> Vec<(PathBuf, String)> {
+    let paths = [
+        "rev-parse",
+        "--git-common-dir",
+        "--git-path",
+        "config.worktree",
+    ];
+    let Ok(lines) = check::git_paths(inputs, root, &paths) else {
+        return Vec::new();
+    };
+    let [common, private] = lines.as_slice() else {
+        return Vec::new();
+    };
+    [root.join(common).join("config"), root.join(private)]
+        .into_iter()
+        .filter(|file| file.is_file())
+        .flat_map(|file| {
+            let name = file.display().to_string();
+            // Exit 1 means the key is not set.
+            let events = check::git_paths(
+                inputs,
+                root,
+                &["config", "--file", &name, "--get-all", PREK_KEY],
+            );
+            events
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |event| (file.clone(), event))
+        })
+        .collect()
+}
+
+/// The pre-push hook step: present when git's pre-push hook runs prek,
+/// pre-commit or the gate, else the install command of whichever is on `PATH`,
+/// else a hook of our own when there is none to lose.
+pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
+    let (own, hook) = push_paths(inputs, root)?;
     if is_executable(&hook) && runs_any(&hook, &RUNNER_MARKERS) {
         return Ok(PushStep::Present(hook));
+    }
+    let mut registered = prek_registered(inputs, root).into_iter();
+    if let Some((file, _)) = registered.find(|(_, event)| event == PUSH_EVENT) {
+        return Ok(PushStep::Present(file));
     }
     if let Some(program) = [PREK, PRE_COMMIT]
         .into_iter()
@@ -524,16 +578,32 @@ fn push_script(exe: &Path) -> String {
     let exe = exe.replace('\'', r"'\''");
     format!(
         "#!/bin/sh\n\
-         # Written by `oncebitten setup`: checks what this push sends. Delete this file to stop it.\n\
+         {OWN_HOOK_LINE} Delete this file to stop it.\n\
+         {OWN_HOOK_EXE}{exe}'\n\
          command -v oncebitten >/dev/null 2>&1 && exec oncebitten {GATE_ARGS} --git-hook \"$1\"\n\
-         exec '{exe}' {GATE_ARGS} --git-hook \"$1\"\n"
+         [ -x \"$exe\" ] && exec \"$exe\" {GATE_ARGS} --git-hook \"$1\"\n\
+         echo '{GONE}' >&2\n\
+         hook=$(cd \"$(dirname \"$0\")\" && {{ pwd -W 2>/dev/null || pwd; }} | sed \"s/'/'\\\\\\\\''/g\")\n\
+         echo \"To push without the check, remove this hook: rm '$hook/pre-push'\" >&2\n\
+         exit 1\n"
     )
+}
+
+/// Whether `text` is the hook setup writes, for any binary path, and nothing more.
+fn is_push_script(text: &str) -> bool {
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.starts_with(OWN_HOOK_EXE))
+            .map(str::to_owned)
+            .collect()
+    };
+    rest(text) == rest(&push_script(Path::new(BIN_NAME)))
 }
 
 /// How a person adds the gate to a hook setup leaves alone.
 pub fn push_by_hand(hook: &Path) -> String {
     format!(
-        "add this line to {}: oncebitten {GATE_ARGS} || exit 1",
+        "add this line to {0}: command -v oncebitten >/dev/null || echo 'oncebitten is no longer installed: install it again, or delete this line from {0}' >&2; oncebitten {GATE_ARGS} || exit 1",
         hook.display()
     )
 }
