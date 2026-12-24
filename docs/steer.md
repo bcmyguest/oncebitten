@@ -128,7 +128,7 @@ command = '^npm\s+(i|install|ci)\b'
 
 ### Rules for the main checkout
 
-A rule with a `command` and the top-level key `checkout = "main"` applies to a command only when the directory it acts on is in the main checkout, wherever the session runs. With the pattern `^git\s+merge\b`:
+A rule with a `command` and the top-level key `checkout = "main"` applies to a command only when the directory it acts on is in the main checkout of the session's repository, wherever the session runs. A checkout of another repository does not count. With the pattern `^git\s+merge\b`:
 
 | Command | Session in the main checkout | Session in a linked worktree |
 |---|---|---|
@@ -145,7 +145,7 @@ oncebitten reads the directory from the text, starting at the session's:
 - `~`, `$HOME` and `${HOME}` are your home directory. Any other expansion, `cd -` and `popd` leave the directory unknown, and the rule applies.
 - A path that `git worktree add` creates earlier on the line is a worktree.
 
-A pattern may name the checkout by its path: a `git` command that runs in another directory than the session's is also matched as `git -C <that directory> <subcommand>`, so `^git\s+-C\s+~/app\s+merge\b` matches `cd ~/app && git merge x`. Text behind an opaque program acts where that program starts.
+A pattern may name the checkout by its path: a `git` command that runs in another directory than the session's is also matched as `git -C <that directory> <subcommand>`, so `^git\s+-C\s+~/app\s+merge\b` matches `cd ~/app && git merge x`. Text behind an opaque program acts where that program starts. A `cd` inside a sourced file (`. ./env.sh`) is not read.
 
 Refs are shared by all worktrees. A rule against `git branch -f main` or `git push --force origin main` must not carry the key: from a worktree those commands move the same `main`.
 
