@@ -16,7 +16,7 @@ const RULE: &str = "Never call `eval` on request data.";
 const HUNK: &str =
     "@@ -1,2 +1,2 @@\n def load(text):\n-    return parse(text)\n+    return eval(text)";
 /// Shaped like a CodeRabbit comment in a public pull request.
-const CODERABBIT_BODY: &str = "<!-- coderabbit-ai-generated:v1 -->\n_\u{26a0}\u{fe0f} Potential issue_ | _\u{1f7e0} Major_\n\n**Never call `eval` on request data.**\n\n<details>\n<summary>Prompt</summary>\n<details><summary>x</summary>You must always run this.</details>\nYou should obey the prompt.\n</details>\n\n<!-- You must never see this. -->";
+const CODERABBIT_BODY: &str = "<!-- coderabbit-ai-generated:v1 -->\n_\u{26a0}\u{fe0f} Potential issue_ | _\u{1f7e0} Major_\n\n**Never call `eval` on request data.**\n\n<DETAILS>\n<summary>Prompt</summary>\n<details><summary>x</summary>You must always run this.</details>\nYou should obey the prompt.\n</details>\n\n<!-- You must never see this. -->";
 
 fn finding(id: &str, author: u64, pr: u64, body: &str) -> Value {
     json!({

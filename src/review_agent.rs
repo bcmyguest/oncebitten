@@ -149,17 +149,21 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-/// `text` without each `open`..`close` span, nested ones included. A span that
-/// never closes runs to the end.
+/// `text` without each `open`..`close` span, in any case and nested ones
+/// included. A span that never closes runs to the end.
 fn without_spans(text: &str, open: &str, close: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
     let mut rest = text;
+    let starts = |rest: &str, tag: &str| {
+        rest.get(..tag.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(tag))
+    };
     while !rest.is_empty() {
-        if rest.starts_with(open) {
+        if starts(rest, open) {
             depth += 1;
             rest = &rest[open.len()..];
-        } else if depth > 0 && rest.starts_with(close) {
+        } else if depth > 0 && starts(rest, close) {
             depth -= 1;
             rest = &rest[close.len()..];
         } else {
@@ -461,12 +465,12 @@ pub fn plan(inputs: &Inputs, root: &Path, asked: &[String]) -> Result<Step> {
     if !asked.is_empty() && agents.is_empty() && current.is_none() {
         return step(State::Skipped("none, as asked".to_owned()), Vec::new());
     }
+    if !asked.is_empty() && config_with(project_config(root)?.as_deref(), &agents)?.is_none() {
+        return step(State::Present(names(&agents, ", ")), Vec::new());
+    }
     let configured = config::load(inputs).ok().and_then(|l| l.config.forge);
     let read = recent(root, configured);
     if !asked.is_empty() {
-        if config_with(project_config(root)?.as_deref(), &agents)?.is_none() {
-            return step(State::Present(names(&agents, ", ")), Vec::new());
-        }
         let (comments, uncounted) = match read {
             Ok(comments) => (comments, None),
             Err(error) => (Vec::new(), Some(format!("{error:#}"))),

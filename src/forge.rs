@@ -32,7 +32,7 @@ const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), 
      path: .path, line: (.line // .original_line), hunk: .diff_hunk, \
      author: (.user.login // \"\"), bot: (.user.type == \"Bot\"), \
      author_id: .user.id, reply: (.in_reply_to_id != null), \
-     pr: (.pull_request_url // \"0\" | split(\"/\") | last | tonumber), \
+     pr: (.pull_request_url // \"0\" | split(\"/\") | last | tonumber? // 0), \
      created: (.created_at // \"\")}";
 /// `recent_inline_comments` reads at most this many pages of 100.
 const GH_RECENT_PAGES: usize = 3;
