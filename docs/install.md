@@ -172,7 +172,7 @@ irm https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.ps1 | ie
 | `ONCEBITTEN_INSTALL_DIR` | `~/.local/bin`; Windows `%LOCALAPPDATA%\oncebitten\bin` | Where the binaries go |
 | `ONCEBITTEN_RELEASE_URL` | `https://github.com/bcmyguest/oncebitten/releases` | Releases base URL, for a mirror |
 
-`install.sh` needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. `install.ps1` needs Windows 10 1803 or later for `tar.exe`, and adds the install dir to the user `PATH`. Both refuse an archive whose checksum does not match.
+`install.sh` needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. It prints the line to run when `~/.local/bin` is not on your `PATH`. `install.ps1` needs Windows 10 1803 or later for `tar.exe`, and adds the install dir to the user `PATH`. Both refuse an archive whose checksum does not match.
 
 Then run `oncebitten setup` ([Setup](#setup)), or install hooks one host at a time: `oncebitten hooks install --host <claude|codex|cursor|copilot|opencode|pi|all> --scope user`.
 
