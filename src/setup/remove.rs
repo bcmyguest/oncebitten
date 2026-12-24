@@ -203,7 +203,7 @@ fn plan_repository(inputs: &Inputs, root: &Path, plan: &mut Plan) -> Result<()> 
                 text.get_or_insert_with(|| EMPTY_CONFIG.to_owned());
             } else {
                 plan.by_hand.push(format!(
-                    "{}: {runner} refuses when {} lists no hook; add one of yours there, or remove that git hook",
+                    "{}: {runner} refuses without a hook in {}; add one of yours there, or remove that git hook",
                     stays.display(),
                     path.display()
                 ));

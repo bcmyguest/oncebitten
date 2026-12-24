@@ -867,7 +867,7 @@ mod cli {
             assert_eq!(text(theirs), before);
             match runner {
                 "prek" => assert!(
-                    stdout(&output).contains("lists no hook"),
+                    stdout(&output).contains("refuses without a hook"),
                     "{}",
                     both(&output)
                 ),
@@ -959,7 +959,7 @@ mod cli {
         let said = run();
         assert!(said.contains("oncebitten is no longer installed"), "{said}");
         assert!(
-            said.contains(".pre-commit-config.yaml' && pre-commit uninstall --hook-type pre-push"),
+            said.contains(".pre-commit-config.yaml'; pre-commit uninstall --hook-type pre-push"),
             "{said}"
         );
 

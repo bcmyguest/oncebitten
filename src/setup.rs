@@ -542,7 +542,7 @@ fn push_script(exe: &Path) -> String {
          command -v oncebitten >/dev/null 2>&1 && exec oncebitten {GATE_ARGS} --git-hook \"$1\"\n\
          [ -x \"$exe\" ] && exec \"$exe\" {GATE_ARGS} --git-hook \"$1\"\n\
          echo '{GONE}' >&2\n\
-         hook=$(cd \"$(dirname \"$0\")\" && pwd | sed \"s/'/'\\\\\\\\''/g\")\n\
+         hook=$(cd \"$(dirname \"$0\")\" && {{ pwd -W 2>/dev/null || pwd; }} | sed \"s/'/'\\\\\\\\''/g\")\n\
          echo \"To push without the check, remove this hook: rm '$hook/pre-push'\" >&2\n\
          exit 1\n"
     )
