@@ -255,7 +255,11 @@ fn drafted_repo(config: Option<&str>) -> Repo {
 fn replay_accept_and_block_work_without_openshell() {
     let repo = drafted_repo(None);
 
-    let early = repo.run(&["proposals", "accept", "c1"], &[]);
+    let secret = repo.ask_to_accept("c1");
+    let early = repo.run(
+        &["proposals", "accept", "c1"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
     assert_eq!(code(&early), 2, "{}", both(&early));
     assert!(
         stderr(&early).contains("oncebitten replay py-utcnow"),
@@ -264,7 +268,11 @@ fn replay_accept_and_block_work_without_openshell() {
     );
     let replay = repo.run(&["replay", "py-utcnow"], &[]);
     assert_eq!(code(&replay), 0, "{}", both(&replay));
-    let accept = repo.run(&["proposals", "accept", "c1"], &[]);
+    let secret = repo.ask_to_accept("c1");
+    let accept = repo.run(
+        &["proposals", "accept", "c1"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
     assert_eq!(code(&accept), 0, "{}", both(&accept));
     let written = proof::read(&repo.rule_dir("py-utcnow")).unwrap().unwrap();
     assert_eq!(written.backend, "local");
@@ -295,7 +303,11 @@ fn a_project_that_requires_openshell_refuses_a_local_proof() {
     assert_eq!(code(&replay), 0, "{}", both(&replay));
     repo.write(".oncebitten/config.toml", REQUIRE_OPENSHELL);
 
-    let accept = repo.run(&["proposals", "accept", "c1"], &[]);
+    let secret = repo.ask_to_accept("c1");
+    let accept = repo.run(
+        &["proposals", "accept", "c1"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
     assert_eq!(code(&accept), 2, "{}", both(&accept));
     assert!(
         stderr(&accept).contains("backend is `local`"),
