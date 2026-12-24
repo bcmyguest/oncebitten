@@ -244,6 +244,7 @@ fn steer(repo: &Repo, host: &str, payload: &str, env: &[(&str, &str)]) -> Output
     command
         .args(["steer", "--host", host])
         .current_dir(repo.project())
+        .env("PATH", support::path_with_oncebitten())
         .env("HOME", repo.root.path().join("home"))
         .env("XDG_CONFIG_HOME", repo.root.path().join("xdg-config"))
         .env("XDG_DATA_HOME", repo.root.path().join("data"))

@@ -89,6 +89,8 @@ not caught: `datetime.utcnow` imported under another name, as after `from dateti
 ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."datetime.datetime.utcnow".msg
 ```
 
+From 0.11.0 `oncebitten proposals linter <id>` writes that setting into your Ruff or ESLint configuration. It shows the change, asks you first, and [puts the file back](docs/proposals.md#write-the-linters-own-setting) if your linter then misses the bad example or flags the fixed one.
+
 Once you accept it, the agent is told right after the edit (not in Cursor and opencode), and the push is refused:
 
 ```text

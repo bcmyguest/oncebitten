@@ -1,8 +1,8 @@
 //! Who may turn a rule on or off: a person, never the agent on its own. A
 //! person does it in their own terminal, or answers the host's permission
 //! prompt that the steer hook raises when an agent runs `proposals accept`,
-//! `rules retire`, `rules rollback`, `exception add` or a `baseline update`
-//! that lets more through.
+//! `rules retire`, `rules rollback`, `exception add`, `proposals linter` or a
+//! `baseline update` that lets more through.
 //! The hook puts a one-use secret into the very command it asks about, so a
 //! "no" releases nothing and no other process can use the question.
 
@@ -22,11 +22,12 @@ use crate::hits;
 use crate::hooks;
 use crate::host::{Host, SteerInput};
 use crate::lifecycle;
+use crate::linter_setting::{self, Edit, Plan};
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
 use crate::registry::Resolved;
 use crate::replay::host;
-use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Status, Trigger};
+use crate::rule::{self, fixture, Check, Effect, Rule, Status, Trigger};
 use crate::rules;
 use crate::shell;
 use crate::steer::{self, Decision, Matcher, SteerEvent};
@@ -56,10 +57,9 @@ const HIDDEN: [std::ops::RangeInclusive<char>; 7] = [
     '\u{FEFF}'..='\u{FEFF}',
     '\u{E0000}'..='\u{E007F}',
 ];
-const FIXTURES_DIR: &str = "fixtures";
 const ACCEPT_PATTERN: &str =
     r"(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+proposals\s+accept(\s.*)?$";
-const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add|baseline\s+update)(\s.*)?$";
+const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add|baseline\s+update|proposals\s+linter)(\s.*)?$";
 const REASON_FLAG: &str = "--reason";
 const PATHS_FLAG: &str = "--paths";
 const EXPIRES_FLAG: &str = "--expires";
@@ -302,6 +302,20 @@ impl Change {
         })
     }
 
+    /// Writing a rule's setting into the configuration of the project's linter.
+    pub fn configure(edit: &Edit, id: &str) -> Result<Change> {
+        Ok(Change {
+            key: format!("linter {}", canonical(&edit.dir)?.display()),
+            dir: Some(edit.dir.clone()),
+            shown: visible(&edit.shown()),
+            refusal: format!(
+                "Only a person can change the linter's configuration this way. Show the user the \
+                 setting and ask them to run this in their own terminal: {} proposals linter {id}",
+                hooks::command_name()
+            ),
+        })
+    }
+
     /// Letting the findings of `rule` through in `repo` where `exception` says.
     pub fn exempt(repo: &Path, rule: &Resolved, exception: &Exception) -> Result<Change> {
         // The yes covers the shown text, so hook and command must spell the path alike.
@@ -421,6 +435,7 @@ fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
             Some("retire") => off(Off::Retire(given_reason(args).as_deref())),
             Some("rollback") => off(Off::Rollback),
             Some("update") => allowed(args, inputs),
+            Some("linter") => first_name(args).and_then(|id| configured(inputs, &id)),
             _ => excepted(args, inputs),
         };
         if let Some(change) = change.transpose()? {
@@ -443,6 +458,19 @@ fn allowed(args: &str, inputs: &Inputs) -> Option<Result<Change>> {
     let (repo, current) = gate::current_baseline(inputs).ok()?;
     let known = baseline::read_all(&repo, false).unwrap_or_default();
     Change::allow(&repo, &known, &current).transpose()
+}
+
+/// The linter setting that `proposals linter <id>` would write; `None` when it writes nothing.
+fn configured(inputs: &Inputs, id: &str) -> Option<Result<Change>> {
+    let path = store::events_db_path_for(&inputs.vars, Platform::current()).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    let row = Store::open(&path).ok()?.proposal(id).ok()??;
+    match linter_setting::plan(inputs, &row).ok()? {
+        Plan::Write(edit) => Some(Change::configure(&edit, id)),
+        Plan::Paste(_) => None,
+    }
 }
 
 /// The exception that `exception add` with `args` would write; `None` when it would refuse them.
@@ -751,20 +779,6 @@ fn example(dir: &Path, stem: &str) -> Result<String> {
         lines.push(format!("  ({} more lines)", total - PREVIEW_LINES));
     }
     Ok(lines.join("\n"))
-}
-
-fn fixture(dir: &Path, stem: &str) -> Result<PathBuf> {
-    let fixtures = dir.join(FIXTURES_DIR);
-    let entries =
-        std::fs::read_dir(&fixtures).with_context(|| format!("reading {}", fixtures.display()))?;
-    entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| is_fixture_named(name, stem))
-        })
-        .with_context(|| format!("no {stem} fixture in {}", fixtures.display()))
 }
 
 /// The id is agent input, so its hash names the file.

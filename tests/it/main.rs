@@ -51,6 +51,7 @@ mod judge_precision;
 mod judge_rule;
 mod learning;
 mod lifecycle;
+mod linter_setting;
 mod lsp;
 mod native_files;
 mod native_resolve;

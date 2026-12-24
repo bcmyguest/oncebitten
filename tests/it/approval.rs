@@ -8,7 +8,7 @@ use oncebitten::proposals::State;
 use oncebitten::rule::load_rule;
 use oncebitten::store::{Kind, ProposalRow, Store};
 use serde_json::{json, Value};
-use support::{approval_secret, both, code, stderr, Repo};
+use support::{approval_secret, both, code, npx_bin, pasted_binary, stderr, Repo};
 
 const ID: &str = "c1";
 const ACCEPT: &str = "oncebitten proposals accept c1 --deny";
@@ -394,27 +394,18 @@ fn an_agent_cannot_turn_a_rule_off_without_a_yes() {
     }
 }
 
-/// `PATH` under npx: a shim in `node_modules/.bin`, and no other oncebitten.
+/// `PATH` under npx: its shim, and no other oncebitten.
 fn npx_path(repo: &Repo) -> String {
     let shim = format!("oncebitten{}", std::env::consts::EXE_SUFFIX);
-    let bin = repo.root.path().join("npx/node_modules/.bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join(&shim), "").unwrap();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let others = std::env::split_paths(&path).filter(|dir| !dir.join(&shim).is_file());
-    let path = std::env::join_paths(std::iter::once(bin).chain(others)).unwrap();
+    let path = std::env::join_paths(std::iter::once(npx_bin(repo)).chain(others)).unwrap();
     path.into_string().unwrap()
 }
 
 #[test]
 fn a_refusal_under_npx_names_this_binary_and_the_reason_given() {
-    let binary = oncebitten::hooks::pasteable(
-        &dunce::canonicalize(env!("CARGO_BIN_EXE_oncebitten"))
-            .unwrap()
-            .display()
-            .to_string(),
-        oncebitten::config::Platform::current(),
-    );
+    let binary = pasted_binary();
     let accepting = waiting();
     let refused = accept(&accepting, &[("PATH", &npx_path(&accepting))]);
     let wanted = format!("terminal: {binary} proposals accept {ID} --deny");

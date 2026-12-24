@@ -337,6 +337,21 @@ pub fn stored_file(dir: &Path, name: &str) -> PathBuf {
     dir.join(name)
 }
 
+/// The first example of a rule directory whose name starts with `stem`.
+pub fn fixture(dir: &Path, stem: &str) -> Result<PathBuf> {
+    let fixtures = dir.join(FIXTURES_DIR);
+    let entries =
+        std::fs::read_dir(&fixtures).with_context(|| format!("reading {}", fixtures.display()))?;
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| is_fixture_named(name, stem))
+        })
+        .with_context(|| format!("no {stem} fixture in {}", fixtures.display()))
+}
+
 /// Whether a fixture file name is `stem` plus one extension, such as `bad.py`
 /// or `bad.py.txt`. `bad.test.py` is not a `bad` fixture. Rule validation and
 /// replay share it.
