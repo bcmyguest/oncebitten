@@ -167,10 +167,9 @@ impl<'a> Snapshot<'a> {
                 .is_ok_and(|text| text.as_bytes().starts_with(LFS_POINTER))
             {
                 warnings.push(format!(
-                    "{} is stored in Git LFS and git lfs is not set up here, so no code rule read it",
+                    "{} is stored in Git LFS and git lfs is not set up here, so code rules read only its pointer",
                     check::terminal_safe(&file.path)
                 ));
-                return;
             }
             for (index, scanner) in scanners.iter().filter(|(_, s)| s.applies(&file.path)) {
                 match &content {
@@ -267,9 +266,11 @@ impl<'a> Snapshot<'a> {
         let text = String::from_utf8_lossy(&output.stdout);
         let fields: Vec<&str> = text.split('\0').collect();
         Ok(fields
-            .chunks_exact(3)
-            .filter(|fields| !["unspecified", "unset", "set"].contains(&fields[2]))
-            .map(|fields| fields[0].to_owned())
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|[_, _, value]| !["unspecified", "unset", "set"].contains(value))
+            .map(|[path, _, _]| (*path).to_owned())
             .collect())
     }
 
@@ -453,12 +454,21 @@ impl Checkout {
                 let Some(parent) = link.parent() else {
                     continue;
                 };
+                // The commit may hold a link out of the checkout where the folder holds a directory.
+                let held = parent
+                    .ancestors()
+                    .find(|dir| dir.symlink_metadata().is_ok());
+                if !held
+                    .and_then(|dir| dunce::canonicalize(dir).ok())
+                    .is_some_and(|real| real.starts_with(&self.path))
+                {
+                    continue;
+                }
                 if name.starts_with(PROJECT_DIR) {
                     fs::create_dir_all(parent)
                         .with_context(|| format!("creating {}", parent.display()))?;
                 }
-                // The commit may hold a link out of the checkout where the folder holds a directory.
-                if !dunce::canonicalize(parent).is_ok_and(|real| real.starts_with(&self.path)) {
+                if !parent.is_dir() {
                     continue;
                 }
                 let target = self.repo.join(name);

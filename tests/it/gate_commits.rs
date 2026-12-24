@@ -507,8 +507,18 @@ fn an_lfs_pointer_is_named_as_not_read() {
     passed(&output);
     said(
         &output,
-        "src/big.py is stored in Git LFS and git lfs is not set up here, so no code rule read it",
+        "src/big.py is stored in Git LFS and git lfs is not set up here, so code rules read only its pointer",
     );
+}
+
+#[test]
+fn a_file_that_only_looks_like_an_lfs_pointer_is_judged() {
+    let repo = pushed_repo();
+    let text = "version https://git-lfs.github.com/spec/v1\nx = datetime.utcnow()\n";
+    repo.write("src/app.py", text);
+    repo.commit_all("disguised");
+
+    refused(&push_feature(&repo), FOUND);
 }
 
 #[test]
