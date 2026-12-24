@@ -78,7 +78,9 @@ impl Home {
 
 /// Whether the rule directory `dir` is of a rule that applies everywhere.
 pub fn is_everywhere(vars: &BTreeMap<String, String>, dir: &Path) -> bool {
-    Home::everywhere(vars).is_ok_and(|home| dir.parent() == Some(&home.rules_dir()))
+    let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let of = dir.parent().map(real);
+    Home::everywhere(vars).is_ok_and(|home| of == Some(real(&home.rules_dir())))
 }
 
 /// The rules that apply everywhere, and what is wrong with those that do not load.

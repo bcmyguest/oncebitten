@@ -130,6 +130,28 @@ fn a_draft_and_its_yes_work_outside_git() {
     assert!(refused(&repo, &repo.project(), BAD).is_some());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_draft_made_through_a_linked_config_folder_is_accepted_everywhere() {
+    let repo = Repo::new();
+    let (real, link) = (
+        repo.root.path().join("xdg-config"),
+        repo.root.path().join("link"),
+    );
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let linked = [("XDG_CONFIG_HOME", link.to_str().unwrap())];
+    let id = proposal(&repo.spawn(&repo.project(), &DRAFT, &linked, None));
+    let accepted = repo.run_with_yes_in(&repo.project(), &["proposals", "accept", &id, "--deny"]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    assert!(
+        stdout(&accepted).contains("active everywhere"),
+        "{}",
+        both(&accepted)
+    );
+    assert!(refused(&repo, &plain(&repo), BAD).is_some());
+}
+
 #[test]
 fn an_agent_cannot_turn_it_on_alone() {
     let repo = Repo::new();
@@ -241,6 +263,7 @@ fn list_and_retire_work_wherever_you_are() {
         let listed = repo.run_in(cwd, &["rules", "list"]);
         assert_eq!(code(&listed), 0, "{}", both(&listed));
         assert!(stdout(&listed).contains(&line), "{}", both(&listed));
+        assert!(!stderr(&listed).contains("warning"), "{}", both(&listed));
     }
     let ci = repo.run_in(&plain, &["rules", "list", "--ci"]);
     assert_eq!(code(&ci), 2, "{}", both(&ci));

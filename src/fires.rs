@@ -84,7 +84,7 @@ pub fn here(store: &Store, inputs: &Inputs) -> Result<Vec<RuleFires>> {
 /// `PROMOTE_FIRES` times. No store means none; it is never created here.
 pub fn promotable(inputs: &Inputs) -> Result<Vec<RuleFires>> {
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    if store::probe(&path)? != Probe::Current {
+    if config::repo_root(&inputs.cwd).is_none() || store::probe(&path)? != Probe::Current {
         return Ok(Vec::new());
     }
     let warns = warn_rules(inputs)?;
