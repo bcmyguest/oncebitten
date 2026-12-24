@@ -47,6 +47,7 @@ const POST_EDIT_SCRIPT_FILE: &str = "oncebitten-post-edit.js";
 const PI_POST_EDIT_TEMPLATE: &str = include_str!("../packaging/pi/oncebitten-post-edit.js");
 const COMMAND_PLACEHOLDER: &str = "__ONCEBITTEN_COMMAND__";
 const PI_AGENT_DIR_VAR: &str = "PI_CODING_AGENT_DIR";
+const NPM_BIN_DIR: &str = "node_modules/.bin";
 static COMMAND_NAME: OnceLock<String> = OnceLock::new();
 pub const ALL_HOOK_KINDS: [HookKind; 3] = [HookKind::Capture, HookKind::Steer, HookKind::PostEdit];
 
@@ -151,20 +152,29 @@ pub fn current_exe() -> Result<PathBuf> {
 }
 
 /// How the commands this run prints name oncebitten: `oncebitten`, or the full
-/// path of this binary in a pre-push gate when `PATH` has none.
+/// path of this binary when a person's own terminal has none on `PATH`.
 pub fn command_name() -> &'static str {
     COMMAND_NAME.get().map_or(BIN_NAME, String::as_str)
 }
 
-/// Makes the commands a git hook prints run for a person who has no
-/// `oncebitten` on `PATH`, as after `npx oncebitten setup`.
-pub fn name_for_git_hook() {
-    if native::find_on_path(BIN_NAME).is_some() {
+/// Makes the printed commands run for a person who has no `oncebitten` on
+/// `PATH`, as after `npx oncebitten setup`.
+pub fn name_for_person() {
+    if native::find_in(BIN_NAME, &own_path_dirs()).is_some() {
         return;
     }
     if let Ok(exe) = current_exe() {
         COMMAND_NAME.get_or_init(|| pasteable(&exe.display().to_string(), Platform::current()));
     }
+}
+
+/// The `PATH` of a person's own terminal: npx puts `node_modules/.bin` folders
+/// in front of it for the one command it runs.
+fn own_path_dirs() -> Vec<PathBuf> {
+    native::path_dirs()
+        .into_iter()
+        .filter(|dir| !dir.ends_with(NPM_BIN_DIR))
+        .collect()
 }
 
 /// `exe` as the first word of a command, quoted only when it must be: no

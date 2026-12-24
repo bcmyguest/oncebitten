@@ -18,6 +18,7 @@ use crate::approval;
 use crate::config::{self, Inputs, Platform};
 use crate::drafting;
 use crate::fires;
+use crate::hooks;
 use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
@@ -660,11 +661,12 @@ fn load_problem(inputs: &Inputs) -> Option<String> {
 
 fn waiting_notice(waiting: &[ProposalRow]) -> String {
     let ids: Vec<&str> = waiting.iter().map(|row| row.cluster.as_str()).collect();
+    let name = hooks::command_name();
     format!(
         "oncebitten: {} rule suggestion(s) wait for review in this repository. Tell the user, \
-         show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; \
-         apply the answer with `oncebitten proposals accept <id>` or \
-         `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
+         show each with `{name} proposals show <id>`, and ask whether to accept or reject it; \
+         apply the answer with `{name} proposals accept <id>` or \
+         `{name} proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
          accept makes the host ask them, or names the command for their own terminal. Ids: {}",
         ids.len(),
         ids.join(", ")

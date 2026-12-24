@@ -259,10 +259,17 @@ fn comes_with_repository(repo: &Path, program: &Path) -> bool {
 
 /// Where `program` lives on `PATH`, trying each PATHEXT extension on Windows.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
-    let dirs: Vec<PathBuf> = env::var_os("PATH")
+    find_in(program, &path_dirs())
+}
+
+pub fn find_in(program: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    resolve_in(program, dirs, &pathext())
+}
+
+pub fn path_dirs() -> Vec<PathBuf> {
+    env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
-        .unwrap_or_default();
-    resolve_in(program, &dirs, &pathext())
+        .unwrap_or_default()
 }
 
 fn pathext() -> Vec<String> {

@@ -19,6 +19,7 @@ use crate::engine::astgrep::Scanner;
 use crate::exceptions::{self, Exception};
 use crate::gate;
 use crate::hits;
+use crate::hooks;
 use crate::host::{Host, SteerInput};
 use crate::lifecycle;
 use crate::proof;
@@ -91,27 +92,32 @@ pub struct Change {
     refusal: String,
 }
 
-/// The two commands that turn an active rule off.
+/// The two commands that turn an active rule off; `retire` with the reason given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Off {
-    Retire,
+pub enum Off<'a> {
+    Retire(Option<&'a str>),
     Rollback,
 }
 
-impl Off {
+impl Off<'_> {
     fn verb(self) -> &'static str {
         match self {
-            Off::Retire => "retire",
+            Off::Retire(_) => "retire",
             Off::Rollback => "rollback",
         }
     }
 
-    fn command(self, id: &str) -> String {
+    fn command(self, id: &str) -> Result<String> {
         let reason = match self {
-            Off::Retire => " --reason \"<why>\"",
-            Off::Rollback => "",
+            Off::Retire(Some(reason)) => {
+                let quoted = shlex::try_quote(reason).context("quoting the reason")?;
+                format!(" {REASON_FLAG} {quoted}")
+            }
+            Off::Retire(None) => format!(" {REASON_FLAG} \"<why>\""),
+            Off::Rollback => String::new(),
         };
-        format!("oncebitten rules {} {id}{reason}", self.verb())
+        let name = hooks::command_name();
+        Ok(format!("{name} rules {} {id}{reason}", self.verb()))
     }
 }
 
@@ -275,7 +281,7 @@ fn bytes_of(dir: Option<&Path>) -> Result<String> {
 
 impl Change {
     /// Turning the active `rule` off; shows what it stops today.
-    pub fn off(off: Off, rule: &Resolved) -> Result<Change> {
+    pub fn off(off: Off<'_>, rule: &Resolved) -> Result<Change> {
         let mut lines = vec![
             format!("Turn this rule off ({})?", off.verb()),
             format!("{}: {}", rule.id, one_line(&rule.rule.description)),
@@ -291,7 +297,7 @@ impl Change {
             refusal: format!(
                 "Only a person can turn a rule off. Tell the user why it should go and ask them \
                  to run this in their own terminal: {}",
-                off.command(&rule.id)
+                visible(&off.command(&rule.id)?)
             ),
         })
     }
@@ -325,7 +331,7 @@ impl Change {
         lines.push(looks_for(&rule.rule)?);
         lines.extend(no_longer_caught(&rule.rule)?);
         let expires = exception.expires.to_string();
-        let mut command = vec!["oncebitten", "exception", "add", &rule.id, PATHS_FLAG];
+        let mut command = vec!["exception", "add", &rule.id, PATHS_FLAG];
         command.extend(exception.paths.iter().map(String::as_str));
         command.extend([REASON_FLAG, &exception.reason, EXPIRES_FLAG, &expires]);
         let command = shlex::try_join(command).context("quoting the command")?;
@@ -340,7 +346,8 @@ impl Change {
             shown: visible(&lines.join("\n")),
             refusal: format!(
                 "Only a person can except a file from a rule. Fix the code, or tell the user why \
-                 the rule is wrong there and ask them to run this in their own terminal: {}",
+                 the rule is wrong there and ask them to run this in their own terminal: {} {}",
+                hooks::command_name(),
                 visible(&command)
             ),
         })
@@ -371,7 +378,8 @@ impl Change {
             dir: None,
             refusal: format!(
                 "Only a person can put findings in the baseline. Fix the code, or show the user \
-                 this and ask them to run this in their own terminal: oncebitten baseline update\n{shown}"
+                 this and ask them to run this in their own terminal: {} baseline update\n{shown}",
+                hooks::command_name()
             ),
             shown,
         }))
@@ -410,7 +418,7 @@ fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
                 .map(|rule| Change::off(off, &rule))
         };
         let change = match matched[1].split_whitespace().last() {
-            Some("retire") => off(Off::Retire),
+            Some("retire") => off(Off::Retire(given_reason(args).as_deref())),
             Some("rollback") => off(Off::Rollback),
             Some("update") => allowed(args, inputs),
             _ => excepted(args, inputs),
@@ -479,6 +487,23 @@ fn first_name(args: &str) -> Option<String> {
             REASON_FLAG => drop(words.next()),
             option if option.starts_with('-') => {}
             _ => return Some(word),
+        }
+    }
+    None
+}
+
+/// The value of `--reason`, when it names one.
+fn given_reason(args: &str) -> Option<String> {
+    let mut words = shlex::split(args)?.into_iter();
+    while let Some(word) = words.next() {
+        if word == REASON_FLAG {
+            return words.next();
+        }
+        if let Some(reason) = word
+            .strip_prefix(REASON_FLAG)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return Some(reason.to_owned());
         }
     }
     None
@@ -696,9 +721,10 @@ fn accepts(command: &str) -> Vec<(String, bool)> {
 
 fn refusal(id: &str, deny: bool) -> String {
     let flag = if deny { " --deny" } else { "" };
+    let name = hooks::command_name();
     format!(
-        "Only a person can turn a rule on. Show the user the rule (oncebitten proposals show {id}) \
-         and ask them to run this in their own terminal: oncebitten proposals accept {id}{flag}"
+        "Only a person can turn a rule on. Show the user the rule ({name} proposals show {id}) \
+         and ask them to run this in their own terminal: {name} proposals accept {id}{flag}"
     )
 }
 

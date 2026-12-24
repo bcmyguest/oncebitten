@@ -394,6 +394,68 @@ fn an_agent_cannot_turn_a_rule_off_without_a_yes() {
     }
 }
 
+/// `PATH` under npx: a shim in `node_modules/.bin`, and no other oncebitten.
+fn npx_path(repo: &Repo) -> String {
+    let shim = format!("oncebitten{}", std::env::consts::EXE_SUFFIX);
+    let bin = repo.root.path().join("npx/node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join(&shim), "").unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let others = std::env::split_paths(&path).filter(|dir| !dir.join(&shim).is_file());
+    let path = std::env::join_paths(std::iter::once(bin).chain(others)).unwrap();
+    path.into_string().unwrap()
+}
+
+#[test]
+fn a_refusal_under_npx_names_this_binary_and_the_reason_given() {
+    let binary = oncebitten::hooks::pasteable(
+        &dunce::canonicalize(env!("CARGO_BIN_EXE_oncebitten"))
+            .unwrap()
+            .display()
+            .to_string(),
+        oncebitten::config::Platform::current(),
+    );
+    let accepting = waiting();
+    let refused = accept(&accepting, &[("PATH", &npx_path(&accepting))]);
+    let wanted = format!("terminal: {binary} proposals accept {ID} --deny");
+    assert!(stderr(&refused).contains(&wanted), "{}", both(&refused));
+
+    for (args, wanted) in [
+        (
+            &RETIRE[..],
+            "rules retire local/no-sudo --reason 'in my way'",
+        ),
+        (
+            &["rules", "rollback", "no-sudo"],
+            "rules rollback local/no-sudo",
+        ),
+        (
+            &["rules", "promote", "local/no-sudo"],
+            "rules promote local/no-sudo",
+        ),
+        (
+            &[
+                "exception",
+                "add",
+                "no-sudo",
+                "--paths",
+                "a.py",
+                "--reason",
+                "a test",
+                "--expires",
+                "2999-01-01",
+            ],
+            "exception add local/no-sudo --paths a.py",
+        ),
+    ] {
+        let repo = sudo_blocked();
+        let refused = repo.run(args, &[("PATH", &npx_path(&repo))]);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        let wanted = format!("terminal: {binary} {wanted}");
+        assert!(stderr(&refused).contains(&wanted), "{}", both(&refused));
+    }
+}
+
 #[test]
 fn the_question_shows_what_the_rule_stops_and_a_yes_covers_only_that() {
     let repo = sudo_blocked();

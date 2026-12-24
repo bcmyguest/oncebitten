@@ -228,7 +228,10 @@ mod asked {
         let bin = repo.root.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         write_script(&bin.join("claude"), "exit 0");
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let built = Path::new(env!("CARGO_BIN_EXE_oncebitten"))
+            .parent()
+            .unwrap();
+        let path = format!("{}:{}:/usr/bin:/bin", bin.display(), built.display());
         repo.at_terminal(&format!("oncebitten {args}"), answers, &[("PATH", &path)])
     }
 
