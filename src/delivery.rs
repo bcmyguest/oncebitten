@@ -492,7 +492,7 @@ fn choose(
             Ok(Chosen::RulesRepo)
         }
         Err(error) => Err(error.context(format!(
-            "cannot pick a target: no writable source (`{WRITABLE_KEY}`); pass --to"
+            "cannot pick a target: no writable source (`{WRITABLE_KEY}`); pass --to pr to commit the rule to the current branch"
         ))),
     }
 }

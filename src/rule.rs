@@ -197,6 +197,42 @@ pub struct Rule {
     pub file: PathBuf,
 }
 
+/// What an active rule does on a hit, in the word that `accept`, `rules list` and `doctor` print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Effect {
+    Blocks,
+    Warns,
+    Reminds,
+}
+
+impl Effect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effect::Blocks => "blocks",
+            Effect::Warns => "warns",
+            Effect::Reminds => "reminds",
+        }
+    }
+}
+
+impl Rule {
+    /// What the rule does once it is active.
+    pub fn effect(&self) -> Effect {
+        match &self.check {
+            Check::Steer(steer) if steer.action == Action::Deny => Effect::Blocks,
+            Check::Steer(_) => Effect::Reminds,
+            _ if self.mode == Mode::Warn => Effect::Warns,
+            _ => Effect::Blocks,
+        }
+    }
+
+    /// Whether the rule only reminds, and could block: only a tool call can be refused.
+    pub fn may_block(&self) -> bool {
+        self.effect() == Effect::Reminds
+            && matches!(&self.check, Check::Steer(steer) if matches!(steer.trigger, Trigger::Tool { .. }))
+    }
+}
+
 /// Where a rule runs when it does not run everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]

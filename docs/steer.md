@@ -163,7 +163,7 @@ A steer rule's fixtures are recorded events in the normalized shape:
 
 ## Drafted by triage
 
-Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "inform"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). Triage proves the draft with the matcher when it queues it. `oncebitten proposals accept <id> --deny` changes the action to `deny` and re-proves the rule. See [proposals.md](proposals.md#steer-drafts).
+Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "inform"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). Triage proves the draft with the matcher when it queues it. `oncebitten proposals accept <id> --deny` changes the action to `deny` and re-proves the rule; for a rule accepted without `--deny`, `oncebitten rules promote <id>` does the same. See [proposals.md](proposals.md#steer-drafts).
 
 For agent behaviour that no command and no check on changed files catches, triage drafts a prompt rule with `at = "stop"` and `action = "inform"`. The model writes the prompt regex, the message and the prompt-event fixtures; triage accepts the draft only when the regex matches `bad`, misses `fixed` and every corpus prompt, and does not match the empty string. `accept --deny` refuses such a rule. See [proposals.md](proposals.md#prompt-steer-drafts).
 

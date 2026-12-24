@@ -22,7 +22,7 @@ When a `warn` rule has fired 3 times, `oncebitten rules list` names it. oncebitt
 oncebitten rules promote <id>
 ```
 
-This sets `mode = "block"` in the rule's `rule.toml`; the proof stays valid. Nothing promotes itself, and the command exits 2 when an agent runs it or its input is no terminal. A source rule or shipped example exits 2, as in retire. `oncebitten stats` lists warnings older than 60 days.
+This sets `mode = "block"` in the rule's `rule.toml`; the proof stays valid. For an active steer rule that only reminds about a command, it sets `action = "deny"` and proves the rule again; when that fails, the files go back and the rule still reminds. A steer rule on a prompt or a file path can only remind. Nothing promotes itself, and the command exits 2 when an agent runs it or its input is no terminal. A source rule or shipped example exits 2, as in retire. `oncebitten stats` lists warnings older than 60 days.
 
 An oncebitten older than this mode cannot load a `warn` rule, so update every machine and CI job before you commit one.
 

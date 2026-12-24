@@ -37,8 +37,7 @@ use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
 use oncebitten::review_draft;
 use oncebitten::reviews;
-use oncebitten::rule::Rule;
-use oncebitten::rule::{self, Check};
+use oncebitten::rule::{self, Check, Effect, Rule, Status};
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
@@ -410,6 +409,7 @@ enum ProposalsAction {
     /// `--deny` sets a steer rule's action to deny and re-proves it.
     Accept {
         id: String,
+        /// Make a command rule block the command; without it a terminal asks, and elsewhere a drafted reminder stays one
         #[arg(long)]
         deny: bool,
     },
@@ -530,7 +530,7 @@ enum RulesAction {
         /// Rule id, as `rules list` prints it
         id: String,
     },
-    /// Make an active warn rule block; run it in your own terminal, because an agent may not
+    /// Make an active rule that warns, or reminds about a command, block; run it in your own terminal, because an agent may not
     Promote {
         /// Rule id, as `rules list` prints it
         id: String,
@@ -1698,6 +1698,8 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     let row = proposals::find(store, id)?;
     let terminal = std::io::stdin().is_terminal();
     approval::require(inputs, &row, deny, terminal, now_millis()?)?;
+    let typed = approval::no_person(inputs, terminal).is_none();
+    let deny = deny || (typed && asks_to_block(&row)?);
     let repo = PathBuf::from(row.repo);
     let dir = if deny {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
@@ -1713,14 +1715,48 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     let qualified = qualified_id(&in_repo, &dir)?;
     match gate::baseline_rule(&in_repo, &qualified) {
         Ok(path) => {
-            println!(
-                "accepted {id}: {} is active; existing hits baselined in {}",
-                dir.display(),
-                path.display()
-            );
+            let rule = rule::load_rule(&dir)?;
+            let effect = approval::effect_text(&rule, false);
+            print!("accepted {id}: {} is active and {effect}", dir.display());
+            match rule.check {
+                Check::Steer(_) => println!(),
+                _ => println!("; existing hits baselined in {}", path.display()),
+            }
+            if rule.may_block() || rule.effect() == Effect::Warns {
+                println!("to make it block, run in your own terminal: oncebitten rules promote {qualified}");
+            }
             Ok(())
         }
         Err(failure) => exit_could_not_run(failure),
+    }
+}
+
+/// Asks whether a waiting rule that can refuse a command should; no question for any other rule.
+fn asks_to_block(row: &ProposalRow) -> Result<bool> {
+    use std::io::Write;
+
+    let Some(dir) = row
+        .dir
+        .as_deref()
+        .filter(|_| row.state == State::Waiting && row.kind == Kind::Proposal)
+    else {
+        return Ok(false);
+    };
+    let rule = rule::load_rule(dir)?;
+    if !rule.may_block() {
+        return Ok(false);
+    }
+    println!("{}: {}", rule.id, rule.description);
+    print!("Block the command, or only remind the agent? [block/REMIND] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .context("reading the answer")?;
+    match answer.trim().to_lowercase().as_str() {
+        "block" | "b" => Ok(true),
+        "remind" | "r" | "" => Ok(false),
+        other => anyhow::bail!("`{other}` is neither block nor remind; the rule is not active"),
     }
 }
 
@@ -2173,11 +2209,15 @@ fn run_rules(action: RulesAction) -> Result<()> {
             Ok(resolved) => {
                 for entry in &resolved {
                     println!(
-                        "{}  {}  {}  {}",
+                        "{}  {}  {}  {}  {}",
                         entry.id,
                         entry.rule.mode.as_str(),
                         entry.rule.status.as_str(),
-                        entry.layer.label()
+                        entry.layer.label(),
+                        match entry.rule.status {
+                            Status::Active => entry.rule.effect().as_str(),
+                            _ => "off",
+                        }
                     );
                 }
                 if !ci {
@@ -2870,7 +2910,7 @@ fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
     }
     let edited = |step: &setup::remove::Step| matches!(step, setup::remove::Step::Config { .. });
     if plan.steps.iter().any(edited) {
-        println!("note: the gate entry is shared once committed; committing its removal turns the push check off for everybody");
+        println!("note: if you committed the gate entry, committing its removal turns the push check off for everybody");
     }
     let records = store::events_db_path_for(&inputs.vars, Platform::current())?;
     let mine = root.iter().map(|root| root.join(".oncebitten"));
@@ -3181,7 +3221,9 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             added.join(", "),
             repo.config_path.display()
         ),
-        (None, true) => println!("  presets        none fit this repository"),
+        (None, true) => {
+            println!("  presets        no preset for a linter or tool fits this repository")
+        }
         (None, false) => println!(
             "  presets        already enabled: {}",
             repo.preset_ids.join(", ")

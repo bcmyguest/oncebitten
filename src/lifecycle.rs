@@ -6,13 +6,17 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::config::{self, Inputs};
+use crate::proof::{self, Replayed};
+use crate::proposals;
 use crate::registry::{Layer, Resolved};
-use crate::rule::{Mode, Status};
+use crate::rule::{self, Action, Mode, Rule, Status};
 use crate::rules::{self, Failure};
 
 pub const RETIRED_REASON: &str = "retired_reason";
 const STATUS: &str = "status";
 const MODE: &str = "mode";
+const STEER: &str = "steer";
+const ACTION: &str = "action";
 
 /// The rule.toml a rollback changed, and the git commands that restore an
 /// earlier version of its directory.
@@ -77,12 +81,20 @@ pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
 }
 
 /// Turns an active `warn` rule into a `block` rule. Its proof stays valid.
+/// A reminder on a tool call becomes a refusal and is proved again with this binary.
 pub fn promote(inputs: &Inputs, id: &str) -> Result<PathBuf, Failure> {
     let resolved = editable_rule(inputs, id, "promote it")?;
     let rule = resolved.rule;
+    if rule.status == Status::Active && rule.may_block() {
+        return deny(&rule, |rule| {
+            let exe = std::env::current_exe().context("locating the oncebitten binary")?;
+            Ok(proof::replay_steer(rule, &exe))
+        })
+        .map_err(Failure::CouldNotRun);
+    }
     if rule.status != Status::Active || rule.mode != Mode::Warn {
         return Err(Failure::CouldNotRun(anyhow!(
-            "`{id}` is {} with mode = \"{}\"; only an active warn rule is promoted",
+            "`{id}` is {} with mode = \"{}\"; only an active rule that warns, or reminds about a command, is promoted",
             rule.status.as_str(),
             rule.mode.as_str()
         )));
@@ -92,6 +104,52 @@ pub fn promote(inputs: &Inputs, id: &str) -> Result<PathBuf, Failure> {
     })
     .map_err(Failure::CouldNotRun)?;
     Ok(rule.file)
+}
+
+/// Sets `action = "deny"` on a steer rule; without a new proof the files go back.
+pub fn deny<F>(rule: &Rule, prove: F) -> Result<PathBuf>
+where
+    F: Fn(&Rule) -> Result<Replayed>,
+{
+    let dir = rule.file.parent().context("the rule has no directory")?;
+    let proof_file = dir.join(proof::PROOF_FILE);
+    let read = |file: &Path| -> Result<Option<Vec<u8>>> {
+        match std::fs::read(file) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("reading {}", file.display())),
+        }
+    };
+    let before = [
+        (rule.file.as_path(), read(&rule.file)?),
+        (proof_file.as_path(), read(&proof_file)?),
+    ];
+    let change = || -> Result<()> {
+        edit(&rule.file, |document| {
+            document[STEER][ACTION] = toml_edit::value(Action::Deny.as_str());
+        })?;
+        let denied = rule::load_rule(dir)?;
+        match proposals::proven(&denied, &prove(&denied)?) {
+            (true, _) => Ok(()),
+            (false, note) => bail!(
+                "`{}` did not prove as a rule that blocks, so it still reminds: {}",
+                rule.id,
+                note.unwrap_or_else(|| "no valid proof".to_owned())
+            ),
+        }
+    };
+    if let Err(error) = change() {
+        for (file, bytes) in before {
+            match bytes {
+                Some(bytes) => std::fs::write(file, bytes),
+                None if file.exists() => std::fs::remove_file(file),
+                None => Ok(()),
+            }
+            .with_context(|| format!("restoring {} after: {error:#}", file.display()))?;
+        }
+        return Err(error);
+    }
+    Ok(rule.file.clone())
 }
 
 /// `action` reads as an instruction, such as "retire it".
