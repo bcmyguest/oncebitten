@@ -71,7 +71,7 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
         ),
         (
             sources::sources_root(&inputs.vars, platform)?,
-            "copies of shared and shipped rules",
+            "copies of shared and shipped rules, with any commit you made there and did not push",
         ),
     ];
     Ok(all.into_iter().filter(|(path, _)| path.exists()).collect())

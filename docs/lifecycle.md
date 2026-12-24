@@ -66,13 +66,22 @@ oncebitten draft command "Never run npm install, use pnpm add" --regex '^npm (in
   --replaces never-run-npm-install
 ```
 
-The output and the question for your yes both name the old rule:
+The output and the question for your yes both show the old rule and what stops being blocked:
 
 ```text
 never-run-npm-install-2: Never run npm install, use pnpm add
 effect: blocks the agent's command
 replaces: local/never-run-npm-install, which is retired on your yes
+  it says: Never run npm install, use pnpm add
+  its effect: blocks the agent's command
+  matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+install(?:\s|$)
+  its bad example:
+    npm install left-pad
+  the new rule matches: ^npm (install|i)\b
+  the new rule finds that example too; compare what each matches
 ```
+
+A line that starts with `WEAKER:` says that the new rule misses the old bad example, or only warns or reminds where the old one blocks. Only that one example is tried, so compare the two `matches`. In your own terminal, `accept` shows the same and asks before it changes anything. A yes given to an agent's question counts only while the old rule still reads as shown.
 
 Until a person accepts, the old rule stays on. [Who can accept](proposals.md#who-can-accept) is the same as for any draft. On acceptance the new rule turns on first, then the old one gets `status = "retired"` and `retired_reason = "replaced by local/never-run-npm-install-2"`.
 

@@ -127,6 +127,20 @@ fn only_purge_with_a_yes_deletes_the_records() {
     assert!(!stdout(&purged).contains("--purge"), "{}", both(&purged));
 }
 
+#[cfg(unix)]
+#[test]
+fn purge_deletes_a_link_and_not_what_it_points_to() {
+    let repo = Repo::new();
+    records(&repo, &[]);
+    let theirs = repo.root.path().join("theirs");
+    touch(&theirs.join("notes"), "mine");
+    std::os::unix::fs::symlink(&theirs, data(&repo).join("sources")).unwrap();
+    let purged = repo.run(&["setup", "--remove", "--purge", "--yes"], &[]);
+    assert_eq!(code(&purged), 0, "{}", both(&purged));
+    assert!(!data(&repo).join("sources").exists(), "{}", both(&purged));
+    assert!(theirs.join("notes").is_file());
+}
+
 #[test]
 fn a_store_that_does_not_open_does_not_stop_the_removal() {
     let repo = Repo::new();

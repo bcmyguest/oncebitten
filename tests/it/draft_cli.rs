@@ -551,6 +551,65 @@ fn a_yes_covers_only_the_replacement_it_showed() {
 }
 
 #[test]
+fn the_question_shows_the_old_rule_and_what_stops_being_blocked() {
+    let repo = accepted_npm_rule();
+    let mut weak = COMMAND.to_vec();
+    let bad = weak.iter().position(|arg| *arg == "--bad").unwrap() + 1;
+    weak[bad] = "npm ci";
+    weak.extend([
+        "--regex",
+        "^npm ci\\b",
+        "--replaces",
+        "never-run-npm-install",
+    ]);
+    let id = proposal(&repo.run(&weak, &[]));
+
+    let ask = |flag: &str| {
+        let command = format!("oncebitten proposals accept {id}{flag}");
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        let asked = hook(&repo, "PreToolUse", input);
+        let secret = support::approval_secret(&asked);
+        let reason = &asked["hookSpecificOutput"]["permissionDecisionReason"];
+        (reason.as_str().unwrap().to_owned(), secret)
+    };
+    let (blocking, _) = ask(" --deny");
+    for part in [
+        "replaces: local/never-run-npm-install",
+        "its effect: blocks the agent's command",
+        "its bad example:",
+        "    npm install",
+        "the new rule matches: ^npm ci",
+        "WEAKER: the new rule does not find that example",
+    ] {
+        assert!(blocking.contains(part), "{part}: {blocking}");
+    }
+    assert!(!blocking.contains("the old rule blocks"), "{blocking}");
+    let (reminding, secret) = ask("");
+    assert!(
+        reminding.contains("WEAKER: the old rule blocks; the new one reminds"),
+        "{reminding}"
+    );
+
+    // The yes was about the old rule as shown.
+    let file = repo
+        .local_rule_dir("never-run-npm-install")
+        .join("rule.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let changed = text.replacen("description = \"", "description = \"Also: ", 1);
+    assert_ne!(changed, text);
+    fs::write(&file, changed).unwrap();
+    let refused = repo.run(
+        &["proposals", "accept", &id],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"active\""
+    );
+}
+
+#[test]
 fn only_an_active_rule_of_this_repository_can_be_replaced() {
     let repo = Repo::new();
     let refused = repo.run(&changed(), &[]);

@@ -12,13 +12,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{Inputs, Platform};
+use crate::engine::{astgrep, Outcome};
 use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::proof;
-use crate::proposals::{Kind, ProposalRow, State};
-use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Trigger};
+use crate::proposals::{self, Kind, ProposalRow, State};
+use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Status, Trigger};
+use crate::rules;
 use crate::shell;
-use crate::steer::{Decision, SteerEvent};
+use crate::steer::{self, Decision, Matcher, SteerEvent};
 use crate::store::{self, Store};
 
 /// Set in the environment of commands an agent runs.
@@ -44,7 +46,7 @@ struct Grant {
     deny: bool,
     ts: i64,
     secret_sha256: String,
-    /// The rule that goes on a yes.
+    /// What the question said about the rule that goes on a yes.
     #[serde(default)]
     replaces: Option<String>,
 }
@@ -99,7 +101,7 @@ pub fn review(
         let Some(dir) = row.dir.as_deref() else {
             continue;
         };
-        let replaces = store.replaces(&id)?;
+        let replaces = replaced(&store, inputs, &row, deny)?;
         let shown = preview(&row, deny, replaces.as_deref())?;
         let grant = Grant {
             dir_sha256: proof::dir_hash(dir)?,
@@ -173,7 +175,7 @@ pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
 }
 
 /// What a person needs to judge a rule: its sentence, its two examples and
-/// what it already finds here, and the rule it `replaces`.
+/// what it already finds here, and what [`replaced`] says.
 pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<String> {
     let dir = row
         .dir
@@ -197,7 +199,7 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
         }
     }
     if let Some(old) = replaces {
-        lines.insert(2, replaces_line(old));
+        lines.insert(2, old.to_owned());
     }
     if let Some(found) = &row.hits {
         lines.push(format!("already here: {}", hits::summary_text(found)));
@@ -210,8 +212,99 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
     Ok(lines.join("\n"))
 }
 
-pub fn replaces_line(old: &str) -> String {
-    format!("replaces: {old}, which is retired on your yes")
+/// The active rule that accepting `row` retires: what it stops today, and whether
+/// the new rule still stops that. `None` when the proposal replaces nothing.
+pub fn replaced(
+    store: &Store,
+    inputs: &Inputs,
+    row: &ProposalRow,
+    deny: bool,
+) -> Result<Option<String>> {
+    let (Some(id), Some(dir)) = (store.replaces(&row.cluster)?, row.dir.as_deref()) else {
+        return Ok(None);
+    };
+    let in_repo = Inputs {
+        cwd: PathBuf::from(&row.repo),
+        vars: inputs.vars.clone(),
+    };
+    let loaded = rules::load(&in_repo, false).map_err(proposals::failure_error)?;
+    let found = loaded.into_iter().find(|entry| entry.id == id);
+    let Some(old) = found.filter(|entry| entry.rule.status == Status::Active) else {
+        return Ok(Some(format!("replaces: {id}, which is not on any more")));
+    };
+    let old = old.rule;
+    let old_dir = old.file.parent().context("a rule file has a directory")?;
+    let new = rule::load_rule(dir)?;
+    let (before, after) = (effect_text(&old, false), effect_text(&new, deny));
+    let mut lines = vec![
+        format!("replaces: {id}, which is retired on your yes"),
+        format!("it says: {}", old.description),
+        format!("its effect: {before}"),
+        looks_for(&old)?,
+        format!("its bad example:\n{}", example(old_dir, "bad")?),
+        format!("the new rule {}", looks_for(&new)?),
+        match finds_bad_of(&new, &old, old_dir)? {
+            true => "the new rule finds that example too; compare what each matches".to_owned(),
+            false => {
+                "WEAKER: the new rule does not find that example, so it stops being caught".into()
+            }
+        },
+    ];
+    if before.starts_with("blocks") && !after.starts_with("blocks") {
+        lines.push(format!("WEAKER: the old rule blocks; the new one {after}"));
+    }
+    Ok(Some(lines.join("\n").replace('\n', "\n  ")))
+}
+
+/// Whether `new` finds the bad example of `old`, a rule in `old_dir`.
+fn finds_bad_of(new: &Rule, old: &Rule, old_dir: &Path) -> Result<bool> {
+    let bad = fixture(old_dir, "bad")?;
+    match (&new.check, &old.check) {
+        (Check::Steer(steer), Check::Steer(_)) => {
+            let matcher = Matcher::new(steer).map_err(anyhow::Error::msg)?;
+            let (event, input) = steer::read_fixture(&bad).map_err(anyhow::Error::msg)?;
+            Ok(matcher.matches_input(&event, &input))
+        }
+        (Check::AstGrep { file }, Check::AstGrep { .. }) => {
+            let name = bad.file_name().unwrap_or_default().to_string_lossy();
+            match astgrep::run_in(file, old_dir, &[format!("{FIXTURES_DIR}/{name}")]) {
+                Outcome::Fired(_) => Ok(true),
+                Outcome::Clean => Ok(false),
+                Outcome::CouldNotRun(why) => bail!("could not compare the rules: {why}"),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+/// What a rule looks for, in full, so two rules can be compared.
+fn looks_for(rule: &Rule) -> Result<String> {
+    Ok(match &rule.check {
+        Check::Steer(steer) => match &steer.trigger {
+            Trigger::Tool {
+                command: Some(command),
+                ..
+            } => format!("matches: {command}"),
+            Trigger::Tool { name, .. } => format!("matches: each call of the tool {name}"),
+            Trigger::Path { globs } => format!("matches: edits of {}", globs.join(", ")),
+            Trigger::Prompt { pattern } => format!("matches: prompts like {pattern}"),
+        },
+        Check::AstGrep { file } => {
+            let text = std::fs::read_to_string(file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            format!("matches:\n  {}", text.trim_end().replace('\n', "\n  "))
+        }
+        Check::Native { command } => format!("runs: {}", command.join(" ")),
+        Check::Diff {
+            when_changed,
+            require_changed,
+        } => format!(
+            "matches: a change to {} without one to {}",
+            when_changed.join(", "),
+            require_changed.join(", ")
+        ),
+        Check::Judge { rubric, files } => format!("judges {}: {rubric}", files.join(", ")),
+    })
 }
 
 /// The id and `--deny` flag of each `oncebitten proposals accept` in `command`.
@@ -248,17 +341,7 @@ fn refusal(id: &str, deny: bool) -> String {
 
 /// The rule's `bad` or `fixed` fixture, indented; a steer event shows its command or prompt.
 fn example(dir: &Path, stem: &str) -> Result<String> {
-    let fixtures = dir.join(FIXTURES_DIR);
-    let entries =
-        std::fs::read_dir(&fixtures).with_context(|| format!("reading {}", fixtures.display()))?;
-    let path = entries
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| is_fixture_named(name, stem))
-        })
-        .with_context(|| format!("no {stem} fixture in {}", fixtures.display()))?;
+    let path = fixture(dir, stem)?;
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let shown = match serde_json::from_str::<Value>(&text) {
@@ -279,6 +362,20 @@ fn example(dir: &Path, stem: &str) -> Result<String> {
         lines.push(format!("  ({} more lines)", total - PREVIEW_LINES));
     }
     Ok(lines.join("\n"))
+}
+
+fn fixture(dir: &Path, stem: &str) -> Result<PathBuf> {
+    let fixtures = dir.join(FIXTURES_DIR);
+    let entries =
+        std::fs::read_dir(&fixtures).with_context(|| format!("reading {}", fixtures.display()))?;
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| is_fixture_named(name, stem))
+        })
+        .with_context(|| format!("no {stem} fixture in {}", fixtures.display()))
 }
 
 /// The id is agent input, so its hash names the file.

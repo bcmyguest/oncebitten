@@ -1123,7 +1123,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    let replaces = store.replaces(&row.cluster)?;
+    let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
     println!(
         "{}",
         approval::preview(&row, blocks_command, replaces.as_deref())?
@@ -1768,12 +1768,20 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         inputs,
         &row,
         deny,
-        replaces.as_deref(),
+        approval::replaced(store, inputs, &row, deny)?.as_deref(),
         terminal,
         now_millis()?,
     )?;
     let typed = approval::no_person(inputs, terminal).is_none();
     let deny = deny || (typed && asks_to_block(&row)?);
+    if typed && row.state == State::Waiting {
+        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+            println!("{text}");
+            if !confirm("Turn the new rule on in its place?")? {
+                anyhow::bail!("nothing changed: {id} still waits");
+            }
+        }
+    }
     let repo = PathBuf::from(row.repo);
     let dir = if deny {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
@@ -1878,7 +1886,7 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let store = open_store(&inputs)?;
     let result = match action {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
-        ProposalsAction::Show { id } => show_proposal(&store, &id),
+        ProposalsAction::Show { id } => show_proposal(&store, &inputs, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
         ProposalsAction::Deliver { id, to, push, yes } => {
             run_deliver(&store, &inputs, &id, to, push, yes)
@@ -2090,13 +2098,17 @@ fn proposal_line(row: &ProposalRow) -> String {
     )
 }
 
-fn show_proposal(store: &Store, id: &str) -> Result<()> {
+fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     let Some(row) = store.proposal(id)? else {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
     println!("{}", proposal_line(&row));
-    if let (State::Waiting, Some(old)) = (row.state, store.replaces(&row.cluster)?) {
-        println!("{}", approval::replaces_line(&old));
+    if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
+        // As `draft` proposes it: with `--deny` where the rule can block.
+        let deny = rule::load_rule(dir).is_ok_and(|rule| rule.may_block());
+        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+            println!("{text}");
+        }
     }
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
