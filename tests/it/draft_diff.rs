@@ -131,7 +131,7 @@ fn a_path_that_no_file_has_is_named() {
     assert_eq!(code(&drafted), 0, "{}", both(&drafted));
     let shown = stdout(&drafted);
     assert!(shown.contains("bad:\n  lib/example.ts\n"), "{shown}");
-    let slash = draft(&repo, &["--changed", "server/", "--needs", "CHANGELOG.md"]);
+    let slash = draft(&repo, &["--changed", "server//", "--needs", "CHANGELOG.md"]);
     assert!(
         stdout(&slash).contains("no tracked file matches server/** now"),
         "{}",
@@ -229,6 +229,7 @@ fn a_prompt_about_two_files_names_all_three_drafts() {
         "The docs say \"Changing the API needs a review.\" Explain that",
         "Changing the port needs a restart for now",
         "Changing this function needs care.",
+        "Changing the sort needs linear time.",
         "When I change the tab, the list must stay",
     ] {
         assert_eq!(context(prompt), "", "{prompt}");

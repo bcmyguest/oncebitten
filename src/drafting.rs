@@ -52,7 +52,7 @@ const STATED_RULE: &str = concat!(
     r"|(?:^|[.!?;\n]\s*)(?:(?P<pair>changing|changes to|(?:any|every|each) change to)\b",
     r"|(?P<when>when(?:ever)?|if|every time)\s(?:[^.!?;\n]|\.\w)*?\bchang(?:e|es|ed|ing)\b)",
     r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b",
-    r"(?:[^.!?;\n]|\.\w)*?(?:\b(?:chang|updat|edit|entry|line|tests?\b|docs?\b|migration)|changelog)",
+    r"(?:[^.!?;\n]|\.\w)*?(?:\b(?:chang|updat(?:e|es|ed|ing)\b|edit(?:s|ed|ing)?\b|entry\b|lines?\b|tests?\b|docs?\b|migration)|changelog)",
     r")"
 );
 /// Text in quotation marks or backticks: somebody else's words, or a name.
