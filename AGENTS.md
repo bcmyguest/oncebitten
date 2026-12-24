@@ -24,6 +24,7 @@ Two scripts run a release binary end to end in a scratch repository. Neither run
 ```sh
 cargo build --release
 scripts/e2e.sh        # rules, replay, check, gate, exceptions, steer, capture, proposals, doctor; no agent host
+scripts/first-run.sh <dir>  # a newcomer's first run from the release tarball in <dir>, in a clean container; needs Docker
 scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, accept, gate, steer deny; spends model calls
 ```
 
