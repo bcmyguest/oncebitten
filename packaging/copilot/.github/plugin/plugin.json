@@ -1,7 +1,7 @@
 {
   "name": "oncebitten",
   "version": "0.8.3",
-  "description": "Records prompts and tool outcomes so repeated agent mistakes can be turned into rules.",
+  "description": "Records corrections and repeated mistakes to draft rules from. To run rules in the agent as well, install the command line and run `oncebitten setup`.",
   "license": "Apache-2.0",
   "repository": "https://github.com/bcmyguest/oncebitten",
   "hooks": "hooks/hooks.json"

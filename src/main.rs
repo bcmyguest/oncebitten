@@ -64,7 +64,7 @@ const SETUP_NEXT: &[(&str, &str)] = &[
 #[command(
     name = "oncebitten",
     version,
-    about = "Turns repeated agent mistakes into git-enforced rules"
+    about = "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push"
 )]
 struct Cli {
     #[command(subcommand)]

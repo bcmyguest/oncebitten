@@ -1,11 +1,13 @@
 # oncebitten
 
-Turns repeated agent mistakes into rules that git enforces.
+Tell your coding agent "never use X, use Y" once. oncebitten turns the sentence into a tested rule and shows it to you. When you say yes, the next violation is caught in the agent and refused at `git push`.
 
 ```sh
-npx oncebitten --version
 npm install --global oncebitten
+oncebitten setup
 ```
+
+Run `setup` inside your repository. It shows its plan and asks once before it writes.
 
 This package is a launcher. On first run it downloads the release binaries for your platform from the
 GitHub Release, verifies their SHA-256, caches them and runs them. Nothing runs at install time, so
@@ -14,4 +16,4 @@ GitHub Release, verifies their SHA-256, caches them and runs them. Nothing runs 
 - `ONCEBITTEN_RELEASE_URL`: releases base URL (default: `https://github.com/bcmyguest/oncebitten/releases`).
 - `ONCEBITTEN_CACHE_DIR`: cache directory (default: `$XDG_CACHE_HOME/oncebitten` or `~/.cache/oncebitten`; `%LOCALAPPDATA%\oncebitten\cache` on Windows).
 
-Docs: https://bcmyguest.github.io/oncebitten/ · Source: https://github.com/bcmyguest/oncebitten
+Website: https://oncebitten.dev/ · Docs: https://oncebitten.dev/docs/ · Source: https://github.com/bcmyguest/oncebitten

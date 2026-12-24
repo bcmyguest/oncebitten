@@ -1,14 +1,14 @@
 {
   "name": "oncebitten",
   "version": "0.8.3",
-  "description": "Turns repeated agent mistakes into git-enforced rules",
+  "description": "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bcmyguest/oncebitten.git",
     "directory": "packaging/npm/oncebitten"
   },
-  "homepage": "https://bcmyguest.github.io/oncebitten/",
+  "homepage": "https://oncebitten.dev/",
   "bin": {
     "oncebitten": "bin/oncebitten.js",
     "oncebitten-checker": "bin/oncebitten-checker.js"
