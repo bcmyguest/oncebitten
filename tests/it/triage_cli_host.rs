@@ -865,3 +865,21 @@ fn doctor_shows_failed_background_runs_and_their_reason() {
     assert_eq!(code(&retried), 0, "{}", both(&retried));
     assert!(learning().starts_with("ok"), "{}", learning());
 }
+
+#[test]
+fn doctor_drops_a_failed_run_whose_evidence_was_rejected() {
+    let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
+    let host = FakeHost::new();
+    host.set_reply("not json");
+    let env = host.env();
+    capture_correction(&repo, &env);
+    let id = cluster_id(&repo, &env);
+    wait_for_failure_note(&repo, &env, &id);
+    let doctor = || stdout(&repo.run(&["doctor"], &env.pairs()));
+    assert!(doctor().contains("the last runs failed"), "{}", doctor());
+
+    let rejected = repo.run(&["evidence", "reject", &id, "--reason", "x"], &env.pairs());
+    assert_eq!(code(&rejected), 0, "{}", both(&rejected));
+    assert!(!doctor().contains("the last runs failed"), "{}", doctor());
+}

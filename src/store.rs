@@ -1402,10 +1402,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// The newest `limit` background runs that failed or met a usage limit, newest first. A
+    /// The background runs that failed or met a usage limit, newest first. A
     /// cluster with a later run or a proposal is out, and so is every failure before a run of
     /// the same host that gave a proposal. Empty for a store from before runs were recorded.
-    pub fn failed_triage_runs(&self, limit: usize) -> Result<Vec<TriageFailure>> {
+    pub fn failed_triage_runs(&self) -> Result<Vec<TriageFailure>> {
         if self.triage_outcomes()?.is_empty() {
             return Ok(Vec::new());
         }
@@ -1417,9 +1417,9 @@ impl Store {
                AND instr(l.outcome, 'skipped') <> 1 \
                AND (l.cluster = t.cluster OR (l.host IS t.host AND EXISTS (\
                  SELECT 1 FROM proposals p WHERE p.cluster = l.cluster)))) \
-             ORDER BY t.ts DESC, t.id DESC LIMIT ?3",
+             ORDER BY t.ts DESC, t.id DESC",
         )?;
-        let args = params![TRIAGE_FAILED_PREFIX, TRIAGE_LIMITED_PREFIX, limit as i64];
+        let args = params![TRIAGE_FAILED_PREFIX, TRIAGE_LIMITED_PREFIX];
         let rows = stmt.query_map(args, |row| {
             let outcome: String = row.get(3)?;
             let error = outcome

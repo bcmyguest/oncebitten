@@ -922,13 +922,13 @@ fn failed_runs_are_the_ones_no_later_run_made_good() {
             .unwrap();
     };
     let shown = || {
-        let runs = store.failed_triage_runs(3).unwrap();
+        let runs = store.failed_triage_runs().unwrap();
         runs.into_iter().map(|run| run.cluster).collect::<Vec<_>>()
     };
     for (index, cluster) in ["c1", "c2", "c3", "c4"].iter().enumerate() {
         fail(cluster, "claude", index as i64, "host said no");
     }
-    assert_eq!(shown(), ["c4", "c3", "c2"]);
+    assert_eq!(shown(), ["c4", "c3", "c2", "c1"]);
 
     // A skip is no answer; a new run of the same cluster replaces the failure.
     store
@@ -939,5 +939,5 @@ fn failed_runs_are_the_ones_no_later_run_made_good() {
         .unwrap();
     assert_eq!(shown(), ["c4", "c2", "c1"]);
     fail("c5", "claude", 12, "You've hit your weekly limit");
-    assert_eq!(shown(), ["c5", "c4", "c2"]);
+    assert_eq!(shown(), ["c5", "c4", "c2", "c1"]);
 }

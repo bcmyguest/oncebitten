@@ -14,6 +14,7 @@ use crate::baseline;
 use crate::check;
 use crate::config::{self, Inputs, Loaded, Platform, Runtime};
 use crate::engine::native::{self, find_on_path, spawn_path};
+use crate::evidence;
 use crate::exceptions;
 use crate::gate;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
@@ -273,13 +274,24 @@ fn background_learning(inputs: &Inputs, loaded: &Loaded) -> Line {
     }
 }
 
-/// Reads what the runs recorded, so it costs no model call.
+/// Reads what the runs recorded, so it costs no model call. A cluster that expired or was
+/// rejected cannot run again, so its failure is history.
 fn failed_runs(inputs: &Inputs) -> Result<Vec<TriageFailure>> {
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    match store::probe(&path)? {
-        Probe::Missing | Probe::Older(0) => Ok(Vec::new()),
-        _ => Store::open_read_only(&path)?.failed_triage_runs(FAILED_RUNS_SHOWN),
+    if !matches!(store::probe(&path)?, Probe::Current) {
+        return Ok(Vec::new());
     }
+    let store = Store::open_read_only(&path)?;
+    let mut runs = store.failed_triage_runs()?;
+    if !runs.is_empty() {
+        let clusters = evidence::load(&store)?;
+        runs.retain(|run| {
+            let mut known = clusters.iter().filter(|one| one.id == run.cluster);
+            known.any(|one| one.rejection.is_none())
+        });
+        runs.truncate(FAILED_RUNS_SHOWN);
+    }
+    Ok(runs)
 }
 
 fn failed_run(run: &TriageFailure) -> String {
