@@ -3,6 +3,7 @@
 
 use regex::Regex;
 
+use crate::named;
 use crate::shell;
 use crate::spellings::{self, Drafted};
 use crate::triage::draft::{after_cd, command_head, command_trigger, default_trigger, trigger_for};
@@ -219,7 +220,7 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
     forms.extend(spellings.map(|text| format!("{text} | {into}")));
     let consumer = program(&into).unwrap_or_default();
     let shell = SHELLS.contains(&consumer.as_str());
-    let scripts = shell && downloads(&command);
+    let scripts = scripts(&command, &into);
     if scripts {
         let address = command.split_whitespace().find(|word| word.contains("://"));
         let address = address.unwrap_or("https://example.com/x.sh");
@@ -236,6 +237,10 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
         format!("{command} > out.txt"),
         format!("{command} > >({into})"),
     ]);
+    if !spelled.known && !scripts {
+        let near = named::nearby(&command).into_iter();
+        forms.extend(near.map(|text| format!("{text} | {into}")));
+    }
     forms.retain(|form| form != bad.trim());
     let related = NO_PIPE.iter().filter(|_| scripts);
     let related = related.map(|(form, why)| (form.replace("{}", &command), *why));
@@ -248,6 +253,11 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
         related,
         known: spelled.known,
     })
+}
+
+/// Whether the pipe runs a script it fetches.
+fn scripts(command: &str, into: &str) -> bool {
+    is_shell(into) && downloads(command)
 }
 
 fn downloads(command: &str) -> bool {

@@ -828,3 +828,112 @@ fn a_command_to_a_similar_end_is_named_with_the_difference() {
     }
     assert_eq!(related("git add a.rs"), Vec::<String>::new());
 }
+
+#[test]
+fn a_program_behind_a_runner_is_part_of_the_rule() {
+    for (bad, blocked, left_alone) in [
+        (
+            "uv run pytest",
+            &["uv run --frozen pytest -q", "uv run --with x pytest"][..],
+            &["uv run mypy", "uv run", "uv run ruff check pytest"][..],
+        ),
+        (
+            "uv run --with x pytest",
+            &["uv run pytest"],
+            &["uv run mypy"],
+        ),
+        (
+            "uv run python -m pytest",
+            &["uv run --frozen python -m pytest -q"],
+            &["uv run python x.py", "uv run python -m mypy"],
+        ),
+        (
+            "poetry run pytest",
+            &["poetry run pytest -q"],
+            &["poetry run mypy", "poetry install"],
+        ),
+        (
+            "bundle exec rspec",
+            &["bundle exec rspec a"],
+            &["bundle exec rubocop"],
+        ),
+        (
+            "pnpm exec eslint",
+            &["pnpm exec eslint ."],
+            &["pnpm exec tsc"],
+        ),
+        ("npx eslint .", &["npx eslint src"], &["npx prettier ."]),
+        ("npm run lint", &["npm run lint"], &["npm run build"]),
+        (
+            "npm exec -- jest",
+            &["npm exec -- jest a", "npm exec jest", "npx jest"],
+            &["npm exec -- tsc", "npx tsc"],
+        ),
+        (
+            "npm exec --yes -- jest",
+            &["npm exec --yes -- jest a"],
+            &["npm exec --yes -- tsc"],
+        ),
+        (
+            "python -m pytest",
+            &["python -m pytest -q"],
+            &["python -m mypy"],
+        ),
+        ("make test", &["make -j4 test"], &["make lint"]),
+    ] {
+        assert_blocks(&trigger_for("Never do that", bad, &[]), &[bad], &[]);
+        assert_blocks(&trigger_for("Never do that", bad, &[]), blocked, left_alone);
+    }
+}
+
+#[test]
+fn a_sentence_about_the_whole_program_needs_no_flag_of_the_example() {
+    for (sentence, bad, allowed, blocked, left_alone) in [
+        (
+            "Never run bare pytest",
+            "pytest -q",
+            "uv run pytest -q",
+            &["pytest", "pytest tests"][..],
+            &["uv run pytest"][..],
+        ),
+        (
+            "Never use grep, use rg",
+            "grep -rn foo .",
+            "rg foo",
+            &["grep foo a"],
+            &["rg grep"],
+        ),
+        (
+            "Never use kill to stop the server",
+            "kill -9 1",
+            "systemctl stop a",
+            &["kill -9 2"],
+            &["kill 1"],
+        ),
+        (
+            "Never use kill",
+            "kill -9 1",
+            "kill 1",
+            &["kill -9 2"],
+            &["kill 1"],
+        ),
+        (
+            "Never run pytest, -x hangs",
+            "pytest -x",
+            "uv run pytest",
+            &["pytest -x a"],
+            &["pytest"],
+        ),
+        (
+            "Never run pytest -x",
+            "pytest -x",
+            "uv run pytest",
+            &["pytest -x a"],
+            &["pytest"],
+        ),
+    ] {
+        let regex = trigger_for(sentence, bad, &[allowed]);
+        assert_blocks(&regex, &[bad], &[allowed]);
+        assert_blocks(&regex, blocked, left_alone);
+    }
+}

@@ -55,6 +55,8 @@ use oncebitten::suggest;
 use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
+/// A drafted rule whose replay passed: nothing but its fixtures was tried.
+const OWN_EXAMPLES: &str = "a rule that passes its own examples";
 const ALL_HOSTS_ARG: &str = "all";
 /// One of these is set in every shell that Claude Code or Codex runs.
 const NOTICED_SHELL_VARS: [&str; 2] = ["CLAUDECODE", "CODEX_THREAD_ID"];
@@ -1081,7 +1083,7 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     );
     match recorded {
         Ok(Recorded::Proposed { proven: true }) => {
-            eprintln!("proposed a proven rule: oncebitten proposals show {id}")
+            eprintln!("proposed {OWN_EXAMPLES}: oncebitten proposals show {id}")
         }
         Ok(Recorded::Proposed { proven: false }) => {
             eprintln!("proposed an unproven rule: oncebitten proposals show {id}");
@@ -1457,7 +1459,7 @@ fn queue_candidates(
         match suggest::queue(store, inputs, repo, candidate, rules, &prove, now) {
             Ok(suggest::Outcome::Queued { cluster, recorded }) => {
                 let what = match recorded {
-                    Recorded::Proposed { proven: true } => "a proven rule",
+                    Recorded::Proposed { proven: true } => OWN_EXAMPLES,
                     Recorded::Proposed { proven: false } => "an unproven rule",
                     Recorded::Rejected => "nothing: rejected earlier",
                     _ => "nothing: already queued",
@@ -1867,8 +1869,12 @@ fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
         match &item.queued {
             None => {}
             Some(Ok(Recorded::Proposed { proven })) => {
-                let proof = if *proven { "proven" } else { "unproven" };
-                println!("queued {proof} proposal: oncebitten proposals show {id}")
+                let rule = if *proven {
+                    OWN_EXAMPLES
+                } else {
+                    "an unproven rule"
+                };
+                println!("queued {rule}: oncebitten proposals show {id}")
             }
             Some(Ok(Recorded::Finding)) => {
                 println!(
@@ -2278,7 +2284,7 @@ fn proposal_line(inputs: &Inputs, row: &ProposalRow) -> String {
     let proof = match row.kind {
         Kind::Finding => "-",
         Kind::Proposal if rule_dir_missing(row) => "rule-dir-missing",
-        Kind::Proposal if row.proven => "proven",
+        Kind::Proposal if row.proven => "passes-own-examples",
         Kind::Proposal => "unproven",
     };
     let hits = row.hits.as_ref().map_or("-".to_owned(), hits::summary_text);
@@ -2354,6 +2360,9 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     }
     if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
     {
+        if row.proven {
+            println!("{}", drafting::tested_in(dir));
+        }
         let everywhere = proposals::is_everywhere(&row, inputs);
         for line in drafting::tried_in(dir, everywhere, store.replaces(&row.cluster)?) {
             println!("{line}");

@@ -20,6 +20,20 @@ const RUNNERS: [(&str, &str); 4] = [
     ("pnpm", "dlx"),
     ("yarn", "dlx"),
 ];
+/// Subcommands that start the program after them: the rule is about that program.
+const STARTERS: [(&str, &str); 11] = [
+    ("bundle", "exec"),
+    ("hatch", "run"),
+    ("mise", "exec"),
+    ("pdm", "run"),
+    ("pipenv", "run"),
+    ("pixi", "run"),
+    ("pnpm", "exec"),
+    ("poetry", "run"),
+    ("rye", "run"),
+    ("uv", "run"),
+    ("yarn", "exec"),
+];
 /// Subcommands that take one more: `docker volume prune`; `*` is every one.
 const NESTED: [(&str, &str); 17] = [
     ("aws", "*"),
@@ -295,6 +309,11 @@ pub fn trigger_for(sentence: &str, command: &str, allowed: &[&str]) -> String {
         Some(same) if !tried.broader => return same,
         _ => {}
     }
+    if !tried.known {
+        if let Some(whole) = named::whole_program(sentence, bad, allowed) {
+            return whole;
+        }
+    }
     let sentence = if tried.known { "" } else { sentence };
     named::narrowed(sentence, bad, allowed, &typed).unwrap_or(typed)
 }
@@ -375,6 +394,10 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
     } else if rest.len() > 1 && RUNNERS.contains(&(program.as_str(), rest[0])) {
         program = format!("{program} {}", rest.remove(0));
     }
+    let tool = |(name, sub): &(&str, &str)| program == format!("{name} {sub}");
+    if RUNNERS.iter().any(tool) {
+        rest.drain(..before_tool(&rest));
+    }
     let mut leading = None;
     let mut at = 0;
     while let Some(word) = rest.get(at).filter(|word| word.starts_with('-')) {
@@ -400,7 +423,23 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
     if words.first().is_some_and(|sub| nested(sub)) {
         words.extend(rest.get(at + 1).filter(plain));
     }
-    let mut after = rest.iter().skip(at + words.len()).copied();
+    let mut end = at + words.len();
+    let starts = |sub: &&str| STARTERS.contains(&(program.as_str(), *sub));
+    if words.first().is_some_and(starts) {
+        while let Some(option) = rest.get(end).filter(|word| word.starts_with('-')) {
+            let next = matches!(spellings::takes_value(&program, option), Some(Valued::Next));
+            end += if next { 2 } else { 1 };
+        }
+        let started = rest.get(end).copied();
+        words.extend(started);
+        end += usize::from(started.is_some());
+        let module = started.is_some_and(|name| name.starts_with("python"));
+        if module && rest.get(end) == Some(&"-m") && rest.len() > end + 1 {
+            words.extend(&rest[end..end + 2]);
+            end += 2;
+        }
+    }
+    let mut after = rest.iter().skip(end).copied();
     let flag = leading.or_else(|| after.find(|word| word.starts_with('-')));
     Some(Head {
         program,
@@ -408,6 +447,16 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
         flag,
         leading: leading.is_some(),
     })
+}
+
+/// How many of a runner's `words` end its own options: `--yes --` in `npm exec --yes -- jest`.
+pub fn before_tool(words: &[&str]) -> usize {
+    let options = words.iter().take_while(|word| word.starts_with('-'));
+    let options = options.take_while(|word| **word != "--").count();
+    match words.get(options) {
+        Some(&"--") if words.len() > options + 1 => options + 1,
+        _ => 0,
+    }
 }
 
 /// Whether both commands run the same program and subcommand, after any

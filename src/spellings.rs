@@ -5,7 +5,7 @@ use regex::Regex;
 
 use crate::named;
 use crate::shell;
-use crate::triage::draft::command_head;
+use crate::triage::draft::{before_tool, command_head};
 
 /// Program options that take the next word as their value, per program.
 const VALUE_OPTIONS: &[(&str, &str)] = &[
@@ -15,15 +15,18 @@ const VALUE_OPTIONS: &[(&str, &str)] = &[
     ("git", "-C|-c|--git-dir|--work-tree|--namespace|--config-env"),
     ("helm", "-n|--namespace|--kube-context|--kubeconfig"),
     ("kubectl", "-n|-s|-l|--namespace|--selector|--context|--cluster|--user|--kubeconfig|--server|--token|--as"),
+    ("make", "-C|-f|-I|-o|-W|--directory|--file"),
     ("npm", "-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig"),
     ("npx", "-p|-w|--package|--workspace|--registry|--prefix"),
     ("pip", "--python|--log|--proxy|--timeout|--retries|--cache-dir|--cert|--client-cert|--trusted-host"),
     ("pnpm", "-C|-F|--dir|--filter|--reporter|--loglevel"),
     ("pnpx", "--package"),
+    ("poetry", "-C|-P|--directory|--project"),
     ("podman", "-c|--connection|--log-level|--root|--url"),
     ("systemctl", "-H|-M|-n|-o|-p|-s|-t|--host|--machine|--lines|--output|--property|--signal|--type|--root"),
     ("terraform", "-chdir"),
     ("tofu", "-chdir"),
+    ("uv", "-p|--python|--with|--with-editable|--with-requirements|--extra|--group|--no-group|--only-group|--package|--directory|--project|--env-file|--index|--index-url|--extra-index-url|--default-index|--cache-dir|--config-file|--color|--from"),
     ("yarn", "--cwd|--registry|--cache-folder|--modules-folder"),
 ];
 /// The shell reader puts a word such as `--prefix=web` in quotes.
@@ -992,7 +995,9 @@ fn after<'a>((program, word): &Form, bad: &[&'a str]) -> Option<Vec<&'a str>> {
             0 => given.rsplit('/').next() == Some(*wanted),
             _ => given == wanted,
         });
-    same.then(|| bad[wanted.len()..].to_vec())
+    let rest = &bad[wanted.len()..];
+    let own = if *word == ANY { before_tool(rest) } else { 0 };
+    same.then(|| rest[own..].to_vec())
 }
 
 fn join(program: &str, word: &str, rest: &[&str]) -> String {

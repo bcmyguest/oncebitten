@@ -86,7 +86,7 @@ Candidates rank by support, then severity: a convention's support is its checked
 
 The root cause also names the category, the `follows` and the `violations`. A convention's checked violations become the proposal's existing hits when no engine measured them: `proposals show` prints `existing hits: N hits in M files (cited by suggest)` and up to 10 of them. Only ast-grep hits are measured and baselined on `accept`; for other engines without cited hits `show` says why it measured none (`existing hits: not measured: a judge rule needs a model call per file`, and likewise for native, diff and steer).
 
-stdout prints `<cluster>  <id>  queued <a proven rule|an unproven rule>  from <source>  (<category>, <support> cited, <N> violations)` per queued candidate; stderr prints `skipped <id>: <reason>`. Exit 0 done, 2 error.
+stdout prints `<cluster>  <id>  queued <a rule that passes its own examples|an unproven rule>  from <source>  (<category>, <support> cited, <N> violations)` per queued candidate; stderr prints `skipped <id>: <reason>`. Exit 0 done, 2 error.
 
 `--dry-run` prints the host, the focus, the inferred size cap, the working directory, the argv as a JSON array and the prompt, calls nothing and writes nothing. It reads the events store only when one exists.
 
