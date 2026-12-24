@@ -16,7 +16,7 @@
 | `tool-failure` | A tool run reports failure (`PostToolUseFailure`). |
 | `repeat-failure` | A second failure with the same tool and normalized command in one session. Normalization collapses whitespace and replaces digits, paths and hex with `<n>`, `<path>` and `<hex>`. |
 | `test-fail-then-pass` | A test runner (`cargo test`, `pytest`, `npm test`, `vitest`, `jest`, `go test`, or a `[capture] test_commands` entry) passes after the session's previous test run failed. |
-| `user-correction` | A prompt contains a phrase from the correction lexicon. Its detail lists the matched phrases, comma-separated and lowercased. |
+| `user-correction` | A prompt contains a phrase from the correction lexicon and [answers the agent](#correction-or-task). Its detail lists the matched phrases, comma-separated and lowercased. |
 | `revert` | A shell-tool `git revert` (Bash, Shell, shell, bash), or `git checkout --` / `git restore` of a file the session edited. Edited and command paths match when one is a path-component suffix of the other. |
 
 `user-correction` counts only words the user typed. Capture ignores:
@@ -48,6 +48,26 @@ Tool names match without regard to case, so `Bash`, `Shell`, `shell` and `bash` 
 [capture]
 test_commands = ["make check", "just test"]
 ```
+
+### Correction or task
+
+`do not commit` can answer a commit the agent just made, or be part of the next task. `src/reaction.rs` tells them apart without a model call:
+
+1. A phrase that only reacts, such as `no,`, `you forgot`, `revert that` or `from now on`, counts on its own. So does each phrase of your own that is not in `TASK_PHRASES`.
+2. A phrase that tasks use as well (`TASK_PHRASES`: `don't`, `never`, `always`, `instead`, `again`, `make sure`, `wrong`, `doesn't work` and their kind) counts when the prompt opens with it: `don't use npm here`, `stop`, `use tabs instead`.
+3. It counts when the prompt sets no work: no order such as `add` or `fix`, no question, no `must` or `should`, and no praise that closes the last piece of work.
+4. In a prompt that sets work it counts when its sentence, or the one before, points back (`you added a sleep`, `that is wrong`, `fails again`, `next time`, `your last change`, `we never ...`), or when it refuses something the agent's last turn with a tool call ran or edited: `do not touch lexer.rs` after an edit of `lexer.rs`.
+
+So `Now add a lint target. Do not push.` is a task. An opening refusal counts even when no tool call was recorded, because a call you refused never reaches oncebitten; a plain requirement that opens a prompt, `Never show the banner to paid users`, therefore counts too. The words are English: a task in another language that holds an English phrase counts.
+
+`tests/fixtures/corrections/` holds labelled prompts, half corrections and half tasks. On the 100 in `heldout.json`, written without sight of the rule and used only to measure it:
+
+| | found | false alarms | missed | precision | recall |
+| --- | --- | --- | --- | --- | --- |
+| phrases alone | 50 | 39 | 0 | 0.56 | 1.00 |
+| with this rule | 49 | 8 | 1 | 0.86 | 0.98 |
+
+The rule leans towards keeping corrections. The false alarms left are mostly bug reports and requirements (`never show whether the email exists`); the misses are corrections put as a polite question (`Could you please not use unwrap here?`).
 
 ### Correction lexicon
 

@@ -11,6 +11,7 @@ mod check_cli;
 mod checker;
 mod cli;
 mod config;
+mod correction_quality;
 mod corrections;
 mod corrections_co_change;
 mod delivery;

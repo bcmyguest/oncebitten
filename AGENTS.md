@@ -75,6 +75,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/store.rs`: SQLite event store (`events`, `signals`, `rejections`, `proposals`, `decisions`, `steer_pending`). Events expire; see `docs/evidence.md`.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.
 - `src/signal.rs`: signal kinds and pure derivation from an event and its session history.
+- `src/reaction.rs`: whether a prompt with a correction phrase answers the agent or sets work. `tests/it/correction_quality.rs` measures it on the labelled prompts in `tests/fixtures/corrections/`; do not tune it on `heldout.json`.
 - `src/host.rs`: per-host hook payload to normalized event (claude, codex, cursor, copilot, opencode, pi).
 - `src/capture.rs`: capture pipeline behind `oncebitten capture`.
 - `src/hooks.rs`: installs and removes capture and steer hooks for every host.

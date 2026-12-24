@@ -730,6 +730,40 @@ fn waiting(store: &Store) -> Vec<(String, bool)> {
 }
 
 #[test]
+fn a_stored_correction_of_an_edit_before_a_turn_without_calls_keeps_its_run() {
+    let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let root = repo.project();
+    let at = queued_at();
+    for (kind, tool, summary) in [
+        (signal::KIND_PROMPT, None, "write a lexer"),
+        (signal::KIND_TOOL_OK, Some("Edit"), "src/lexer.rs"),
+        (signal::KIND_PROMPT, None, "explain the tokenizer"),
+    ] {
+        let event = NewEvent {
+            ts: at,
+            host: "claude".into(),
+            session_id: "a".into(),
+            repo: Some(root.to_string_lossy().into_owned()),
+            kind: kind.into(),
+            tool: tool.map(str::to_owned),
+            summary: summary.into(),
+        };
+        store.record(&event, &[]).unwrap();
+    }
+    let prompt = "Now add a test. Do not touch lexer.rs.";
+    queue_correction(&store, &root, "a", at + 1, prompt);
+
+    capture_prompt(&repo, &host.env(), &root);
+
+    assert_eq!(waiting(&store), []);
+    assert_eq!(started(&store, &root), 1);
+}
+
+#[test]
 fn stored_prompts_that_are_no_corrections_get_no_run_until_the_settings_count_them() {
     let repo = Repo::new();
     write_user_config(&repo, BACKGROUND_ON);

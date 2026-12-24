@@ -642,12 +642,23 @@ impl Store {
         session_id: &str,
         limit: usize,
     ) -> Result<Vec<StoredEvent>> {
+        self.history_before(host, session_id, i64::MAX, limit)
+    }
+
+    /// The session's last `limit` events older than event `before`, oldest first.
+    pub fn history_before(
+        &self,
+        host: &str,
+        session_id: &str,
+        before: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, host, session_id, repo, kind, tool, summary, git_head FROM \
-             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 ORDER BY id DESC LIMIT ?3) \
-             ORDER BY id",
+             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 AND id < ?3 \
+              ORDER BY id DESC LIMIT ?4) ORDER BY id",
         )?;
-        let rows = stmt.query_map(params![host, session_id, limit as i64], |row| {
+        let rows = stmt.query_map(params![host, session_id, before, limit as i64], |row| {
             stored_event(row, 0)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
