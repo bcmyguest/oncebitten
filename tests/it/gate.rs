@@ -977,3 +977,45 @@ fn sarif_run_properties_hold_stage_range_and_counts() {
     assert!(properties["range"]["from"].is_string(), "{log}");
     assert!(properties["range"]["to"].is_string(), "{log}");
 }
+
+/// Every shipped rule that needs a proof stands on the gate's own rerun: no warning, no `gate pr` failure.
+#[test]
+fn a_shipped_example_needs_no_proof_file() {
+    let repo = Repo::new();
+    let ids = [
+        "arch-diagram",
+        "js-moment",
+        "no-foreground-wait",
+        "no-sudo",
+        "py-no-print",
+        "py-utcnow",
+        "ts-no-as-any",
+        "ui-screenshot",
+    ];
+    repo.write(
+        ".oncebitten/config.toml",
+        &format!("[rules]\nuse_examples = {ids:?}\n"),
+    );
+    repo.run(&["rules", "sync"], &[]);
+    repo.commit_all("examples");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write("notes.txt", "x\n");
+    repo.commit_all("notes");
+
+    for stage in ["pre-push", "pr"] {
+        let output = repo.run(&["gate", stage, "--base", "main"], &[]);
+        assert_eq!(code(&output), 0, "{stage}: {}", both(&output));
+        assert!(
+            !both(&output).contains("proof"),
+            "{stage}: {}",
+            both(&output)
+        );
+    }
+    let doctor = repo.run(&["doctor"], &[]);
+    assert_eq!(
+        stdout(&doctor).matches("proof examples/").count(),
+        stdout(&doctor).matches(": valid").count(),
+        "{}",
+        both(&doctor)
+    );
+}

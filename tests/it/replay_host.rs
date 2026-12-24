@@ -21,6 +21,22 @@ const BAD: &str = "import datetime\nstamp = datetime.datetime.utcnow()\n";
 const NEVER: &str = "id: never\nlanguage: python\nrule:\n  pattern: nothing_matches_this()\n";
 const REQUIRE_OPENSHELL: &str = "[sandbox]\nruntime = \"openshell\"\n";
 
+const DRAFT: [&str; 13] = [
+    "draft",
+    "code",
+    "Never use eval, use ast.literal_eval",
+    "--id",
+    "no-eval",
+    "--lang",
+    "python",
+    "--pattern",
+    "eval($$$ARGS)",
+    "--bad",
+    "x = eval(text)",
+    "--fixed",
+    "x = ast.literal_eval(text)",
+];
+
 fn utcnow_dir() -> (TempDir, PathBuf) {
     let root = TempDir::new().unwrap();
     let dir = root.path().join("py-utcnow");
@@ -337,6 +353,40 @@ fn a_project_that_requires_openshell_replays_only_there() {
 
     assert_eq!(code(&replay), 2, "{}", both(&replay));
     assert!(!repo.rule_dir("py-utcnow").join(PROOF_FILE).exists());
+}
+
+/// `draft` and `accept` must agree, and name the same fix.
+#[test]
+fn a_draft_that_needs_a_missing_openshell_is_not_called_ready() {
+    let repo = Repo::new();
+    repo.write(".oncebitten/config.toml", REQUIRE_OPENSHELL);
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .find(|dir| {
+            dir.join(format!("git{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        })
+        .unwrap();
+    if git.join("openshell").is_file() {
+        return;
+    }
+    let path = git.to_string_lossy().into_owned();
+
+    let draft = repo.run(&DRAFT, &[("PATH", &path)]);
+    assert_eq!(code(&draft), 0, "{}", both(&draft));
+    let out = stdout(&draft);
+    let id = out.trim_end().rsplit(' ').next().unwrap().to_owned();
+    let secret = repo.ask_to_accept(&id);
+    let accept = repo.run(
+        &["proposals", "accept", &id],
+        &[("PATH", &path), ("ONCEBITTEN_APPROVAL", &secret)],
+    );
+
+    assert_eq!(code(&accept), 2, "{}", both(&accept));
+    assert!(!out.contains("tested:"), "{out}");
+    for shown in [out, stderr(&accept)] {
+        assert!(shown.contains("not installed; install it with"), "{shown}");
+        assert!(shown.contains("oncebitten replay local/no-eval"), "{shown}");
+    }
 }
 
 /// `backend` is a string anybody can type, so the gate reruns either kind.

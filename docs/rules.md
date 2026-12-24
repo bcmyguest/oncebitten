@@ -211,7 +211,7 @@ Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with va
 
 ## Init
 
-`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example: those need a committed proof in CI (see [gate.md](gate.md)).
+`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example; list those yourself.
 
 | Tool | Found by | Preset |
 |---|---|---|
@@ -373,4 +373,4 @@ An ast-grep or diff rule accepts a `local` or an `openshell` proof. With `sandbo
 
 `proof.json` is text that anybody can write, so the gate and `doctor` do not trust it: they rerun the fixtures themselves (see [gate.md](gate.md#proofs)).
 
-Shipped examples are extracted to the data directory on each machine, so a proof written there stays on that machine. To prove an example for CI, copy it into `.oncebitten/rules/` under an id of its own, replay it and commit the proof.
+A shipped example listed in `rules.use_examples` needs no `proof.json`: it comes out of the binary, and the gate and `doctor` rerun its fixtures. A copy in `.oncebitten/rules/` is your rule and needs a proof of its own.
