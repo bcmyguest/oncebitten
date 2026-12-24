@@ -190,6 +190,9 @@ enum Command {
         /// Where the hooks go
         #[arg(long, value_enum, default_value = "user")]
         scope: Scope,
+        /// Undo setup: take out its push hook, gate entry and agent hooks; rules, config and records stay
+        #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope"])]
+        remove: bool,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
     Init {
@@ -603,7 +606,12 @@ fn main() -> Result<()> {
             hosts,
             review_agents,
             scope,
-        } => match run_setup(yes, dry_run, &hosts, &review_agents, scope) {
+            remove,
+        } => match if remove {
+            run_setup_remove(yes, dry_run)
+        } else {
+            run_setup(yes, dry_run, &hosts, &review_agents, scope)
+        } {
             Ok(code) => std::process::exit(code),
             Err(error) => {
                 eprintln!("oncebitten setup: {error:#}");
@@ -2463,6 +2471,75 @@ impl RepoPlan {
     }
 }
 
+/// Undoes setup after asking once. Returns the exit code: 0 done or declined,
+/// 1 something is left to do by hand or failed, 2 refused.
+fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
+    use std::io::IsTerminal;
+
+    let inputs = Inputs::from_process()?;
+    let home = config::home_dir(&inputs.vars, Platform::current())
+        .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
+    let root = config::repo_root(&inputs.cwd);
+    let plan = setup::remove::plan(&inputs, &home, root.as_deref())?;
+    match &root {
+        Some(root) => println!("remove oncebitten from {} and your agents:", root.display()),
+        None => println!("remove oncebitten from your agents (not inside a git repository):"),
+    }
+    for step in &plan.steps {
+        println!("  {}", step.describe());
+    }
+    if plan.steps.is_empty() {
+        println!("  nothing to remove");
+    }
+    let mut failed = !plan.by_hand.is_empty();
+    if dry_run {
+        println!("dry run: nothing written");
+    } else if !plan.steps.is_empty() {
+        if !yes {
+            if !std::io::stdin().is_terminal() {
+                eprintln!("oncebitten setup: stdin is not a terminal, so setup cannot ask before writing; rerun with --yes, or --dry-run to only print the plan");
+                return Ok(2);
+            }
+            if !confirm("Remove these?")? {
+                println!("nothing written");
+                return Ok(0);
+            }
+        }
+        for step in &plan.steps {
+            if let Err(error) = step.apply() {
+                eprintln!("oncebitten setup: {}: {error:#}", step.describe());
+                failed = true;
+                // A config removed under a hook that stayed would refuse every push.
+                if matches!(step, setup::remove::Step::Push { .. }) {
+                    return Ok(1);
+                }
+            }
+        }
+        if let (Some(root), false) = (&root, failed) {
+            setup::remove::forget_installed(root);
+        }
+        println!("done");
+    }
+    for kept in &plan.kept {
+        println!("kept: {kept}");
+    }
+    for note in &plan.by_hand {
+        println!("left for you: {note}");
+    }
+    let edited = |step: &setup::remove::Step| matches!(step, setup::remove::Step::Config { .. });
+    if plan.steps.iter().any(edited) {
+        println!("note: the gate entry is shared once committed; committing its removal turns the push check off for everybody");
+    }
+    let records = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    let mine = root.iter().map(|root| root.join(".oncebitten"));
+    let config = config::config_paths(&inputs)?.user;
+    for path in mine.chain([config, records]).filter(|path| path.exists()) {
+        println!("still there: {}", path.display());
+    }
+    println!("next: run this in each other repository you set up, then remove the package: npm rm -g oncebitten, uv tool uninstall oncebitten, or delete {}", hooks::current_exe()?.display());
+    Ok(i32::from(failed))
+}
+
 /// Plans hooks, presets and the gate, prints the plan, asks once and applies
 /// it. Returns the exit code: 0 done or declined, 1 a host or the hook runner failed, 2 refused.
 fn run_setup(
@@ -2579,6 +2656,8 @@ fn run_setup(
                 eprintln!("oncebitten setup: {error:#}");
                 repo.push = PushStep::Failed(command.join(" "));
                 failed = true;
+            } else {
+                setup::remove::record_installed(&repo.root)?;
             }
         }
         if let PushStep::Write { path, text } = &repo.push {

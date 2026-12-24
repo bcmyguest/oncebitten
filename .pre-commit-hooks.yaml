@@ -12,12 +12,13 @@
   minimum_pre_commit_version: "3.2.0"
 
 # Runs the `oncebitten` on PATH (install.sh or install.ps1): nothing to build.
+# The script says how to go on when that binary is gone.
 - &system
   id: oncebitten-gate-system
   name: oncebitten gate
   description: Block a push that adds a violation of an active oncebitten block rule.
-  entry: oncebitten gate pre-push
-  language: system
+  entry: packaging/git/pre-push.sh
+  language: script
   stages: [pre-push]
   pass_filenames: false
   always_run: true
@@ -28,5 +29,6 @@
 # release; set-version.sh does.
 - <<: *system
   id: oncebitten-gate-python
+  entry: oncebitten gate pre-push
   language: python
   additional_dependencies: ["oncebitten==0.8.3"]
