@@ -95,8 +95,8 @@ const PASSWORD: &str = r#"(?:["']?[\d.-]*\d:[\d.:-]+(?:/\w+)?(?:[\s"']|$)|(?P<va
 /// Between two words of one command: a line end counts only after a backslash.
 const GAP: &str = r"(?:[ \t]|\\\r?\n)";
 /// A program as a word or in a `bin` directory: `/var/lib/mysql` is data.
-const MYSQL: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\./)?(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?"#;
-const MONGO: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\./)?mongo(?:sh|dump|restore|export|import|stat|top|files)?"#;
+const MYSQL: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\.[/\\])?(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?["']?"#;
+const MONGO: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\.[/\\])?mongo(?:sh|dump|restore|export|import|stat|top|files)?(?:\.exe)?["']?"#;
 const LOGIN: &str =
     r"\b(?:docker|podman|nerdctl|buildah|skopeo|crane|oras|helm\s+registry|az\s+acr)\s+login";
 const CURL_USER: &str = r"(?:-[fgikjlLnNOsSv]*[uU]|--(?:proxy-)?user)[\s=]*";
