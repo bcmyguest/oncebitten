@@ -119,15 +119,17 @@ pub fn git_names(inputs: &Inputs, repo: &Path, args: &[&str]) -> Result<Vec<Stri
     git_bytes(&inputs.vars, repo, &full)?
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
-        .map(|name| {
-            String::from_utf8(name.to_vec()).map_err(|_| {
-                anyhow!(
-                    "changed path {:?} is not UTF-8",
-                    String::from_utf8_lossy(name)
-                )
-            })
-        })
+        .map(utf8_name)
         .collect()
+}
+
+pub fn utf8_name(name: &[u8]) -> Result<String> {
+    String::from_utf8(name.to_vec()).map_err(|_| {
+        anyhow!(
+            "changed path {:?} is not UTF-8",
+            String::from_utf8_lossy(name)
+        )
+    })
 }
 
 /// One warning per active block or warn rule that declares `[needs]`, for the stages
@@ -200,12 +202,12 @@ fn listing_config(inputs: &Inputs, id: &str) -> String {
     let lists = |path: &PathBuf| {
         std::fs::read_to_string(path).is_ok_and(|text| text.contains(&format!("\"{id}\"")))
     };
-    paths
-        .project
-        .filter(lists)
-        .unwrap_or(paths.user)
-        .display()
-        .to_string()
+    match paths.project {
+        Some(project) if lists(&project) || !lists(&paths.user) => project,
+        _ => paths.user,
+    }
+    .display()
+    .to_string()
 }
 
 /// 2 if a rule could not run, 1 if one fired, 0 otherwise. Rules in
@@ -245,7 +247,7 @@ pub fn terminal_safe(text: &str) -> String {
         .replace(LEGACY_COMMAND, LEGACY_COMMAND_SPLIT)
 }
 
-fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
+pub fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
     let rule = &resolved.rule;
     let missing = needs::unmet(resolved);
     if !missing.is_empty() {
@@ -273,7 +275,7 @@ fn run_rule(resolved: &Resolved, repo: &Path, changed: &[String]) -> Outcome {
 }
 
 /// The changed paths that are still files, so a deleted path never reaches a tool.
-fn existing_files(repo: &Path, changed: &[String]) -> Vec<String> {
+pub fn existing_files(repo: &Path, changed: &[String]) -> Vec<String> {
     changed
         .iter()
         // git reports `/`-separated paths; join natively for Windows.

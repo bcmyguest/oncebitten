@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::diff::glob_set;
 use super::{Finding, Outcome};
-use crate::sources::git_bytes;
+use crate::sources::git_command;
 
 /// The whole argument that stands for the changed files a rule's scope selects.
 pub const FILES_PLACEHOLDER: &str = "{files}";
@@ -25,6 +25,10 @@ const PROJECT_BINS: [&str; 2] = [
     },
     "node_modules/.bin",
 ];
+
+/// What git sets for a hook to say which repository it runs in. A program finds
+/// the repository from its working directory, which may be another checkout.
+pub const GIT_LOCATION: [&str; 4] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"];
 
 // Bytes an argument adds to a command line beyond its own: a space and two quotes.
 const ARG_OVERHEAD: usize = 3;
@@ -92,6 +96,16 @@ pub fn run_scoped(
     }
 }
 
+/// Whether `run_scoped` starts the program or has an error to report for these files.
+pub fn has_work(command: &[String], scope: Option<&[String]>, changed: &[String]) -> bool {
+    if !command.iter().any(|arg| arg == FILES_PLACEHOLDER) {
+        return true;
+    }
+    scope.map_or(!changed.is_empty(), |patterns| {
+        glob_set(patterns).is_ok_and(|set| changed.iter().any(|path| set.is_match(path)))
+    })
+}
+
 /// Splits `operands`, in order, into runs whose bytes fit `budget`; an operand larger than it runs alone.
 fn chunked(operands: &[String], budget: usize) -> Vec<&[String]> {
     let mut chunks = Vec::new();
@@ -132,7 +146,12 @@ pub fn run_matching(
         Ok(found) => found,
         Err(why) => return Outcome::CouldNotRun(format!("{program}: {why}")),
     };
-    let output = match Command::new(found).args(args).current_dir(cwd).output() {
+    let mut command = Command::new(found);
+    command.args(args).current_dir(cwd);
+    for name in GIT_LOCATION {
+        command.env_remove(name);
+    }
+    let output = match command.output() {
         Ok(output) => output,
         Err(error) => return Outcome::CouldNotRun(format!("{program}: {error}")),
     };
@@ -228,8 +247,13 @@ fn comes_with_repository(repo: &Path, program: &Path) -> bool {
     .filter_map(|(base, path)| path.strip_prefix(base).ok()?.components().next())
     .any(|top| {
         let spec = format!(":(icase,literal){}", top.as_os_str().to_string_lossy());
-        git_bytes(&BTreeMap::new(), repo, &["ls-files", "-z", "--", &spec])
-            .map_or(true, |tracked| !tracked.is_empty())
+        let mut list = git_command(&BTreeMap::new(), repo, &["ls-files", "-z", "--", &spec]);
+        for name in GIT_LOCATION {
+            list.env_remove(name);
+        }
+        list.output().map_or(true, |listed| {
+            !listed.status.success() || !listed.stdout.is_empty()
+        })
     })
 }
 

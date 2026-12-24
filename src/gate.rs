@@ -1,7 +1,8 @@
 //! `oncebitten gate`: the blocking check behind the pre-push hook and CI. It
 //! runs the active block rules on the paths a push or pull request changes,
 //! requires replay proofs (for active steer rules too), and lets baselined
-//! violations through. `pr` judges with the base commit's rules (`base.rs`).
+//! violations through. `pr` judges with the base commit's rules (`base.rs`),
+//! `pre-push` the pushed commit (`commit.rs`) with the rules it holds.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -12,13 +13,14 @@ use crate::attachments;
 use crate::base;
 use crate::baseline::{self, Baseline};
 use crate::check::{self, Checked};
+use crate::commit::Snapshot;
 use crate::config::{self, Config, Inputs, Runtime};
 use crate::engine::judge::{self, Judged};
-use crate::engine::Outcome;
+use crate::engine::{astgrep, diff, Finding, Outcome};
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
 use crate::hooks;
-use crate::known::{self, Past, WrittenAt};
+use crate::known::{self, Past, Text, WrittenAt};
 use crate::needs;
 use crate::precision;
 use crate::proof::{self, Validity};
@@ -32,6 +34,8 @@ use crate::sources;
 /// Set by the pre-commit framework in the pre-push stage.
 pub const FROM_REF: &str = "PRE_COMMIT_FROM_REF";
 pub const TO_REF: &str = "PRE_COMMIT_TO_REF";
+/// The ref the framework is pushing; it sets no other when the push holds a root commit.
+const LOCAL_BRANCH: &str = "PRE_COMMIT_LOCAL_BRANCH";
 
 /// The warning when the base branch has no `.oncebitten/`.
 const NO_BASE_RULES: &str =
@@ -50,10 +54,24 @@ pub enum Range {
     AllTracked,
 }
 
+/// One ref of a push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pushed {
+    /// The local ref as git names it.
+    pub name: String,
+    /// The commit to compare with; `None` when the remote has none.
+    pub from: Option<String>,
+    pub to: String,
+}
+
 pub struct Report {
     pub range: Range,
-    /// The commit whose rules judged a pull request; `None` for pre-push, which reads the checkout.
+    /// The commit whose rules judged; `None` when a pushed commit holds none, so the folder's did.
     pub rules_from: Option<String>,
+    /// The rules that gated, for what to say about each.
+    pub rules: Vec<Resolved>,
+    /// Where a fix for a finding already is, when the push does not hold it.
+    pub hints: Vec<String>,
     /// Rule changes in the pull request, which take effect after the merge.
     pub changes: Vec<String>,
     /// Rules in the checkout whose proof does not stand.
@@ -106,6 +124,23 @@ pub fn run(inputs: &Inputs, stage: Stage, base: Option<&str>) -> Result<Report, 
     run_with_forge(inputs, stage, base, &forge::backend)
 }
 
+/// `run` at `pre-push`, for one ref git is about to push.
+pub fn run_pushed(inputs: &Inputs, pushed: &Pushed) -> Result<Report, Failure> {
+    let repo = repository(inputs)?;
+    pre_push(
+        inputs,
+        &repo,
+        &pushed.to,
+        pushed_range(inputs, &repo, pushed),
+        true,
+    )
+}
+
+fn repository(inputs: &Inputs) -> Result<PathBuf, Failure> {
+    config::repo_root(&inputs.cwd)
+        .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))
+}
+
 /// `run`, with the forge `gate pr` reads attachment evidence from. `pre-push`
 /// never calls it.
 pub fn run_with_forge(
@@ -114,58 +149,43 @@ pub fn run_with_forge(
     base: Option<&str>,
     forge_for: ForgeFor,
 ) -> Result<Report, Failure> {
-    // The checkout's own files load and prove at both stages, so a pull request cannot merge a set that stops the gate.
-    let own_rules = rules::load(inputs, stage == Stage::Pr)?;
-    let repo = config::repo_root(&inputs.cwd)
-        .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
-    let range = range(inputs, &repo, stage, base).map_err(Failure::CouldNotRun)?;
+    let repo = repository(inputs)?;
+    if stage == Stage::PrePush {
+        let (range, to) = range(inputs, &repo, base).map_err(Failure::CouldNotRun)?;
+        let to = commit_of(inputs, &repo, &to)
+            .ok_or_else(|| Failure::CouldNotRun(anyhow!("`{to}` names no commit to check")))?;
+        return pre_push(inputs, &repo, &to, range, base.is_none());
+    }
+    // The checkout's own files load and prove too, so a pull request cannot merge a set that stops the gate.
+    let own_rules = rules::load(inputs, true)?;
+    let base = base.ok_or_else(|| Failure::CouldNotRun(anyhow!("gate pr needs --base <ref>")))?;
+    let range = since_merge_base(inputs, &repo, base, "HEAD").map_err(Failure::CouldNotRun)?;
     let paths = range_paths(inputs, &repo, &range).map_err(Failure::CouldNotRun)?;
     let changed = check::without_rule_dirs(paths.clone());
-    let own_baseline =
-        baseline::read_all(&repo, stage == Stage::Pr).map_err(Failure::CouldNotRun)?;
-    let own_exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
+    baseline::read_all(&repo, true).map_err(Failure::CouldNotRun)?;
+    exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
     let own_config = config::load(inputs).map_err(Failure::CouldNotRun)?.config;
-    let judged_by = match (stage, base) {
-        (Stage::Pr, Some(base)) => Some(base::load(inputs, &repo, base)?),
-        _ => None,
-    };
+    let judged_by = base::load(inputs, &repo, base)?;
     // What this pull request merges judges the next one, so read it the same way.
-    let merged = match (&judged_by, &range) {
-        (Some(_), Range::Diff { to, .. }) if base::touches_rules(&paths) => {
+    let merged = match &range {
+        Range::Diff { to, .. } if base::touches_rules(&paths) => {
             Some(base::load_merged(inputs, &repo, to)?)
         }
         _ => None,
     };
-    let runtime = strictest(
-        own_config.sandbox.runtime,
-        judged_by.as_ref().map(|base| base.config.sandbox.runtime),
-    );
-    let (rules, config, mut baseline, exceptions) = match &judged_by {
-        Some(base) => (
-            &base.rules,
-            &base.config,
-            base.baseline.clone(),
-            base.exceptions.clone(),
-        ),
-        None => (&own_rules, &own_config, own_baseline, own_exceptions),
-    };
+    let runtime = strictest(own_config.sandbox.runtime, judged_by.config.sandbox.runtime);
+    let (config, exceptions) = (&judged_by.config, judged_by.exceptions.clone());
+    let mut baseline = judged_by.baseline.clone();
     let today = exceptions::today();
-    let gated = gated(rules);
+    let gated = gated(&judged_by.rules);
     let settings = &config.judge;
     let to_prove = merged.as_ref().map_or(&own_rules, |merged| &merged.rules);
     let warn_proofs = check::warn_only(to_prove);
-    let proofs = proved(to_prove)
-        .into_iter()
-        .filter(|resolved| needs_proof(&resolved.rule.check))
-        .filter_map(|resolved| match proof_validity(resolved, runtime) {
-            Validity::Valid => None,
-            other => Some((resolved.id.clone(), other)),
-        })
-        .collect();
+    let proofs = failing_proofs(to_prove, runtime);
     let mut changes = Vec::new();
     let mut renames = BTreeMap::new();
     let mut notices = Vec::new();
-    if let (Some(judged_by), Range::Diff { from, to }) = (&judged_by, &range) {
+    if let Range::Diff { from, to } = &range {
         if !judged_by.set_up {
             notices.push(NO_BASE_RULES.to_owned());
         }
@@ -174,77 +194,57 @@ pub fn run_with_forge(
         renames = base::follow_renames(inputs, &repo, from, to, &mut baseline)
             .map_err(Failure::CouldNotRun)?;
     }
-    let mut warnings: Vec<String> = baseline::ignored(&baseline)
-        .map(|entry| {
-            format!(
-                "baseline entry for {} ignored: {}",
-                entry.rule,
-                baseline::NATIVE_HINT
-            )
-        })
-        .chain(notices)
-        .collect();
-    let skipped = match stage {
-        Stage::PrePush => skipped_needs(&gated),
-        Stage::Pr => inactive_judges(&gated, settings),
-    };
-    let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, stage == Stage::Pr);
+    let mut warnings: Vec<String> = ignored_entries(&baseline).chain(notices).collect();
+    let skipped = inactive_judges(&gated, settings);
+    let mut checked = check::run_rules(gated.iter().copied(), &repo, &changed, true);
     let mut waived = 0;
-    if stage == Stage::Pr {
-        let active: Vec<&Resolved> = gated
-            .iter()
-            .copied()
-            .filter(|resolved| !skipped.iter().any(|(id, _)| *id == resolved.id))
-            .collect();
-        let mut judged = run_judges(
-            inputs,
-            &repo,
-            &range,
-            &active,
-            &changed,
-            settings,
-            &mut warnings,
-        );
-        for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
-            warnings.push(format!(
-                "judge {id} could not run and is excepted on every path: {}",
-                check::terminal_safe(&reason)
-            ));
-            waived += 1;
-        }
-        checked.extend(judged);
-        accept_attachments(
-            inputs,
-            config,
-            &repo,
-            &gated,
-            &mut checked,
-            forge_for,
-            &mut warnings,
-        );
+    let active: Vec<&Resolved> = gated
+        .iter()
+        .copied()
+        .filter(|resolved| !skipped.iter().any(|(id, _)| *id == resolved.id))
+        .collect();
+    let mut judged = run_judges(
+        inputs,
+        &repo,
+        &range,
+        &active,
+        &changed,
+        settings,
+        &mut warnings,
+    );
+    for (id, reason) in exceptions::waive(&mut judged, &exceptions, today) {
+        warnings.push(format!(
+            "judge {id} could not run and is excepted on every path: {}",
+            check::terminal_safe(&reason)
+        ));
+        waived += 1;
     }
+    checked.extend(judged);
+    accept_attachments(
+        inputs,
+        config,
+        &repo,
+        &gated,
+        &mut checked,
+        forge_for,
+        &mut warnings,
+    );
     let past = Past {
         vars: &inputs.vars,
         repo: &repo,
-        from: match &range {
-            Range::Diff { from, .. } => Some(from.clone()),
-            Range::AllTracked => None,
-        },
-        remotes: stage == Stage::PrePush && base.is_none(),
-        own_baseline: judged_by.is_some(),
+        from: range.from(),
+        remotes: false,
+        own_baseline: true,
         renames,
-        on_disk: true,
+        text: Text::Disk,
         written_at: WrittenAt::default(),
     };
     let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
     let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
-    let excepted = excepted + waived;
-    let expired = exceptions
-        .into_iter()
-        .filter(|exception| !exception.is_live(today))
-        .collect();
     Ok(Report {
-        rules_from: judged_by.as_ref().map(|base| base.commit.clone()),
+        rules_from: Some(judged_by.commit.clone()),
+        rules: gated.iter().copied().cloned().collect(),
+        hints: Vec::new(),
         changes,
         range,
         proofs,
@@ -252,11 +252,248 @@ pub fn run_with_forge(
         checked,
         warn_only: check::warn_only(gated.iter().copied()),
         known,
-        excepted,
-        expired,
+        excepted: excepted + waived,
+        expired: expired(exceptions, today),
         warnings,
         skipped,
     })
+}
+
+/// Judges the commit `to`, whatever the working tree holds. `remotes`: lines any
+/// remote branch has are old.
+fn pre_push(
+    inputs: &Inputs,
+    repo: &Path,
+    to: &str,
+    range: Range,
+    remotes: bool,
+) -> Result<Report, Failure> {
+    let judged_by = base::load_pushed(inputs, repo, to)?;
+    let (own_rules, own_config);
+    let (rules, runtime, baseline, exceptions) = match &judged_by {
+        Some(held) => (
+            &held.rules,
+            held.config.sandbox.runtime,
+            held.baseline.clone(),
+            held.exceptions.clone(),
+        ),
+        None => {
+            own_rules = rules::load(inputs, false)?;
+            own_config = config::load(inputs).map_err(Failure::CouldNotRun)?.config;
+            (
+                &own_rules,
+                own_config.sandbox.runtime,
+                baseline::read_all(repo, false).map_err(Failure::CouldNotRun)?,
+                exceptions::read(repo).map_err(Failure::CouldNotRun)?,
+            )
+        }
+    };
+    let today = exceptions::today();
+    let gated = gated(rules);
+    let head = commit_of(inputs, repo, "HEAD");
+    let mut warnings: Vec<String> = ignored_entries(&baseline).collect();
+    if judged_by.is_some() && head.as_deref() == Some(to) {
+        warnings.extend(uncommitted_rules(
+            &base::uncommitted(inputs, repo).map_err(Failure::CouldNotRun)?,
+        ));
+    }
+    let from = range.from();
+    let snapshot =
+        Snapshot::new(&inputs.vars, repo, from.as_deref(), to).map_err(Failure::CouldNotRun)?;
+    let checked = snapshot.run_rules(&gated, &mut warnings);
+    let found = shapes(&checked);
+    let past = Past {
+        vars: &inputs.vars,
+        repo,
+        from: from.clone(),
+        remotes,
+        own_baseline: false,
+        renames: BTreeMap::new(),
+        text: Text::Commit(to.to_owned()),
+        written_at: WrittenAt::default(),
+    };
+    let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
+    let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
+    let hints = hints(inputs, repo, from.as_deref(), to, &gated, &checked, &found);
+    Ok(Report {
+        rules_from: judged_by.as_ref().map(|held| held.commit.clone()),
+        rules: gated.iter().copied().cloned().collect(),
+        hints,
+        changes: Vec::new(),
+        range,
+        proofs: failing_proofs(rules, runtime),
+        warn_proofs: check::warn_only(rules),
+        checked,
+        warn_only: check::warn_only(gated.iter().copied()),
+        known,
+        excepted,
+        expired: expired(exceptions, today),
+        warnings,
+        skipped: skipped_needs(&gated),
+    })
+}
+
+fn uncommitted_rules(paths: &[String]) -> Option<String> {
+    let first = check::terminal_safe(paths.first()?);
+    let rest = match paths.len() - 1 {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "your uncommitted change to {first}{rest} does not count; the push is judged by what the commit holds"
+    ))
+}
+
+/// How often each rule matched each text in each file: (rule, path, shape).
+type Shapes = HashMap<(String, String, String), usize>;
+
+fn shapes(checked: &[Checked]) -> Shapes {
+    let mut shapes = Shapes::new();
+    for item in checked {
+        if let Outcome::Fired(findings) = &item.outcome {
+            for (path, shape) in findings.iter().filter_map(located) {
+                *shapes.entry((item.id.clone(), path, shape)).or_default() += 1;
+            }
+        }
+    }
+    shapes
+}
+
+fn located(finding: &Finding) -> Option<(String, String)> {
+    let path = finding.path.as_ref()?.to_string_lossy().into_owned();
+    Some((path, baseline::shape(finding.text.as_deref()?)))
+}
+
+/// Says which findings the working tree no longer has, when it continues the pushed commit.
+fn hints(
+    inputs: &Inputs,
+    repo: &Path,
+    from: Option<&str>,
+    to: &str,
+    gated: &[&Resolved],
+    checked: &[Checked],
+    found: &Shapes,
+) -> Vec<String> {
+    let fired: Vec<&Checked> = checked
+        .iter()
+        .filter(|item| matches!(item.outcome, Outcome::Fired(_)))
+        .collect();
+    let continues = || {
+        sources::git(
+            &inputs.vars,
+            repo,
+            &["merge-base", "--is-ancestor", to, "HEAD"],
+        )
+        .is_ok()
+    };
+    if fired.is_empty() || !continues() {
+        return Vec::new();
+    }
+    let mut unfixed = BTreeSet::new();
+    let mut fixed = BTreeSet::new();
+    let mut hints = Vec::new();
+    for item in fired {
+        let Outcome::Fired(findings) = &item.outcome else {
+            continue;
+        };
+        let Some(resolved) = gated.iter().find(|resolved| resolved.id == item.id) else {
+            continue;
+        };
+        match &resolved.rule.check {
+            Check::AstGrep { file } => {
+                for (key, reported) in shapes(std::slice::from_ref(item)) {
+                    let (_, path, shape) = &key;
+                    let left = folder_matches(repo, file, path, shape);
+                    let allowed = found
+                        .get(&key)
+                        .map_or(0, |all| all.saturating_sub(reported));
+                    if left.is_some_and(|left| left <= allowed) {
+                        fixed.insert(path.clone());
+                    } else {
+                        unfixed.insert(path.clone());
+                    }
+                }
+            }
+            Check::Diff {
+                when_changed,
+                require_changed,
+            } if !findings.is_empty() => {
+                let Some(paths) =
+                    from.and_then(|from| check::changed_paths(inputs, repo, from).ok())
+                else {
+                    continue;
+                };
+                if diff::run(when_changed, require_changed, &paths) == Outcome::Clean {
+                    hints.push(format!(
+                        "the change {} asks for is in your folder but not in the commit you are pushing; commit it, or push the commit that has it",
+                        item.id
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    for path in fixed.difference(&unfixed) {
+        let committed = sources::git(
+            &inputs.vars,
+            repo,
+            &["--literal-pathspecs", "diff", "--quiet", "HEAD", "--", path],
+        )
+        .is_ok();
+        let path = check::terminal_safe(path);
+        hints.push(if committed {
+            format!("{path} is fixed in the commit checked out but not in the commit you are pushing; push the commit with the fix")
+        } else {
+            format!("{path} is fixed in your folder but not in the commit you are pushing; commit the fix")
+        });
+    }
+    hints
+}
+
+/// How many matches of `shape` the folder's copy of `path` has; none when it is gone.
+fn folder_matches(repo: &Path, check_file: &Path, path: &str, shape: &str) -> Option<usize> {
+    let file = repo.join(path.split('/').collect::<PathBuf>());
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(0),
+        Err(_) => return None,
+    };
+    let found = astgrep::scan_source(check_file, path, &text).ok()?;
+    Some(
+        found
+            .iter()
+            .filter_map(|hit| hit.finding.text.as_deref())
+            .filter(|text| baseline::shape(text) == shape)
+            .count(),
+    )
+}
+
+fn ignored_entries(baseline: &Baseline) -> impl Iterator<Item = String> + '_ {
+    baseline::ignored(baseline).map(|entry| {
+        format!(
+            "baseline entry for {} ignored: {}",
+            entry.rule,
+            baseline::NATIVE_HINT
+        )
+    })
+}
+
+fn failing_proofs(rules: &[Resolved], runtime: Runtime) -> Vec<(String, Validity)> {
+    proved(rules)
+        .into_iter()
+        .filter(|resolved| needs_proof(&resolved.rule.check))
+        .filter_map(|resolved| match proof_validity(resolved, runtime) {
+            Validity::Valid => None,
+            other => Some((resolved.id.clone(), other)),
+        })
+        .collect()
+}
+
+fn expired(exceptions: Vec<Exception>, today: jiff::civil::Date) -> Vec<Exception> {
+    exceptions
+        .into_iter()
+        .filter(|exception| !exception.is_live(today))
+        .collect()
 }
 
 /// The gated rules with `[needs]`, which `pre-push` skips, and why.
@@ -477,8 +714,8 @@ pub fn proved(rules: &[Resolved]) -> Vec<&Resolved> {
 
 /// OpenShell when either side requires it: a pull request cannot drop the
 /// requirement, and one that adds it must already meet it.
-fn strictest(own: Runtime, base: Option<Runtime>) -> Runtime {
-    if own == Runtime::Openshell || base == Some(Runtime::Openshell) {
+fn strictest(own: Runtime, base: Runtime) -> Runtime {
+    if own == Runtime::Openshell || base == Runtime::Openshell {
         Runtime::Openshell
     } else {
         Runtime::Local
@@ -560,96 +797,154 @@ pub fn describe(id: &str, validity: &Validity) -> String {
     }
 }
 
-fn range(inputs: &Inputs, repo: &Path, stage: Stage, base: Option<&str>) -> Result<Range> {
-    if let Some(base) = base {
-        return since_merge_base(inputs, repo, base);
-    }
-    if stage == Stage::Pr {
-        return Err(anyhow!("gate pr needs --base <ref>"));
-    }
-    if let (Some(from), Some(to)) = (inputs.vars.get(FROM_REF), inputs.vars.get(TO_REF)) {
-        return Ok(Range::Diff {
-            from: from.clone(),
-            to: to.clone(),
-        });
-    }
-    let upstream = check::git_paths(
-        inputs,
-        repo,
-        &[
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-    );
-    match upstream.ok().and_then(|lines| lines.into_iter().next()) {
-        Some(upstream) => since_merge_base(inputs, repo, &upstream),
-        None => Ok(Range::AllTracked),
+impl Range {
+    fn from(&self) -> Option<String> {
+        match self {
+            Range::Diff { from, .. } => Some(from.clone()),
+            Range::AllTracked => None,
+        }
     }
 }
 
-/// The `<from> <to>` pairs git's pre-push hook sends on stdin, one line per
-/// ref: `<local ref> <local id> <remote ref> <remote id>`. A deleted ref sends
-/// nothing. A new branch counts from its first commit `remote` lacks; `None`
-/// as `from` means the remote has no commit to compare with.
+/// What `pre-push` checks without git's stdin, and the revision that ends it.
+fn range(inputs: &Inputs, repo: &Path, base: Option<&str>) -> Result<(Range, String)> {
+    const HEAD: &str = "HEAD";
+    if let Some(base) = base {
+        return Ok((since_merge_base(inputs, repo, base, HEAD)?, HEAD.to_owned()));
+    }
+    if let (Some(from), Some(to)) = (inputs.vars.get(FROM_REF), inputs.vars.get(TO_REF)) {
+        let range = Range::Diff {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        return Ok((range, to.clone()));
+    }
+    if let Some(name) = inputs.vars.get(LOCAL_BRANCH) {
+        if let Some(to) = commit_of(inputs, repo, name) {
+            let pushed = Pushed {
+                name: name.clone(),
+                from: None,
+                to: to.clone(),
+            };
+            return Ok((pushed_range(inputs, repo, &pushed), to));
+        }
+    }
+    let range = match upstream(inputs, repo, "") {
+        Some(upstream) => since_merge_base(inputs, repo, &upstream, HEAD)?,
+        None => Range::AllTracked,
+    };
+    Ok((range, HEAD.to_owned()))
+}
+
+/// The range of one pushed ref. A ref the remote has no commit of, root included,
+/// counts from its upstream on another remote, else every file counts.
+fn pushed_range(inputs: &Inputs, repo: &Path, pushed: &Pushed) -> Range {
+    if let Some(from) = &pushed.from {
+        return Range::Diff {
+            from: from.clone(),
+            to: pushed.to.clone(),
+        };
+    }
+    let branch = pushed.name.strip_prefix("refs/heads/");
+    branch
+        .or((pushed.name == "HEAD").then_some(""))
+        .and_then(|branch| upstream(inputs, repo, branch))
+        .and_then(|upstream| since_merge_base(inputs, repo, &upstream, &pushed.to).ok())
+        .unwrap_or(Range::AllTracked)
+}
+
+/// The upstream of `branch`, or of the one checked out when it is empty.
+fn upstream(inputs: &Inputs, repo: &Path, branch: &str) -> Option<String> {
+    let name = format!("{branch}@{{upstream}}");
+    let args = ["rev-parse", "--abbrev-ref", "--symbolic-full-name", &name];
+    first_line(inputs, repo, &args)
+}
+
+/// The commit `rev` names, through a tag.
+fn commit_of(inputs: &Inputs, repo: &Path, rev: &str) -> Option<String> {
+    let name = format!("{rev}^{{commit}}");
+    first_line(inputs, repo, &["rev-parse", "--verify", "--quiet", &name])
+}
+
+fn first_line(inputs: &Inputs, repo: &Path, args: &[&str]) -> Option<String> {
+    check::git_paths(inputs, repo, args)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// The refs git's pre-push hook names on stdin, one line per ref:
+/// `<local ref> <local id> <remote ref> <remote id>`, and a warning for each that
+/// holds no commit. A deleted ref sends nothing. A new branch counts from its
+/// first commit `remote` lacks; no `from` means the remote has no commit to
+/// compare with.
 pub fn pushed(
     inputs: &Inputs,
     repo: &Path,
     remote: &str,
     updates: &str,
-) -> Result<Vec<(Option<String>, String)>> {
+) -> Result<(Vec<Pushed>, Vec<String>)> {
     let is_zero = |id: &str| id.bytes().all(|byte| byte == b'0');
-    let mut ranges = Vec::new();
+    let mut found: Vec<Pushed> = Vec::new();
+    let mut warnings = Vec::new();
     for line in updates.lines().filter(|line| !line.trim().is_empty()) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [_, local, _, theirs] = fields.as_slice() else {
+        // The local side may be an expression with spaces, such as `HEAD@{1 day ago}`.
+        let fields: Vec<&str> = line.rsplitn(4, ' ').collect();
+        let [theirs, _, local, name] = fields.as_slice() else {
             return Err(anyhow!("cannot read git's pre-push line `{line}`"));
         };
         if is_zero(local) {
             continue;
         }
-        let known = |id: &str| check::git_paths(inputs, repo, &["cat-file", "-t", id]).is_ok();
-        if !is_zero(theirs) && known(theirs) {
-            ranges.push((Some((*theirs).to_owned()), (*local).to_owned()));
-            continue;
-        }
-        let new = check::git_paths(
-            inputs,
-            repo,
-            &[
-                "rev-list",
-                "--topo-order",
-                "--reverse",
-                local,
-                "--not",
-                &format!("--remotes={remote}"),
-            ],
-        )?;
-        let Some(first) = new.first() else {
+        let Some(to) = commit_of(inputs, repo, local) else {
+            warnings.push(format!(
+                "{name} is not a commit, so the gate did not judge it"
+            ));
             continue;
         };
-        let parent = check::git_paths(
-            inputs,
-            repo,
-            &["rev-parse", "--verify", "--quiet", &format!("{first}^")],
-        )
-        .ok()
-        .and_then(|lines| lines.into_iter().next());
-        ranges.push((parent, (*local).to_owned()));
+        let theirs = (!is_zero(theirs))
+            .then(|| commit_of(inputs, repo, theirs))
+            .flatten();
+        let from = match theirs {
+            Some(theirs) => Some(theirs),
+            None => {
+                let new = check::git_paths(
+                    inputs,
+                    repo,
+                    &[
+                        "rev-list",
+                        "--topo-order",
+                        "--reverse",
+                        &to,
+                        "--not",
+                        &format!("--remotes={remote}"),
+                    ],
+                )?;
+                let Some(first) = new.first() else {
+                    continue;
+                };
+                commit_of(inputs, repo, &format!("{first}^"))
+            }
+        };
+        if !found.iter().any(|ours| ours.from == from && ours.to == to) {
+            found.push(Pushed {
+                name: (*name).to_owned(),
+                from,
+                to,
+            });
+        }
     }
-    ranges.dedup();
-    Ok(ranges)
+    Ok((found, warnings))
 }
 
-fn since_merge_base(inputs: &Inputs, repo: &Path, base: &str) -> Result<Range> {
-    let from = check::git_paths(inputs, repo, &["merge-base", base, "HEAD"])?
+fn since_merge_base(inputs: &Inputs, repo: &Path, base: &str, to: &str) -> Result<Range> {
+    let from = check::git_paths(inputs, repo, &["merge-base", base, to])?
         .into_iter()
         .next()
-        .ok_or_else(|| anyhow!("{base} and HEAD share no commit"))?;
+        .ok_or_else(|| anyhow!("{base} and {to} share no commit"))?;
     Ok(Range::Diff {
         from,
-        to: "HEAD".to_owned(),
+        to: to.to_owned(),
     })
 }
 

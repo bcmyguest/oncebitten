@@ -181,23 +181,58 @@ pub fn load_skipping_broken(
 }
 
 /// Loads the shared rules of a commit written to `project`, with each source at
-/// the directory `sources` names. `root` is the sources root. No local layer.
+/// the directory `sources` names. `root` is the sources root. The local layer is
+/// that of the checkout `machine`, if any.
 pub fn load_exported(
     config: &Config,
     project: &Path,
     sources: Vec<(String, PathBuf)>,
     root: &Path,
+    machine: Option<&Path>,
 ) -> Result<Vec<Resolved>, Failure> {
+    let (local, main_local) = machine.map(local_layers).unwrap_or_default();
     let rules = project.join(PROJECT_DIR).join(PROJECT_RULES);
     let layers = Layers {
-        local: None,
+        local,
         project: rules.is_dir().then_some(rules),
         sources,
         examples: examples_dir(root, &config.rules.use_examples).map_err(Failure::CouldNotRun)?,
     };
-    let (mut rules, _) = resolve_with(&layers, None, false).map_err(Failure::Invalid)?;
+    let (mut rules, _) =
+        resolve_with(&layers, main_local.as_deref(), false).map_err(Failure::Invalid)?;
     activate_examples(&mut rules);
     Ok(rules)
+}
+
+/// The local rules of the checkout at `repo` and, in a linked worktree, the main checkout's.
+fn local_layers(repo: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let layer = |repo: &Path| repo.join(PROJECT_DIR).join(LOCAL_RULES);
+    let own = layer(repo);
+    let main = config::main_repo(repo);
+    (
+        own.is_dir().then_some(own),
+        (main != repo).then(|| layer(&main)),
+    )
+}
+
+/// The clone of each configured source as it is on this machine.
+pub fn cloned(config: &Config, root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    config
+        .rules
+        .sources
+        .iter()
+        .map(|source| {
+            let dir = root.join(&source.name);
+            if !is_cloned(&dir) {
+                bail!(
+                    "source `{}` is not cloned; run {} rules sync",
+                    source.name,
+                    hooks::command_name()
+                );
+            }
+            Ok((source.name.clone(), dir))
+        })
+        .collect()
 }
 
 /// Listing a shipped example in the config is what approves it.
@@ -229,38 +264,30 @@ fn load_with(
     } else {
         None
     };
-    let mut sources = Vec::new();
-    for source in &loaded.config.rules.sources {
-        let dir = root.join(&source.name);
-        match &lock {
-            Some(lock) => check_locked(inputs, lock, &source.name, &source.url, &dir)
-                .map_err(Failure::CouldNotRun)?,
-            None if !is_cloned(&dir) => {
-                return Err(Failure::CouldNotRun(anyhow!(
-                    "source `{}` is not cloned; run {} rules sync",
-                    source.name,
-                    hooks::command_name()
-                )));
-            }
-            None => {}
+    if let Some(lock) = &lock {
+        for source in &loaded.config.rules.sources {
+            let dir = root.join(&source.name);
+            check_locked(inputs, lock, &source.name, &source.url, &dir)
+                .map_err(Failure::CouldNotRun)?;
         }
-        sources.push((source.name.clone(), dir));
     }
+    let sources = cloned(&loaded.config, &root).map_err(Failure::CouldNotRun)?;
     let project = repo.join(PROJECT_DIR).join(PROJECT_RULES);
-    let local = repo.join(PROJECT_DIR).join(LOCAL_RULES);
+    let (local, main_local) = if ci {
+        (None, None)
+    } else {
+        local_layers(&repo)
+    };
     let examples =
         examples_dir(&root, &loaded.config.rules.use_examples).map_err(Failure::CouldNotRun)?;
     let layers = Layers {
-        local: (!ci && local.is_dir()).then_some(local),
+        local,
         project: project.is_dir().then_some(project),
         sources,
         examples,
     };
-    let main = config::main_repo(&repo);
-    let main_local = main.join(PROJECT_DIR).join(LOCAL_RULES);
-    let main_local = (!ci && main != repo).then_some(main_local.as_path());
     let (mut rules, mut skipped) =
-        resolve_with(&layers, main_local, skip_broken).map_err(Failure::Invalid)?;
+        resolve_with(&layers, main_local.as_deref(), skip_broken).map_err(Failure::Invalid)?;
     activate_examples(&mut rules);
     skipped.extend(loaded.skipped.into_iter().map(anyhow::Error::msg));
     Ok((rules, skipped))

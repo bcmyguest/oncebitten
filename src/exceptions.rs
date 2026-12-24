@@ -82,6 +82,13 @@ impl Exception {
         })
     }
 
+    pub fn same(&self, other: &Self) -> bool {
+        self.rule == other.rule
+            && self.paths == other.paths
+            && self.reason == other.reason
+            && self.expires == other.expires
+    }
+
     pub fn is_live(&self, today: Date) -> bool {
         today <= self.expires
     }

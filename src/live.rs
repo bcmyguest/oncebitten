@@ -15,7 +15,7 @@ use crate::config::{self, Inputs};
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
 use crate::gate;
-use crate::known::{Past, WrittenAt};
+use crate::known::{Past, Text, WrittenAt};
 use crate::registry::Resolved;
 use crate::rule::Check;
 use crate::rules::{self, Failure};
@@ -159,7 +159,10 @@ pub fn scan_file(
                 remotes: true,
                 own_baseline: false,
                 renames: BTreeMap::new(),
-                on_disk: std::fs::read_to_string(path).is_ok_and(|disk| disk == text),
+                text: match std::fs::read_to_string(path) {
+                    Ok(disk) if disk == text => Text::Disk,
+                    _ => Text::Unsaved,
+                },
                 written_at: WrittenAt::default(),
             });
             kept(resolved, &baseline, past, &exceptions, today, hits)

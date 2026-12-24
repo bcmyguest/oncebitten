@@ -238,8 +238,7 @@ fn pre_push_warns_and_passes_when_clean() {
     assert!(stderr(&output).contains("warning:"), "{}", both(&output));
 }
 
-/// pre-commit sets these refs in the pre-push stage. The gate reads the
-/// working tree, like pre-commit's own hooks, so the range picks the paths.
+/// pre-commit sets these refs in the pre-push stage.
 #[test]
 fn pre_push_reads_the_pre_commit_refs() {
     let repo = gated_repo();
@@ -553,25 +552,35 @@ require_changed = ["docs/diagram.md"]
 }
 
 #[test]
-fn pr_ignores_the_local_baseline_and_pre_push_honours_it() {
-    let repo = gated_repo();
-    repo.write("src/app.py", BAD);
-    let entries = serde_json::json!({ "entries": [{
-        "rule": "py-utcnow",
-        "path": "src/app.py",
-        "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
-    }]});
-    repo.write(
-        ".oncebitten/baseline.local.json",
-        &serde_json::to_string(&entries).unwrap(),
-    );
-    repo.commit_all("known locally");
+fn pr_ignores_the_local_baseline_and_pre_push_honours_it_for_local_rules() {
+    let known_locally = |repo: &Repo, rule: &str| {
+        repo.write("src/app.py", BAD);
+        let entries = serde_json::json!({ "entries": [{
+            "rule": rule,
+            "path": "src/app.py",
+            "sha256": proof::text_sha256("datetime.datetime.utcnow()"),
+        }]});
+        repo.write(".oncebitten/baseline.local.json", &entries.to_string());
+        repo.commit_all("known locally");
+    };
+    let push = |repo: &Repo| repo.run(&["gate", "pre-push", "--base", "main"], &[]);
 
-    let pr = pr(&repo);
-    let push = repo.run(&["gate", "pre-push", "--base", "main"], &[]);
-
+    let shared = gated_repo();
+    known_locally(&shared, "py-utcnow");
+    let pr = pr(&shared);
     assert_eq!(code(&pr), 1, "{}", both(&pr));
-    assert_eq!(code(&push), 0, "{}", both(&push));
+    let pushed = push(&shared);
+    assert_eq!(code(&pushed), 1, "{}", both(&pushed));
+
+    let local = gated_repo();
+    fs::remove_dir_all(local.rule_dir("py-utcnow")).unwrap();
+    local.add_local_example("py-utcnow", "active");
+    known_locally(&local, "local/py-utcnow");
+    let pushed = push(&local);
+    assert_eq!(code(&pushed), 0, "{}", both(&pushed));
+    fs::remove_file(local.project().join(".oncebitten/baseline.local.json")).unwrap();
+    let pushed = push(&local);
+    assert_eq!(code(&pushed), 1, "{}", both(&pushed));
 }
 
 fn pr_json(repo: &Repo) -> (std::process::Output, serde_json::Value) {
