@@ -1,5 +1,5 @@
 ---
-// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of oncebitten 0.8.3; … marks a cut.
+// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of a build for oncebitten 0.11.0; … marks a cut.
 import '@fontsource/dm-sans/latin-400.css';
 import '@fontsource/dm-sans/latin-600.css';
 import '@fontsource/dm-sans/latin-700.css';
@@ -20,16 +20,16 @@ const title = site.tagline;
 const canonical = absolute('', Astro.site);
 
 const RULE = `id: no-datetime-utcnow
-language: python
+language: "python"
+severity: error
+message: "Never use datetime.utcnow(), use datetime.now(UTC)"
 rule:
   any:
-    - pattern: datetime.utcnow()
-    - pattern: datetime.datetime.utcnow()
-message: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
-severity: error`;
+    - pattern: "datetime.utcnow()"
+    - pattern: "datetime.datetime.utcnow()"`;
 
 const stops = [
-  { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command, for lessons like “never run sudo”. Accept a drafted one with <code>--deny</code>. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
+  { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command. Accept a drafted one with <code>--deny</code>; without it the rule only reminds the agent. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
   { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. The agent gets the finding right after the edit. Tested live in Claude Code; built from the hosts’ docs for Codex, Copilot CLI and pi.', command: 'oncebitten post-edit', slug: 'lsp' },
   { when: 'On git push', what: '<b>Blocks.</b> The pre-push hook checks each push against the pattern, diff and linter rules, whichever agent or person made it.', command: 'oncebitten gate pre-push', slug: 'gate' },
   { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. The job uses the base branch’s rules, so a pull request cannot weaken a rule to pass. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
@@ -37,7 +37,7 @@ const stops = [
 
 const sources = [
   { from: 'Your own words', what: 'Say “never use X, use Y” to your agent. It drafts the rule, oncebitten tests it, and you say yes or no.', command: 'oncebitten draft', slug: 'proposals' },
-  { from: 'Agent sessions', what: 'Hooks record corrections, reverts and failures as you work. Say “never” and one session is enough; other mistakes need two.', command: 'oncebitten setup', slug: 'capture' },
+  { from: 'Agent sessions', what: 'Hooks record corrections, reverts and failures as you work. If you say yes when setup asks, your own agent drafts a rule from them in the background, on your account.', command: 'oncebitten setup', slug: 'capture' },
   { from: 'Review comments', what: 'A comment that two GitHub pull requests raised.', command: 'oncebitten review-comments', slug: 'review-comments' },
   { from: 'Merged fixes', what: 'Your agent reads the fix pull requests of the week and drafts at most three rules. Off until you turn it on.', command: 'oncebitten suggest --fixes', slug: 'suggest' },
   { from: 'Written guidance', what: 'Advice in files such as AGENTS.md that no rule enforces yet.', command: 'oncebitten suggest', slug: 'suggest' },
@@ -90,48 +90,47 @@ const sources = [
 
       <main id="main" class="wrap">
         <div class="hero">
-          <h1><span>Correct your coding agent once.</span> <span>oncebitten blocks it.</span></h1>
+          <h1>{site.tagline}</h1>
           <div>
             <p class="lede">
-              oncebitten drafts a rule from your correction and tests it on the mistake and its fix. Rules you approve act inside your
-              agent, through its hooks, and at <code>git push</code>.
+              You say the rule once, in a sentence, and approve it. From then on the agent’s own hook refuses the command before it runs.
             </p>
             <InstallCommand command="uv tool install oncebitten" />
             <p class="install-alt">or <code>npm install -g oncebitten</code></p>
           </div>
         </div>
 
-        <ol class="run" aria-label="One mistake, from correction to caught repeat">
+        <ol class="run" aria-label="One rule, from your sentence to the refused command">
           <li>
-            <h2>You correct your agent</h2>
-            <p class="line"><code>return <del>datetime.utcnow()</del></code></p>
-            <blockquote>no, never use datetime.utcnow(): it returns a naive time. Use datetime.now(UTC) instead. Only fix updated_at().</blockquote>
-            <p class="line-after"><code>return <ins>datetime.now(UTC)</ins></code></p>
+            <h2>You say the rule once</h2>
+            <p class="line"><code><del>git push --force</del></code></p>
+            <blockquote>Never use git push --force, use git push --force-with-lease</blockquote>
+            <p class="line-after"><code><ins>git push --force-with-lease</ins></code></p>
           </li>
           <li>
             <h2>You accept the rule it drafts</h2>
-            <p class="line"><code>datetime.utcnow()<br />datetime.datetime.utcnow()</code></p>
-            <pre><code>…  <b>no-datetime-utcnow</b>  proven  …
-existing hits: 1 hit in 1 file
-  src/orders.py:5: datetime.utcnow()
-existing hits will be baselined
+            <p class="line"><code>git push --force</code></p>
+            <pre><code><b>never-use-git-push-force</b>: …
+effect: blocks the agent's command
+…
+also tried, blocked:
+  the same after sudo, env, cd … &amp;&amp;, bash -c, a path
+  git push -f origin main
+…
+  git push origin +main
 …
 
 $ oncebitten proposals accept \
-    e9a496ec89d5</code></pre>
+    9c1c833b039b --deny</code></pre>
           </li>
           <li>
-            <h2>The next one gets caught</h2>
-            <p class="line"><code>return <mark>datetime.utcnow()</mark></code></p>
-            <h3>In the agent, after the edit</h3>
-            <pre><code>oncebitten: the file you just wrote breaks project rules that fail the push gate. Fix each finding now:
-<b>src/refunds.py:5</b>: no-datetime-utcnow:&nbsp;…</code></pre>
-            <h3>In git, if it gets that far</h3>
-            <pre><code>$ git push
-oncebitten gate…<b class="failed">Failed</b>
-…
-  no-datetime-utcnow: <b>src/refunds.py:5</b>: datetime.utcnow() returns a naive datetime and is deprecated; use datetime.now(UTC) instead.
-error: failed to push some refs…</code></pre>
+            <h2>The agent tries it again</h2>
+            <p class="line"><code><mark>git push --force</mark></code></p>
+            <h3>The hook refuses it before it runs</h3>
+            <pre><code><b>oncebitten local/never-use-git-push-force</b>: Never use git push --force, use git push <span class="flag">--force-with-lease</span></code></pre>
+            <h3>It refuses these with the same words</h3>
+            <pre><code>git push -f origin main
+git push origin +main</code></pre>
           </li>
         </ol>
       </main>
@@ -153,16 +152,21 @@ error: failed to push some refs…</code></pre>
     <section class="band">
       <div class="wrap file">
         <div>
-          <h2>The rule is a file you can read</h2>
+          <h2>It can check code too</h2>
           <p>
-            This one is an <a href="https://ast-grep.github.io/">ast-grep</a> pattern. It sits in your repository beside the code that must fail,
-            the code that must pass and the proof of both. Here it is after <code>oncebitten proposals deliver</code>.
+            A rule can also look for a pattern in the code your agent writes. The agent hears of it right after the edit, and{' '}
+            <code>git push</code> is refused until it is fixed. A rule drafted in the background only warns until you run{' '}
+            <code>oncebitten rules promote</code>. When the draft names a Ruff or ESLint setting for the same check, use the linter: it can catch
+            more spellings.
           </p>
-          <p>Edit it, review it in a pull request, or write one by hand.</p>
+          <p>
+            Each rule is a file you can read and edit. This one is an <a href="https://ast-grep.github.io/">ast-grep</a> pattern, kept beside
+            the code that must fail and the code that must pass.
+          </p>
           <p><a class="more" href={docs('rules')}>Rule format</a></p>
         </div>
         <figure>
-          <figcaption><code>.oncebitten/rules/no-datetime-utcnow/check.yml</code></figcaption>
+          <figcaption><code>.oncebitten/rules.local/no-datetime-utcnow/check.yml</code></figcaption>
           <pre tabindex="0"><code>{RULE}</code></pre>
         </figure>
       </div>
@@ -200,15 +204,17 @@ error: failed to push some refs…</code></pre>
           fail a push on old problems in the files you change, and some check the whole repository. So setup enables a linter preset only when
           your code passes it.
         </p>
-        <h3>Drafting sends evidence to a model</h3>
+        <h3>Drafting in the background needs your yes</h3>
         <p>
-          Captured events are stored in a file on your machine, with secrets in <a href={docs('capture')}>known formats</a> removed. Once a
-          mistake has enough evidence, drafting starts on its own. It sends your correction, the evidence and the changed code to Claude Code,
-          or to the agent you set in <code>triage.default</code>.
-          Set <code>triage.send_code = false</code> to leave the changed code out; drafting still sends short tool-call summaries, which can
-          include commands. Set <code>triage.background = false</code> to stop automatic drafting.
+          oncebitten records your corrections, the agent’s commands and file names, and the end of failed output in a file on your machine,
+          with secrets in <a href={docs('capture')}>known formats</a> removed. That calls no model. <code>oncebitten setup</code> asks
+          whether it may also draft rules from them; an install that recorded events before 0.11.0 keeps drafting. If you say yes, it runs
+          Claude Code, or the agent you set in <code>triage.default</code>, on your account, at most 10 runs a day, not counting the day’s
+          first 3 that fail. A run sends your correction, your rules here and why you rejected earlier drafts, commands with the end of
+          failed output, and the changed code; set <code>triage.send_code = false</code> to leave the code out. To stop it, run{' '}
+          <code>oncebitten setup --learn off</code>.
         </p>
-        <h3>Pattern, diff and linter checks call no model</h3>
+        <h3>Command, pattern, diff and linter checks call no model</h3>
         <p>They run as ordinary programs on your machine and in CI.</p>
       </div>
     </section>

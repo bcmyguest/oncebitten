@@ -6,9 +6,9 @@
 
 export const site = {
   name: 'oncebitten',
-  tagline: 'Correct your coding agent once. oncebitten blocks it.',
+  tagline: 'Stop your coding agent from running a command you ruled out.',
   description:
-    'oncebitten drafts a rule from a correction or a repeated agent mistake. Rules you approve act inside the agent and at git push.',
+    'You say the rule once, in a sentence, and approve it. From then on your coding agent’s own hook refuses the command before it runs. It can check code too.',
   repoUrl: 'https://github.com/bcmyguest/oncebitten',
   /** Branch that source links in the docs point at. */
   branch: 'main',
