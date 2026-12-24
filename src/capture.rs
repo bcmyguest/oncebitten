@@ -134,8 +134,9 @@ impl Provenance {
         if phrases.is_empty() || event.summary.chars().count() >= store::SUMMARY_LIMIT {
             return Ok(true);
         }
-        let turn = store.turn_before(&event.host, &event.session_id, event.id, HISTORY_LIMIT)?;
-        Ok(answers_the_agent(&typed, &phrases, &turn))
+        let (host, session) = (&event.host, &event.session_id);
+        let history = store.history_before(host, session, event.id, HISTORY_LIMIT)?;
+        Ok(answers_the_agent(&typed, &phrases, &history))
     }
 }
 

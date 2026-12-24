@@ -2,6 +2,7 @@
 //! `do not push` is part of many tasks, so such a phrase needs a second sign.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -36,10 +37,10 @@ pub const TASK_PHRASES: &[&str] = &[
     "make sure",
 ];
 /// Task phrases that say what to leave alone; the words after them name it.
-const REFUSALS: &str = r"\b(?:don't|do not|never|stop\s+\w+ing|instead of)\b";
-const SENTENCE_END: &str = r"[.!?;]+(?:\s+|$)|\n+";
+const REFUSALS_PATTERN: &str = r"\b(?:don't|do not|never|stop\s+\w+ing|instead of)\b";
+const SENTENCE_END_PATTERN: &str = r"[.!?;]+(?:\s+|$)|\n+";
 /// Openings that react: nothing comes before the refusal or the other choice.
-const REACTS_FIRST: &str = concat!(
+const REACTS_FIRST_PATTERN: &str = concat!(
     r"^\W*(?:(?:please|pls|ok|okay|hey|hm+|wait|sorry|actually|well|oh|and|but)\b\W*)*(?:",
     r"(?:don't|do not|always|doesn't work|does not work|not working|isn't working|not right)\b",
     r"|never\s+(?:[^m]|m[^i])",
@@ -48,7 +49,7 @@ const REACTS_FIRST: &str = concat!(
     r")"
 );
 /// Signs, in the sentence of the phrase, that it is about what just happened.
-const LOOKS_BACK: &str = concat!(
+const LOOKS_BACK_PATTERN: &str = concat!(
     r"\b(?:it|that|this|these|those|they)(?:'s|\s+is|\s+are|\s+was)?\s+(?:still\s+|just\s+)?",
     r"(?:not working|not right|wrong|incorrect|doesn't work|does not work|isn't working)\b",
     r"|^\W*(?:wrong|incorrect)\b|\bundo\s+(?:that|this|it|the|your)\b",
@@ -59,7 +60,7 @@ const LOOKS_BACK: &str = concat!(
     r"|\bi(?:'d|\s+would)\s+(?:rather|prefer)\b|\bi\s+(?:(?:only|never)\s+)?(?:asked|meant|wanted)\b"
 );
 /// The person tells the agent what it did or should have done.
-const YOU_DID: &str = concat!(
+const YOU_DID_PATTERN: &str = concat!(
     r"(?:^|[,:(]|\b(?:but|and|also|because|since|why)\b)\W*you(?:",
     r"\s+should\b|\s+shouldn't\b|\s+did\b|\s+didn't\b|\s+just\b|\s+still\b",
     r"|(?:'re|\s+are)\s+\w+ing\b",
@@ -68,7 +69,7 @@ const YOU_DID: &str = concat!(
     r")"
 );
 /// Work the prompt hands out: an order at the start of a clause, or a request or question.
-const SETS_WORK: &str = concat!(
+const SETS_WORK_PATTERN: &str = concat!(
     r"\?|\b(?:can|could|would|will)\s+you\b|\b(?:i|we)\s+(?:need|want|should)\b|\b(?:must|should)\b|\bif\b",
     r"|(?:^|[.!?;:,\n]|\b(?:and|then|now|next|please|just|also|to|let's)\b)\W*(?:",
     r"add|allow|apply|benchmark|build|bump|change|check|clean|close|commit|compare|configure|convert|copy|create|debug|delete",
@@ -79,11 +80,11 @@ const SETS_WORK: &str = concat!(
     r"|work|write)\b"
 );
 /// Praise closes the last piece of work, so what follows it is the next one.
-const APPROVES: &str = concat!(
+const APPROVES_PATTERN: &str = concat!(
     r"^\W*(?:(?:all|looks|that's|thats|that\s+is|it's|ok|okay|yes|yep|very|hm+)\W+)*",
     r"(?:ok|okay|good|great|nice|fine|perfect|thanks|thank|cool|right|correct|yes|yep|excellent|lovely|awesome|lgtm)\b"
 );
-const NEW_WORK: &str = r"^\W*(?:now|next|then)\b";
+const NEW_WORK_PATTERN: &str = r"^\W*(?:now|next|then)\b";
 /// Words in most commands, paths and requests, which show no link between two of them.
 const COMMON_WORDS: &[&str] = &[
     "add", "and", "any", "app", "bin", "cat", "change", "code", "docs", "file", "files", "for",
@@ -91,6 +92,19 @@ const COMMON_WORDS: &[&str] = &[
     "test", "tests", "that", "the", "them", "then", "this", "use", "with", "yet", "you",
 ];
 const MIN_WORD: usize = 3;
+
+static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| compile(SENTENCE_END_PATTERN));
+static REACTS_FIRST: LazyLock<Regex> = LazyLock::new(|| compile(REACTS_FIRST_PATTERN));
+static SETS_WORK: LazyLock<Regex> = LazyLock::new(|| compile(SETS_WORK_PATTERN));
+static APPROVES: LazyLock<Regex> = LazyLock::new(|| compile(APPROVES_PATTERN));
+static LOOKS_BACK: LazyLock<Regex> = LazyLock::new(|| compile(LOOKS_BACK_PATTERN));
+static YOU_DID: LazyLock<Regex> = LazyLock::new(|| compile(YOU_DID_PATTERN));
+static REFUSALS: LazyLock<Regex> = LazyLock::new(|| compile(REFUSALS_PATTERN));
+static NEW_WORK: LazyLock<Regex> = LazyLock::new(|| compile(NEW_WORK_PATTERN));
+
+fn compile(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("the pattern is a constant")
+}
 
 /// Whether `prompt`, which holds the correction `phrases`, answers what the
 /// agent did in the session `history`. A phrase outside `TASK_PHRASES` always does.
@@ -101,36 +115,29 @@ pub fn answers_the_agent(prompt: &str, phrases: &[String], history: &[StoredEven
     {
         return true;
     }
-    let regex = |pattern: &str| Regex::new(pattern).expect("the pattern is a constant");
     let typed = normalize_apostrophes(&typed_words(prompt).to_lowercase());
-    let sentence_end = regex(SENTENCE_END);
-    let sentences: Vec<&str> = sentence_end
+    let sentences: Vec<&str> = SENTENCE_END
         .split(&typed)
         .map(str::trim)
         .filter(|sentence| !sentence.is_empty())
         .collect();
     if sentences
         .first()
-        .is_some_and(|first| regex(REACTS_FIRST).is_match(first))
+        .is_some_and(|first| REACTS_FIRST.is_match(first))
     {
         return true;
     }
-    if ![SETS_WORK, APPROVES]
-        .iter()
-        .any(|pattern| regex(pattern).is_match(&typed))
-    {
+    if !SETS_WORK.is_match(&typed) && !APPROVES.is_match(&typed) {
         return true;
     }
-    let (looks_back, you_did) = (regex(LOOKS_BACK), regex(YOU_DID));
-    let (refusals, new_work) = (regex(REFUSALS), regex(NEW_WORK));
     let touched = last_calls(history);
     sentences.iter().enumerate().any(|(at, sentence)| {
         if matched_phrases(sentence, phrases).is_empty() {
             return false;
         }
-        let answers = |text: &str| looks_back.is_match(text) || you_did.is_match(text);
-        let told_before = at > 0 && answers(sentences[at - 1]) && !new_work.is_match(sentence);
-        let names_a_call = refusals
+        let answers = |text: &str| LOOKS_BACK.is_match(text) || YOU_DID.is_match(text);
+        let told_before = at > 0 && answers(sentences[at - 1]) && !NEW_WORK.is_match(sentence);
+        let names_a_call = REFUSALS
             .find(sentence)
             .is_some_and(|found| !words(&sentence[found.end()..]).is_disjoint(&touched));
         told_before || names_a_call || answers(sentence)
