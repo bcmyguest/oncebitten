@@ -209,3 +209,18 @@ fn excluded_appends_the_line_after_a_missing_newline() {
     );
     assert_eq!(init::excluded("/.oncebitten\n"), None);
 }
+
+#[test]
+fn preset_enables_only_the_one_named() {
+    let repo = Repo::new();
+    repo.write("pyproject.toml", PYPROJECT);
+
+    let output = repo.run(&["init", "--yes", "--preset", "py-banned-api"], &[]);
+
+    assert_eq!(code(&output), 0, "{}", support::both(&output));
+    assert!(config(&repo)
+        .unwrap()
+        .contains("use_examples = [\"py-banned-api\"]"));
+    let unfit = repo.run(&["init", "--yes", "--preset", "rust-no-unwrap"], &[]);
+    assert_eq!(code(&unfit), 2, "{}", support::both(&unfit));
+}

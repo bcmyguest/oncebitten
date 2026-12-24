@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use oncebitten::engine::native::resolve_in;
+use oncebitten::engine::native::{find_program, resolve_in};
 use tempfile::TempDir;
 
 fn pathext() -> Vec<String> {
@@ -49,4 +49,21 @@ fn missing_program_resolves_to_none() {
     let found = resolve_in("eslint", &[dir.path().to_path_buf()], &pathext());
 
     assert_eq!(found, None);
+}
+
+#[test]
+fn a_program_not_on_path_is_found_among_the_projects_own() {
+    let repo = TempDir::new().unwrap();
+    let (venv, ext) = match cfg!(windows) {
+        true => (".venv/Scripts", ".exe"),
+        false => (".venv/bin", ""),
+    };
+    assert_eq!(find_program("ob-no-such-tool", repo.path()), None);
+    for dir in ["node_modules/.bin", venv] {
+        let dir = repo.path().join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("ob-no-such-tool{ext}")), "").unwrap();
+        let found = find_program("ob-no-such-tool", repo.path()).unwrap();
+        assert!(found.starts_with(&dir), "{}", found.display());
+    }
 }

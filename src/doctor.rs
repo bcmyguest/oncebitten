@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 
 use crate::baseline;
+use crate::check;
 use crate::config::{self, Inputs, Platform, Runtime};
-use crate::engine::native::{find_on_path, spawn_path};
+use crate::engine::native::{self, find_on_path, spawn_path};
 use crate::exceptions;
 use crate::gate;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
@@ -22,7 +23,7 @@ use crate::needs;
 use crate::precision;
 use crate::proof::Validity;
 use crate::registry::Resolved;
-use crate::rule::{Check, Status};
+use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
 use crate::setup::{self, PushStep};
 use crate::signal::ALL_SIGNALS;
@@ -66,6 +67,10 @@ const INSTALLERS: &[(&str, &str)] = &[
     (
         "ruff",
         "uv tool install ruff@latest (https://docs.astral.sh/ruff/installation/)",
+    ),
+    (
+        "lint-imports",
+        "uv add --dev import-linter (https://import-linter.readthedocs.io/)",
     ),
     (
         DOCKER,
@@ -197,12 +202,13 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     lines.push(pre_commit(inputs, repo.as_deref()));
     match &repo {
         Some(repo) => {
-            lines.push(pre_commit_config(repo));
+            lines.push(pre_commit_config(inputs, repo));
             lines.push(git_push_hook(inputs, repo));
             if config_loads {
                 lines.push(lockfile_matches(inputs, repo));
                 lines.extend(rules_and_proofs(
                     inputs,
+                    repo,
                     &loaded
                         .as_ref()
                         .map(|l| l.config.judge.clone())
@@ -249,7 +255,9 @@ fn pre_commit(inputs: &Inputs, repo: Option<&Path>) -> Line {
             "uvx on PATH; the hook runs as uvx prek or uvx pre-commit",
         );
     }
-    if let Some(Ok(PushStep::Present(hook))) = repo.map(|repo| setup::plan_push(inputs, repo)) {
+    if let Some(Ok(PushStep::Present(hook))) =
+        repo.map(|repo| setup::plan_push(inputs, repo, false))
+    {
         if setup::calls_gate(&hook) {
             return ok(PRE_COMMIT, "not needed: the git hook runs the gate itself");
         }
@@ -296,11 +304,16 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     })
 }
 
-fn pre_commit_config(repo: &Path) -> Line {
+fn pre_commit_config(inputs: &Inputs, repo: &Path) -> Line {
     let check = "gate config";
-    let fix = "add the oncebitten-gate hook to .pre-commit-config.yaml (docs/gate.md), \
+    let fix = "run oncebitten setup, or add the oncebitten-gate hook to .pre-commit-config.yaml (docs/gate.md), \
                then run pre-commit install --hook-type pre-push \
                (with prek: prek install --hook-type pre-push)";
+    if let Ok(PushStep::Present(hook)) = setup::plan_push(inputs, repo, false) {
+        if setup::calls_gate(&hook) {
+            return ok(check, "not needed: the git hook runs the gate itself");
+        }
+    }
     let path = repo.join(PRE_COMMIT_CONFIG);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return fail(check, format!("no {PRE_COMMIT_CONFIG}"), fix);
@@ -321,7 +334,7 @@ fn pre_commit_config(repo: &Path) -> Line {
 /// Warns rather than fails: a CI checkout has no git hook, and `gate pr` is the guarantee.
 fn git_push_hook(inputs: &Inputs, repo: &Path) -> Line {
     let check = "git pre-push";
-    match setup::plan_push(inputs, repo) {
+    match setup::plan_push(inputs, repo, false) {
         Ok(PushStep::Present(path)) => ok(
             check,
             format!("{} runs prek, pre-commit or the gate", path.display()),
@@ -426,7 +439,17 @@ fn effects(active: &[&Resolved]) -> String {
     }
 }
 
-fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) -> Vec<Line> {
+/// Whether the rule refuses a push when it cannot run.
+fn stops_pushes(entry: &Resolved) -> bool {
+    entry.rule.mode == Mode::Block && check::runs(entry, false)
+}
+
+fn rules_and_proofs(
+    inputs: &Inputs,
+    repo: &Path,
+    judge: &config::Judge,
+    runtime: Runtime,
+) -> Vec<Line> {
     let resolved = match rules::load(inputs, false) {
         Ok(resolved) => resolved,
         Err(Failure::Invalid(errors)) => {
@@ -462,7 +485,7 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) ->
             effects(&active)
         ),
     )];
-    let mut programs: Vec<(&str, &str)> = Vec::new();
+    let mut programs: Vec<(&str, &Resolved)> = Vec::new();
     let mut replay_needed = false;
     for entry in active {
         if !entry.rule.needs.is_empty() {
@@ -473,8 +496,12 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) ->
         }
         if let Check::Native { command } = &entry.rule.check {
             if let Some(program) = command.first() {
-                if !programs.iter().any(|(seen, _)| seen == program) {
-                    programs.push((program, &entry.id));
+                match programs.iter_mut().find(|(seen, _)| seen == program) {
+                    Some((_, first)) if stops_pushes(entry) && !stops_pushes(first) => {
+                        *first = entry;
+                    }
+                    Some(_) => {}
+                    None => programs.push((program, entry)),
                 }
             }
         }
@@ -493,12 +520,31 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) ->
             invalid => lines.push(warn(check, gate::describe(&entry.id, &invalid), fix)),
         }
     }
-    for (program, id) in programs {
+    for (program, entry) in programs {
         // A path such as ./scripts/lint lives in the repository, not on PATH.
         if program.contains(['/', '\\']) {
             continue;
         }
-        lines.push(tool(program, &format!("rule {id} runs it")));
+        let why = format!("rule {} runs it", entry.id);
+        lines.push(match native::find_program(program, repo) {
+            Some(found) => {
+                let place = match found.strip_prefix(repo) {
+                    Ok(inside) => inside.display().to_string(),
+                    Err(_) => "on PATH".to_owned(),
+                };
+                ok(program, format!("{place}; {why}"))
+            }
+            None if stops_pushes(entry) => fail(
+                program,
+                format!("{}; {why}, and refuses the push", native::missing()),
+                check::way_out(inputs, repo, entry),
+            ),
+            None => warn(
+                program,
+                format!("{}; {why}", native::missing()),
+                install_hint(program),
+            ),
+        });
     }
     if replay_needed && runtime == Runtime::Openshell {
         lines.push(tool(DOCKER, "replay builds its sandbox image with it"));
@@ -550,7 +596,7 @@ fn tool(program: &str, why: &str) -> Line {
     )
 }
 
-fn install_hint(program: &str) -> String {
+pub fn install_hint(program: &str) -> String {
     INSTALLERS
         .iter()
         .find(|(name, _)| *name == program)

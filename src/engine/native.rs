@@ -14,6 +14,16 @@ pub const FILES_PLACEHOLDER: &str = "{files}";
 /// Byte budget for one command line; cmd.exe, which runs `.cmd` shims, caps a line at 8,191 characters.
 pub const MAX_COMMAND_BYTES: usize = 6_000;
 
+/// Where a project keeps its own tools, tried after `PATH`.
+const PROJECT_BINS: [&str; 2] = [
+    if cfg!(windows) {
+        ".venv/Scripts"
+    } else {
+        ".venv/bin"
+    },
+    "node_modules/.bin",
+];
+
 // Bytes an argument adds to a command line beyond its own: a space and two quotes.
 const ARG_OVERHEAD: usize = 3;
 
@@ -116,11 +126,10 @@ pub fn run_matching(
     let Some((program, args)) = command.split_first() else {
         return Outcome::CouldNotRun("native command is empty".to_owned());
     };
-    let output = match Command::new(spawn_path(program))
-        .args(args)
-        .current_dir(cwd)
-        .output()
-    {
+    let Some(found) = find_program(program, cwd) else {
+        return Outcome::CouldNotRun(format!("{program}: {}", missing()));
+    };
+    let output = match Command::new(found).args(args).current_dir(cwd).output() {
         Ok(output) => output,
         Err(error) => return Outcome::CouldNotRun(format!("{program}: {error}")),
     };
@@ -176,24 +185,43 @@ pub fn spawn_path(program: &str) -> OsString {
     find_on_path(program).map_or_else(|| OsString::from(program), PathBuf::into_os_string)
 }
 
+/// What to spawn for `program` in the repository `repo`: a path as written, else
+/// the one on `PATH`, else the project's own in `.venv` or `node_modules`.
+pub fn find_program(program: &str, repo: &Path) -> Option<PathBuf> {
+    if program.contains(['/', '\\']) || find_on_path(program).is_some() {
+        return Some(PathBuf::from(spawn_path(program)));
+    }
+    resolve_in(program, &PROJECT_BINS.map(|dir| repo.join(dir)), &pathext())
+}
+
+/// Where `find_program` looked in vain.
+pub fn missing() -> String {
+    format!(
+        "not on PATH, in {} or in {}",
+        PROJECT_BINS[0], PROJECT_BINS[1]
+    )
+}
+
 /// Where `program` lives on `PATH`, trying each PATHEXT extension on Windows.
 pub fn find_on_path(program: &str) -> Option<PathBuf> {
     let dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|path| env::split_paths(&path).collect())
         .unwrap_or_default();
-    let pathext: Vec<String> = if !cfg!(windows) {
-        vec![String::new()]
-    } else {
-        match env::var("PATHEXT") {
-            Ok(value) => value
-                .split(';')
-                .filter(|ext| !ext.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            Err(_) => [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec(),
-        }
-    };
-    resolve_in(program, &dirs, &pathext)
+    resolve_in(program, &dirs, &pathext())
+}
+
+fn pathext() -> Vec<String> {
+    if !cfg!(windows) {
+        return vec![String::new()];
+    }
+    match env::var("PATHEXT") {
+        Ok(value) => value
+            .split(';')
+            .filter(|ext| !ext.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Err(_) => [".COM", ".EXE", ".BAT", ".CMD"].map(String::from).to_vec(),
+    }
 }
 
 fn finding(message: String) -> Finding {
