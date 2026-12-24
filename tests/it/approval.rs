@@ -592,3 +592,13 @@ fn a_person_adds_an_exception_at_a_terminal() {
     let said = at_terminal(&repo, &command, "y\n");
     assert!(file.exists(), "{said}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_yes_counts_in_a_repository_reached_through_a_link() {
+    let repo = utcnow_blocked();
+    let link = repo.root.path().join("link");
+    std::os::unix::fs::symlink(repo.project(), &link).unwrap();
+    let added = repo.run_with_yes_in(&link, &EXCEPT);
+    assert_eq!(code(&added), 0, "{}", both(&added));
+}
