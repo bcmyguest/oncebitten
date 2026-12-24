@@ -72,11 +72,32 @@ not caught: `time.time` imported under another name, as after `import time as t`
 ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."time.time".msg
 ```
 
-A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. One of them it can write down: `datetime.utcnow()` after `from datetime import datetime` is `datetime.datetime.utcnow()` after `import datetime`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for `object.property`, `eval`, `alert` and `debugger` (ESLint). oncebitten prints the setting and never writes it.
+A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. One of them it can write down: `datetime.utcnow()` after `from datetime import datetime` is `datetime.datetime.utcnow()` after `import datetime`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for imports, `object.property`, `name($$$)`, `new Name($$$)`, `$X as any`, `eval`, `alert` and `debugger` (ESLint). [`proposals linter`](#write-the-linters-own-setting) writes it.
 
 A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
+
+### Write the linter's own setting
+
+When your project has a linter that can express the rule, one setting there does the job of a pattern rule. `draft` then prints a second command:
+
+```sh
+oncebitten proposals linter <id>
+```
+
+1. It shows the change to the configuration file and asks. An agent cannot answer for you ([who can accept](#who-can-accept)).
+2. It writes the change and runs your linter on the bad and the fixed example, read as a file you already have. When the linter misses the bad one or flags the fixed one, the file goes back to what it was and you get the setting to paste.
+3. It says how many places the setting finds today. The linter fails on those until you fix or excuse them. When the linter also reads the rule's own bad example under `.oncebitten/`, it says so: add that directory to the paths your linter skips.
+
+| Linter | Files it edits | What it writes |
+|---|---|---|
+| ruff | `.ruff.toml`, `ruff.toml`, `pyproject.toml` with `[tool.ruff]` | `TID251` with an entry in `lint.flake8-tidy-imports.banned-api`, or `T201`, `S102`, `S307`, `E722`, in `extend-select` |
+| ESLint | `eslint.config.*` that exports a list, `defineConfig(…)` or `tseslint.config(…)` | one entry at the end with `no-restricted-properties`, `no-restricted-imports`, `no-restricted-syntax`, `no-eval`, `no-alert` or `no-debugger` |
+
+It writes nothing and prints the setting to paste when the file has another shape, when ESLint already has options for that rule (a second entry would replace them), when a ruff file that `extend`s another has no bans of its own, when the rule has `--paths` or `--ignore`, and when the linter is not installed. It installs nothing. It looks only at the root of the repository, and it does not know Biome or `.eslintrc`.
+
+The oncebitten rule stays in the queue. It adds two things to the setting: the agent hears of the mistake right after the edit, not in Cursor or opencode, and old places do not stop a push. It catches nothing that the linter misses, so where the linter runs in CI or a hook the setting is enough; `proposals reject <id>` drops the rule.
 
 ### JavaScript and TypeScript
 
@@ -160,6 +181,7 @@ A steer draft with `prompt` set triggers on the user's prompt and speaks when th
 oncebitten proposals list [--all] [--held]
 oncebitten proposals show <cluster-id>
 oncebitten proposals accept <cluster-id> [--deny]
+oncebitten proposals linter <cluster-id>
 oncebitten proposals reject <cluster-id> --reason <text>
 oncebitten proposals reject <cluster-id> --duplicate-of <other-cluster-id>
 ```
@@ -182,7 +204,7 @@ Exit 0 on success, 2 on any error.
 
 ## Who can accept
 
-An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, or add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)). `accept` exits 2 unless one of these holds:
+An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)), or write a linter setting with `proposals linter`. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
 - Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.

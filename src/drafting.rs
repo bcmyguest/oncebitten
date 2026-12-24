@@ -16,7 +16,7 @@ use crate::config::{self, Inputs};
 use crate::engine::astgrep::{self, Scanner};
 use crate::evidence;
 use crate::lifecycle;
-use crate::pattern_advice::{self, Import};
+use crate::pattern_advice::{self, Import, Setting};
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
@@ -465,7 +465,7 @@ fn explain_pattern(inputs: &Inputs, repo: &Path, request: &Request, draft: &Draf
                 shlex::try_quote(&works)?
             );
         }
-        let import = imported(inputs, repo, request, language, pattern);
+        let import = imported(inputs, repo, &examples(request), language, pattern);
         let other = pattern_advice::other_form(language, pattern, import.as_ref());
         if let Some((other, after)) = other.filter(|(other, _)| works(other)) {
             bail!(
@@ -494,12 +494,44 @@ fn quoted(text: &str) -> Result<String> {
 fn imported(
     inputs: &Inputs,
     repo: &Path,
-    request: &Request,
+    examples: &[&str],
     language: &str,
     pattern: &str,
 ) -> Option<Import> {
     let root = pattern_advice::imported_name(language, pattern)?;
-    import_of(inputs, repo, request, root)
+    import_of(inputs, repo, examples, root)
+}
+
+fn examples(request: &Request) -> Vec<&str> {
+    let examples = [&request.bad, &request.fixed].into_iter();
+    examples.chain(&request.clean).map(String::as_str).collect()
+}
+
+/// The linter settings that together cover `patterns`, and the import line that
+/// the examples `[bad, fixed]` lack. `None` when a pattern has no setting.
+pub fn linter_settings(
+    inputs: &Inputs,
+    repo: &Path,
+    language: &str,
+    patterns: &[String],
+    examples: [&str; 2],
+) -> Option<(Vec<Setting>, String)> {
+    let mut settings: Vec<Setting> = Vec::new();
+    let mut line = String::new();
+    for pattern in patterns {
+        let import = imported(inputs, repo, &examples, language, pattern);
+        let setting = pattern_advice::setting(language, pattern, import.as_ref())?;
+        if !settings.contains(&setting) {
+            settings.push(setting);
+        }
+        let root = pattern_advice::imported_name(language, pattern);
+        let bare = |root| pattern_advice::import_of(root, examples[0]).is_none();
+        if root.is_some_and(bare) && pattern_advice::named_in(pattern, examples[0]).is_some() {
+            let import = pattern_advice::import_line(pattern, import.as_ref())?;
+            line = format!("{import}\n");
+        }
+    }
+    (!settings.is_empty()).then_some((settings, line))
 }
 
 /// What the person should know about a code rule: where it looks, the files
@@ -532,7 +564,7 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
     notes.extend(family_notes(request, &files));
     let mut linters = Vec::new();
     for (index, pattern) in patterns.iter().enumerate() {
-        let import = imported(inputs, &repo, request, language, pattern);
+        let import = imported(inputs, &repo, &examples(request), language, pattern);
         if index == 0 {
             notes.extend(form_notes(request, language, pattern, import.as_ref()));
             if pattern_advice::imported_name(language, pattern).is_some() {
@@ -697,9 +729,8 @@ fn looks_nowhere(request: &Request, files: &[String]) -> Option<bool> {
 }
 
 /// How the examples, or else the repository's Python files, import `root`.
-fn import_of(inputs: &Inputs, repo: &Path, request: &Request, root: &str) -> Option<Import> {
-    let examples = [&request.bad, &request.fixed];
-    let mut examples = examples.into_iter().chain(&request.clean);
+fn import_of(inputs: &Inputs, repo: &Path, examples: &[&str], root: &str) -> Option<Import> {
+    let mut examples = examples.iter();
     if let Some(import) = examples.find_map(|text| pattern_advice::import_of(root, text)) {
         return Some(import);
     }
@@ -920,7 +951,7 @@ fn shell_event(command: &str) -> Result<String> {
     })?)
 }
 
-fn extension(language: &str) -> Result<&'static str> {
+pub fn extension(language: &str) -> Result<&'static str> {
     let wanted: SupportLang = language.parse().map_err(|_| {
         anyhow::anyhow!("cannot read `{language}`; use python, rust, javascript, typescript or tsx")
     })?;

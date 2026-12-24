@@ -31,6 +31,7 @@ pub mod init;
 pub mod intent;
 pub mod known;
 pub mod lifecycle;
+pub mod linter_setting;
 pub mod live;
 pub mod lockfile;
 pub mod lsp;

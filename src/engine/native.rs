@@ -214,6 +214,11 @@ pub fn find_program(program: &str, repo: &Path) -> Result<PathBuf, String> {
     if program.contains(['/', '\\']) || find_on_path(program).is_some() {
         return Ok(PathBuf::from(spawn_path(program)));
     }
+    find_in_project(program, repo).map_err(|why| format!("not on PATH, {why}"))
+}
+
+/// The project's own `program` in `.venv` or `node_modules`, unless a commit put it there.
+pub fn find_in_project(program: &str, repo: &Path) -> Result<PathBuf, String> {
     let mut committed = None;
     for dir in PROJECT_BINS {
         match resolve_in(program, &[repo.join(dir)], &pathext()) {
@@ -223,15 +228,8 @@ pub fn find_program(program: &str, repo: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(committed.map_or_else(
-        || {
-            format!(
-                "not on PATH, in {} or in {}",
-                PROJECT_BINS[0], PROJECT_BINS[1]
-            )
-        },
-        |dir| {
-            format!("not on PATH, and the one in {dir} is not run because git tracks files there")
-        },
+        || format!("in {} or in {}", PROJECT_BINS[0], PROJECT_BINS[1]),
+        |dir| format!("and the one in {dir} is not run because git tracks files there"),
     ))
 }
 
