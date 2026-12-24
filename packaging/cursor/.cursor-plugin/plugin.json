@@ -1,6 +1,6 @@
 {
   "name": "oncebitten",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Records corrections and repeated mistakes to draft rules from. With the command line installed, `oncebitten setup` adds the hook for rules that refuse a command.",
   "hooks": "./hooks/hooks.json"
 }
