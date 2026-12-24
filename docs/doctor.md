@@ -32,7 +32,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `hooks <host>` | | | printed only on a problem: a hook runs from more than one place (the plugin, the user file, the project file), so each event runs it more than once |
 | `hook version <host>` | | printed only on a problem: the Claude Code plugin, or a binary the user file's hooks name, is older than this command, or that binary does not run. Codex, Cursor, Copilot and pi record no plugin version, so their plugins are not checked | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |
-| `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | | the file is not a readable store, or a newer oncebitten wrote it |
+| `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | other accounts can read the file (Linux and macOS); the next capture sets mode 600 | the file is not a readable store, or a newer oncebitten wrote it |
 | `replay` | `sandbox.runtime` is `local`: replays run on this machine | | |
 | `openshell` | `sandbox.runtime` is `openshell` (or `--gateway` is given) and `openshell status` exits 0 | the CLI is not on `PATH`, or the gateway does not answer | |
 | `<program>` | the first word of an active `native` rule's `command` is on `PATH` | it is not | |

@@ -98,7 +98,7 @@ fn updated_baseline_lets_the_gate_pass() {
     let before = repo.run(&["gate", "pr", "--base", "main"], &[]);
 
     update(&repo);
-    repo.commit_all("baseline");
+    repo.land_on_main("baseline");
     let after = repo.run(&["gate", "pr", "--base", "main"], &[]);
 
     assert_eq!(code(&before), 1, "{}", both(&before));

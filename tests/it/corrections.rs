@@ -7,10 +7,6 @@ use oncebitten::corrections::cli::{self, Report};
 use oncebitten::corrections::shape::Edit;
 use oncebitten::corrections::{Kind, Scope};
 use oncebitten::evidence;
-use oncebitten::proof::Replayed;
-use oncebitten::proposals::Recorded;
-use oncebitten::replay::Verdict;
-use oncebitten::rule::Rule;
 use oncebitten::store::Store;
 use support::{code, stdout, FakeForge, Repo};
 
@@ -19,13 +15,6 @@ const LOAD: &str =
     "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).unwrap()\n}\n";
 const LOAD_FIXED: &str =
     "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).expect(\"config file\")\n}\n";
-
-fn not_run(_: &Rule) -> Replayed {
-    Replayed {
-        verdict: Verdict::CouldNotRun("no sandbox in tests".into()),
-        written: None,
-    }
-}
 
 fn inputs(repo: &Repo) -> Inputs {
     let home = repo.root.path().join("home");
@@ -47,7 +36,7 @@ fn inputs(repo: &Repo) -> Inputs {
 }
 
 fn run(repo: &Repo, scope: Scope, store: Option<&Store>) -> Report {
-    cli::run(&inputs(repo), &scope, store, &not_run, NOW).unwrap()
+    cli::run(&inputs(repo), &scope, store, NOW).unwrap()
 }
 
 fn range(base: &str) -> Scope {
@@ -290,15 +279,14 @@ fn a_consistent_rename_is_a_refactor_pattern_with_a_naming_theme() {
 }
 
 #[test]
-fn the_same_replaced_call_on_two_branches_queues_a_proposal() {
+fn the_same_replaced_call_on_two_branches_is_evidence_and_drafts_nothing() {
     let (repo, base) = branched("one");
     repo.write("src/load.rs", LOAD);
     repo.commit_all("feat: add load");
     repo.write("src/load.rs", LOAD_FIXED);
     repo.commit_all("fix lint");
     let store = Store::open_in_memory().unwrap();
-    let first = run(&repo, range(&base), Some(&store));
-    assert!(first.learned.iter().all(|l| l.queued.is_none()));
+    run(&repo, range(&base), Some(&store));
 
     repo.git(&["checkout", "-q", "-b", "two", &base]);
     repo.write(
@@ -319,12 +307,9 @@ fn the_same_replaced_call_on_two_branches_queues_a_proposal() {
         .find(|l| l.theme.text == "Avoid `.unwrap()`: a later commit replaced it.")
         .expect("the banned-call theme");
     assert_eq!(banned.sessions, 2);
-    assert!(
-        matches!(banned.queued, Some(Ok(Recorded::Proposed { .. }))),
-        "{:?}",
-        banned.queued
-    );
-    assert!(store.proposal(&banned.cluster).unwrap().is_some());
+    assert_eq!(banned.status, "candidate");
+    assert!(store.proposals().unwrap().is_empty());
+    assert!(!repo.project().join(".oncebitten/rules.local").exists());
 }
 
 #[test]
