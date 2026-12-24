@@ -464,10 +464,10 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     let active = active(&rules);
     let held = held_input(&input.event, &input.input, active.iter().copied());
     if has_boundaries(host) && !held.is_empty() {
-        let session = input
-            .session
-            .context("hook payload has no session id to hold a stop reminder for")?;
-        Store::open(&db_path(&inputs)?)?.hold_steer(&session, &held, now_millis()?)?;
+        // The other rules still answer when the store fails.
+        if let Err(error) = hold(&inputs, input.session.as_deref(), &held) {
+            eprintln!("oncebitten steer: stop reminder not held: {error:#}");
+        }
     }
     let decision = decide_input(&input.event, &input.input, active.iter().copied());
     let output = render(host, &input.event, &decision);
@@ -480,6 +480,11 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         fires::record(&inputs.vars, &inputs.cwd, &fired);
     }
     Ok(output)
+}
+
+fn hold(inputs: &Inputs, session: Option<&str>, rules: &[&str]) -> Result<()> {
+    let session = session.context("hook payload has no session id")?;
+    Store::open(&db_path(inputs)?)?.hold_steer(session, rules, now_millis()?)
 }
 
 /// Whether the steer hook is installed on the host's session-start and stop
