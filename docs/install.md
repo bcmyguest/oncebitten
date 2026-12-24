@@ -76,7 +76,7 @@ Draft rules in the background? [y/N]
 - `y` writes `background = true` under `[triage]` in [your own config file](configuration.md). Enter, or any other answer, writes `background = false`.
 - Nothing asks, and it stays off, with `--yes`, without a terminal, in an agent's shell, or when `claude` (the agent `triage.default` names) is not on `PATH`. The output then names the command that turns it on.
 - `oncebitten setup --learn on` or `--learn off` changes only this setting, at any time. With `--yes` as well, `setup` also installs. An agent's shell can turn it off and is refused `--learn on`.
-- A repository's `.oncebitten/config.toml` can turn it off there. It cannot turn it on: only your own file can.
+- A repository's `.oncebitten/config.toml` can turn it off there. It cannot turn it on, raise the number of runs or pick another agent: [only your own file can](configuration.md#what-a-project-file-may-not-set).
 - An upgrade from 0.10.0 or older changes nothing: if oncebitten has recorded anything on this machine, background learning stays on without a question, unless your config turned it off.
 - `oncebitten doctor` shows where it stands.
 

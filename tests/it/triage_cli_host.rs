@@ -540,6 +540,41 @@ fn the_days_runs_are_shared_between_repositories() {
 }
 
 #[test]
+fn a_repository_cannot_make_a_run_cost_more_or_ask_another_model() {
+    let repo = Repo::new();
+    write_user_config(&repo, "[triage]\nbackground = true\nmax_per_day = 1\n");
+    repo.write(
+        ".oncebitten/config.toml",
+        "[triage]\ndefault = \"claude:opus\"\nclaude = \"claude:opus\"\nmax_per_day = 500\n",
+    );
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let env = host.env();
+    let store = Store::open(&events_db(&repo)).unwrap();
+    queue_commands(&store, &repo.project(), &["cargo doc", "npm publish"]);
+
+    capture_prompt(&repo, &env, &repo.project());
+
+    assert_eq!(started(&store, &repo.project()), 1);
+    let deadline = Instant::now() + BACKGROUND_TIMEOUT;
+    while store.proposals().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "no background answer");
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    // By hand, over the day's budget: it runs, with the person's own model.
+    let id = &evidence::load(&store).unwrap()[0].id;
+    let by_hand = repo.run(&["triage", id], &env.pairs());
+    assert_eq!(code(&by_hand), 0, "{}", both(&by_hand));
+    assert_eq!(host.call_count(), 4);
+    for call in 0..4 {
+        let args = host.args_of(call);
+        assert!(args.iter().any(|arg| arg == "haiku"), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "opus"), "{args:?}");
+    }
+}
+
+#[test]
 fn a_repository_that_turned_background_triage_off_is_not_started_from_another() {
     let repo = Repo::new();
     write_user_config(&repo, BACKGROUND_ON);

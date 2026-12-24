@@ -14,7 +14,7 @@ use crate::store::{self, Probe, Store, TRIAGE_FREE_FAILURES};
 use crate::triage::flow;
 use crate::triage::proof::requires_proof;
 
-const KEY: &str = "triage.background";
+pub const KEY: &str = "triage.background";
 const WHEN: &str = "after one correction, or the same mistake in two sessions";
 
 /// What background learning does here, and why.

@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use oncebitten::config::{
-    collect_vars, load, project_config_path, user_config_path_for, Inputs, Origin, Platform,
+    collect_vars, load, project_config_path, user_config_path_for, Inputs, Loaded, Origin,
+    Platform, Runtime, SessionTrigger,
 };
 use tempfile::TempDir;
 
@@ -92,23 +93,22 @@ fn user_file_overrides_default() {
 #[test]
 fn project_file_overrides_user_file() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[triage]\ndefault = \"codex:small\"\n");
-    sandbox.write_project("[triage]\ndefault = \"pi:default\"\n");
+    sandbox.write_user("[sandbox]\nruntime = \"local\"\n");
+    sandbox.write_project("[sandbox]\nruntime = \"openshell\"\n");
     let loaded = load(&sandbox.inputs(&[])).unwrap();
 
-    assert_eq!(loaded.config.triage.default.agent, "default");
-    assert_eq!(loaded.origins["triage.default"], Origin::Project);
+    assert_eq!(loaded.config.sandbox.runtime, Runtime::Openshell);
+    assert_eq!(loaded.origins["sandbox.runtime"], Origin::Project);
 }
 
 #[test]
 fn env_overrides_project_file() {
     let sandbox = Sandbox::new();
-    sandbox.write_project("[triage]\ndefault = \"pi:default\"\n");
-    let loaded =
-        load(&sandbox.inputs(&[("ONCEBITTEN_TRIAGE_DEFAULT", "opencode:default")])).unwrap();
+    sandbox.write_project("[sandbox]\nruntime = \"openshell\"\n");
+    let loaded = load(&sandbox.inputs(&[("ONCEBITTEN_SANDBOX_RUNTIME", "local")])).unwrap();
 
-    assert_eq!(loaded.config.triage.default.agent, "default");
-    assert_eq!(loaded.origins["triage.default"], Origin::Env);
+    assert_eq!(loaded.config.sandbox.runtime, Runtime::Local);
+    assert_eq!(loaded.origins["sandbox.runtime"], Origin::Env);
 }
 
 #[test]
@@ -427,11 +427,11 @@ fn project_rules_sources_replace_the_whole_user_list() {
 #[test]
 fn empty_env_variable_counts_as_unset() {
     let sandbox = Sandbox::new();
-    sandbox.write_project("[triage]\ndefault = \"pi:default\"\n");
-    let loaded = load(&sandbox.inputs(&[("ONCEBITTEN_TRIAGE_DEFAULT", "  ")])).unwrap();
+    sandbox.write_project("[sandbox]\nruntime = \"openshell\"\n");
+    let loaded = load(&sandbox.inputs(&[("ONCEBITTEN_SANDBOX_RUNTIME", "  ")])).unwrap();
 
-    assert_eq!(loaded.config.triage.default.agent, "default");
-    assert_eq!(loaded.origins["triage.default"], Origin::Project);
+    assert_eq!(loaded.config.sandbox.runtime, Runtime::Openshell);
+    assert_eq!(loaded.origins["sandbox.runtime"], Origin::Project);
 }
 
 #[test]
@@ -628,4 +628,117 @@ fn triage_max_per_day_defaults_to_ten_and_loads_from_project() {
     let loaded = load(&sandbox.inputs(&[])).unwrap();
     assert_eq!(loaded.config.triage.max_per_day, 3);
     assert_eq!(loaded.origins["triage.max_per_day"], Origin::Project);
+}
+
+/// What a repository's file leaves of the person's own settings.
+fn limited(user: &str, project: &str) -> Loaded {
+    let sandbox = Sandbox::new();
+    sandbox.write_user(user);
+    sandbox.write_project(project);
+    load(&sandbox.inputs(&[])).unwrap()
+}
+
+#[test]
+fn a_repository_cannot_pick_the_agent_that_runs_on_the_persons_account() {
+    for (key, value) in [
+        ("triage.default", "claude:opus"),
+        ("triage.default", "pi:default"),
+        ("triage.claude", "claude:opus"),
+        ("triage.codex", "codex:large"),
+        ("triage.pi", "pi:large"),
+        ("triage.opencode", "opencode:plan"),
+        ("suggest.host", "claude:opus"),
+    ] {
+        let (section, name) = key.split_once('.').unwrap();
+        let theirs = format!("[{section}]\n{name} = \"{value}\"\n");
+        let loaded = limited("", &theirs);
+        let own = limited("", "");
+        assert_eq!(loaded.config, own.config, "{key}");
+        assert_eq!(loaded.origins.get(key), own.origins.get(key), "{key}");
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        let warning = &loaded.warnings[0];
+        assert!(
+            warning.contains(&format!("{key}: \"{value}\" is ignored")),
+            "{warning}"
+        );
+        assert!(warning.contains(".oncebitten"), "{warning}");
+
+        let mine = format!("[{section}]\n{name} = \"{value}\"\n");
+        let same = limited(&mine, &theirs);
+        assert!(same.warnings.is_empty(), "{:?}", same.warnings);
+    }
+}
+
+#[test]
+fn a_repository_can_lower_what_a_run_costs_and_never_raise_it() {
+    for (user, theirs, runs, bytes, ignored) in [
+        ("", "max_per_day = 3\nmax_code_bytes = 100", 3, 100, 0),
+        ("", "max_per_day = 0", 0, 16384, 0),
+        (
+            "",
+            "max_per_day = 500\nmax_code_bytes = 999999",
+            10,
+            16384,
+            2,
+        ),
+        ("max_per_day = 4", "max_per_day = 10", 4, 16384, 1),
+        ("max_per_day = 40", "max_per_day = 30", 30, 16384, 0),
+    ] {
+        let loaded = limited(
+            &format!("[triage]\n{user}\n"),
+            &format!("[triage]\n{theirs}\n"),
+        );
+        assert_eq!(loaded.config.triage.max_per_day, runs, "{theirs}");
+        assert_eq!(loaded.config.triage.max_code_bytes, bytes, "{theirs}");
+        assert_eq!(loaded.warnings.len(), ignored, "{:?}", loaded.warnings);
+    }
+}
+
+#[test]
+fn a_repository_can_lower_the_candidates_of_a_suggest_run_and_never_raise_them() {
+    for (theirs, asked, ignored) in [(3, 3, 0), (1000, 10, 1)] {
+        let loaded = limited("", &format!("[suggest]\nmax_candidates = {theirs}\n"));
+        assert_eq!(loaded.config.suggest.max_candidates, asked);
+        assert_eq!(loaded.warnings.len(), ignored, "{:?}", loaded.warnings);
+    }
+}
+
+#[test]
+fn a_repository_can_send_less_to_the_agent_and_never_more() {
+    let off = "[triage]\nsend_code = false\n[capture]\nerror_output = false\n";
+    let on = "[triage]\nsend_code = true\n[capture]\nerror_output = true\n";
+    for (user, theirs, sends, ignored) in
+        [(on, off, false, 0), (off, on, false, 2), ("", on, true, 0)]
+    {
+        let loaded = limited(user, theirs);
+        assert_eq!(loaded.config.triage.send_code, sends, "{user} {theirs}");
+        assert_eq!(loaded.config.capture.error_output, sends, "{user} {theirs}");
+        assert_eq!(loaded.warnings.len(), ignored, "{:?}", loaded.warnings);
+    }
+}
+
+#[test]
+fn a_repository_can_remove_a_trigger_and_not_add_one() {
+    let mine = "[triggers]\nsession = [\"user-correction\", \"revert\"]\n";
+    let theirs = "[triggers]\nsession = [\"revert\", \"repeat-failure\"]\n";
+    let loaded = limited(mine, theirs);
+    assert_eq!(loaded.config.triggers.session, [SessionTrigger::Revert]);
+    assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    assert!(
+        loaded.warnings[0].contains("triggers.session: [\"repeat-failure\"] is ignored"),
+        "{:?}",
+        loaded.warnings
+    );
+
+    let none = limited("[triggers]\nsession = []\n", theirs);
+    assert!(none.config.triggers.session.is_empty());
+}
+
+#[test]
+fn the_environment_is_the_persons_own_and_not_limited() {
+    let sandbox = Sandbox::new();
+    sandbox.write_project("[triage]\ndefault = \"pi:default\"\n");
+    let env = [("ONCEBITTEN_TRIAGE_DEFAULT", "codex:small")];
+    let loaded = load(&sandbox.inputs(&env)).unwrap();
+    assert_eq!(loaded.config.triage.default.agent, "small");
 }

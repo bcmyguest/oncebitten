@@ -102,7 +102,11 @@ fn an_install_from_before_the_question_keeps_learning() {
     let out = ran(repo.run(&["setup", "--yes"], &[]));
     assert!(out.contains(ON_LINE), "{out}");
     assert!(!user_config(&repo).exists());
-    assert!(ran(repo.run(&["config", "show"], &[])).contains("background = true"));
+    let shown = ran(repo.run(&["config", "show", "--origin"], &[]));
+    assert!(
+        shown.contains("background = true  # origin: kept by the upgrade\n"),
+        "{shown}"
+    );
     assert!(starts_a_run(&repo));
 }
 
@@ -215,6 +219,31 @@ fn doctor_shows_the_state() {
         "[triage]\nbackground = true\nmax_per_day = 0\n",
     );
     assert!(line(&[]).contains("off; triage.max_per_day is 0"));
+}
+
+#[test]
+fn doctor_and_config_show_name_what_a_repository_may_not_set() {
+    let repo = Repo::new();
+    write(&user_config(&repo), ON);
+    repo.write(
+        ".oncebitten/config.toml",
+        "[triage]\ndefault = \"claude:opus\"\nmax_per_day = 500\n",
+    );
+    let doctor = stdout(&repo.run(&["doctor"], &[]));
+    assert!(
+        doctor.contains("runs your own claude (haiku) on your account"),
+        "{doctor}"
+    );
+    assert!(doctor.contains("at most 10 runs a day"), "{doctor}");
+    let shown = repo.run(&["config", "show"], &[]);
+    let warned = String::from_utf8_lossy(&shown.stderr).into_owned();
+    for part in [
+        "triage.default: \"claude:opus\" is ignored",
+        "triage.max_per_day: 500 is ignored",
+    ] {
+        assert!(doctor.contains(part), "{part}: {doctor}");
+        assert!(warned.contains(part), "{part}: {warned}");
+    }
 }
 
 #[cfg(unix)]

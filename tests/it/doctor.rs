@@ -120,6 +120,13 @@ mod cli {
         repo
     }
 
+    /// The person's own config; a repository's cannot name a triage host.
+    fn user_config(repo: &Repo, text: &str) {
+        let dir = repo.root.path().join("xdg-config/oncebitten");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), text).unwrap();
+    }
+
     /// Puts the real git on the doctor's PATH.
     fn with_git(repo: &Repo) {
         fake(
@@ -993,8 +1000,8 @@ mod cli {
     #[test]
     fn a_configured_triage_host_that_is_missing_warns() {
         let repo = healthy();
-        repo.write(
-            ".oncebitten/config.toml",
+        user_config(
+            &repo,
             "[triage]\ndefault = \"codex:default\"\nopencode = \"opencode:plan\"\n",
         );
 
@@ -1019,10 +1026,7 @@ mod cli {
     #[test]
     fn a_configured_triage_host_on_path_passes() {
         let repo = healthy();
-        repo.write(
-            ".oncebitten/config.toml",
-            "[triage]\ndefault = \"claude:haiku\"\n",
-        );
+        user_config(&repo, "[triage]\ndefault = \"claude:haiku\"\n");
         fake(&repo, "claude", "exit 0");
 
         let out = stdout(&doctor(&repo));

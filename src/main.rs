@@ -3181,7 +3181,12 @@ fn run_config(action: ConfigAction) -> Result<()> {
             for warning in &loaded.warnings {
                 eprintln!("warning: {warning}");
             }
-            loaded.config.triage.background = learning::allowed_at(&inputs, &loaded)?;
+            let on = learning::allowed_at(&inputs, &loaded)?;
+            if on && loaded.user_background.is_none() {
+                let kept = config::Origin::Upgrade;
+                loaded.origins.insert(learning::KEY.to_owned(), kept);
+            }
+            loaded.config.triage.background = on;
             print!("{}", config::render(&loaded, origin)?);
         }
         ConfigAction::Path => {
