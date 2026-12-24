@@ -22,7 +22,8 @@ const BAD: &str = "npm install react";
 
 /// Where the rules that apply everywhere live.
 fn folder(repo: &Repo) -> PathBuf {
-    repo.root.path().join("xdg-config/oncebitten/rules")
+    let config = repo.root.path().join("xdg-config");
+    config.join("oncebitten").join("rules")
 }
 
 /// A directory beside the repository, outside git.
@@ -634,10 +635,12 @@ fn remove_leaves_them_and_names_them() {
         "{said}"
     );
     assert!(said.contains(ID), "{said}");
-    let command = format!("rm -r '{}'", folder(&repo).parent().unwrap().display());
-    if cfg!(unix) {
-        assert!(said.contains(&command), "{said}");
-    }
+    let delete = match cfg!(windows) {
+        true => "Remove-Item -Recurse -LiteralPath",
+        false => "rm -r",
+    };
+    let command = format!("{delete} '{}'", folder(&repo).parent().unwrap().display());
+    assert!(said.contains(&command), "{said}");
     assert!(folder(&repo)
         .join("never-run-npm-install/rule.toml")
         .is_file());
