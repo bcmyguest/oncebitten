@@ -70,7 +70,7 @@ pub fn plan(inputs: &Inputs, root: &Path) -> Result<Plan> {
     };
     if host != Host::Claude {
         bail!(
-            "`{}` cannot be started without tools, and these comments are untrusted; to use Claude Code, set `host = \"claude:haiku\"` under `[suggest]` in the config",
+            "`{}` cannot be started without tools, and these comments are untrusted; to use Claude Code, set `host = \"claude:haiku\"` under `[suggest]` in your own config file (`oncebitten config path` names it)",
             host.as_str()
         );
     }

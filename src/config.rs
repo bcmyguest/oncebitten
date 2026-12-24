@@ -70,6 +70,13 @@ const DEFAULT_EMBEDDED_PHRASES: &[&str] = &[
     "broke",
     "no longer",
 ];
+/// Limited like every `triage` key: see `on_the_persons_account`.
+const LIMITED_KEYS: &[&str] = &[
+    "capture.error_output",
+    "suggest.host",
+    "suggest.max_candidates",
+    "triggers.session",
+];
 const PATH_VARS: &[&str] = &[
     "HOME",
     "USERPROFILE",
@@ -540,6 +547,8 @@ pub enum Origin {
     Project,
     User,
     Default,
+    /// Not in any file: a store from before 0.11.0 keeps background learning on.
+    Upgrade,
 }
 
 impl fmt::Display for Origin {
@@ -549,6 +558,7 @@ impl fmt::Display for Origin {
             Origin::Project => "project",
             Origin::User => "user",
             Origin::Default => "default",
+            Origin::Upgrade => "kept by the upgrade",
         };
         f.write_str(name)
     }
@@ -778,17 +788,25 @@ fn load_from(inputs: &Inputs, paths: ConfigPaths, skip_unknown_examples: bool) -
             .and_then(|triage| triage.get("background")?.as_bool());
         merge(&mut merged, &table, Origin::User);
     }
+    let mut warnings = Vec::new();
     if let Some(path) = &paths.project {
         if let Some(table) = read_layer(path, unknown)? {
-            merge(&mut merged, &table, Origin::Project);
+            for ignored in merge_project(&mut merged, &table) {
+                warnings.push(format!(
+                    "{}: {ignored} is ignored; a repository may only lower what runs on your account. To use it, set it in {}",
+                    path.display(),
+                    paths.user.display()
+                ));
+            }
         }
     }
     let env = env_table(&inputs.vars);
     check(&env).context("invalid ONCEBITTEN_* environment variables")?;
     merge(&mut merged, &env, Origin::Env);
-    let warnings = unknown_env_vars(&inputs.vars)
-        .map(|name| format!("unknown environment variable {name} is ignored"))
-        .collect();
+    warnings.extend(
+        unknown_env_vars(&inputs.vars)
+            .map(|name| format!("unknown environment variable {name} is ignored")),
+    );
 
     let mut table = toml::Table::new();
     let mut origins = BTreeMap::new();
@@ -930,6 +948,65 @@ fn merge(
     flatten("", table, &mut leaves);
     for (key, value) in leaves {
         merged.insert(key, (value, origin));
+    }
+}
+
+/// Merges a repository's table and returns the values it may not set.
+fn merge_project(
+    merged: &mut BTreeMap<String, (toml::Value, Origin)>,
+    table: &toml::Table,
+) -> Vec<String> {
+    let mut leaves = Vec::new();
+    flatten("", table, &mut leaves);
+    let mut ignored = Vec::new();
+    for (key, theirs) in leaves {
+        if !on_the_persons_account(&key) {
+            merged.insert(key, (theirs, Origin::Project));
+            continue;
+        }
+        let own = merged.get(&key).map(|(value, _)| value.clone());
+        let kept = lowered(own.as_ref(), &theirs);
+        if kept.as_ref() != Some(&theirs) {
+            ignored.push(format!("{key}: {}", excess(kept.as_ref(), &theirs)));
+            if kept == own {
+                continue;
+            }
+        }
+        if let Some(kept) = kept {
+            merged.insert(key, (kept, Origin::Project));
+        }
+    }
+    ignored
+}
+
+/// Keys that decide which agent runs on the person's account, how often and on
+/// what. A new `triage` key counts until someone decides otherwise.
+fn on_the_persons_account(key: &str) -> bool {
+    key.starts_with("triage.") || LIMITED_KEYS.contains(&key)
+}
+
+/// `theirs` as far as it only takes away from `own`; else `own`.
+fn lowered(own: Option<&toml::Value>, theirs: &toml::Value) -> Option<toml::Value> {
+    use toml::Value::{Array, Boolean, Integer};
+    match (own?, theirs) {
+        (Boolean(own), Boolean(theirs)) => Some(Boolean(*own && *theirs)),
+        (Integer(own), Integer(theirs)) => Some(Integer(*own.min(theirs))),
+        (Array(own), Array(theirs)) => {
+            let both = theirs.iter().filter(|item| own.contains(item));
+            Some(Array(both.cloned().collect()))
+        }
+        (own, _) => Some(own.clone()),
+    }
+}
+
+/// What `theirs` holds beyond `kept`: a list's extra entries, else the value.
+fn excess(kept: Option<&toml::Value>, theirs: &toml::Value) -> toml::Value {
+    match (kept, theirs) {
+        (Some(toml::Value::Array(kept)), toml::Value::Array(theirs)) => {
+            let extra = theirs.iter().filter(|item| !kept.contains(item));
+            toml::Value::Array(extra.cloned().collect())
+        }
+        _ => theirs.clone(),
     }
 }
 

@@ -19,22 +19,36 @@ Unknown keys and invalid values fail the load. The error names the file, or the 
 
 The home directory is `HOME`. On Windows, which sets no `HOME` by default, it falls back to `USERPROFILE`, then to `HOMEDRIVE` plus `HOMEPATH`. `oncebitten hooks` uses it for user scope. On Windows the user config lives under `APPDATA` and the event database under `LOCALAPPDATA`; when either is unset or relative, the home directory's `AppData\Roaming` or `AppData\Local` is used instead.
 
-`oncebitten config show --origin` prints the merged result and tags each key with its layer. `oncebitten config path` prints the user file and the project file it reads.
+### What a project file may not set
+
+A project file comes with a repository, and background runs spend your account. From 0.11.0 a project file can lower what runs there, never raise it or pick the agent:
+
+| Key | From a project file |
+| --- | --- |
+| `triage.background` | `false` counts, `true` does not |
+| `triage.max_per_day`, `triage.max_code_bytes`, `suggest.max_candidates` | only a lower number counts |
+| `triage.send_code`, `capture.error_output` | `false` counts; `true` does not turn it on again after your `false` |
+| `triggers.session` | can remove a trigger, not add one that you removed |
+| `triage.default`, `triage.claude`, `triage.codex`, `triage.pi`, `triage.opencode`, `suggest.host` | ignored |
+
+This also holds for commands you run by hand, such as `oncebitten triage <id>` and `oncebitten suggest`: they run on the same account. Set these keys in your user file, or use the environment variable or `--host` where there is one. `oncebitten config show` (on stderr) and `oncebitten doctor` name each value they ignore. The load does not fail.
+
+`oncebitten config show --origin` prints the merged result and tags each key with its layer. `kept by the upgrade` marks a `triage.background` that no file sets and an [older install](install.md#background-learning) keeps on. `oncebitten config path` prints the user file and the project file it reads.
 
 ## Settings
 
 | Key | Env variable | Default | Effect |
 | --- | --- | --- | --- |
 | `forge` | none (TOML only) | unset | Forge CLI for pull requests: `github` (`gh`), `gitlab` (`glab`) or `azure` (`az repos`). Unset, oncebitten picks one from the `origin` remote host: `github.com` is GitHub; `gitlab.com` or a host containing `gitlab` is GitLab; `dev.azure.com` or `*.visualstudio.com` is Azure DevOps. An unknown host with no `forge` is an error that names this key. Other values are rejected. |
-| `triage.default` | `ONCEBITTEN_TRIAGE_DEFAULT` | `claude:haiku` | Host and agent for triage. |
-| `triage.claude`, `triage.codex`, `triage.pi`, `triage.opencode` | `ONCEBITTEN_TRIAGE_CLAUDE`, `_CODEX`, `_PI`, `_OPENCODE` | unset | Triage target for that host. The value must name the same host as the key. Background triage asks the capturing host through this target when set. |
+| `triage.default` | `ONCEBITTEN_TRIAGE_DEFAULT` | `claude:haiku` | Host and agent for triage. A project file [cannot set it](#what-a-project-file-may-not-set). |
+| `triage.claude`, `triage.codex`, `triage.pi`, `triage.opencode` | `ONCEBITTEN_TRIAGE_CLAUDE`, `_CODEX`, `_PI`, `_OPENCODE` | unset | Triage target for that host. A project file [cannot set it](#what-a-project-file-may-not-set). The value must name the same host as the key. Background triage asks the capturing host through this target when set. |
 | `triage.send_code` | none (TOML only) | `true` | Sends the code hunks that a session changed to the triage host, and requires an ast-grep or native draft's `bad` fixture to quote a consecutive run of one hunk's post-image that includes a substantive (not blank, not lone-brace) added line. Diff drafts are exempt. Off leaves out the hunks only: the prompt still holds short tool-call summaries, which can include commands. Code hunks go to the configured triage host, and the user is responsible for that host's data handling. See [triage.md](triage.md#code-hunks). |
 | `triage.max_code_bytes` | none (TOML only) | `16384` | Byte cap on the code hunks in a triage prompt. Must be at least 1 while `send_code` is on. |
 | `triage.background` | none (TOML only) | `false` (`true` up to 0.10.0) | `capture` starts triage in the background when a cluster reaches its threshold. `oncebitten setup` asks, and `setup --learn on\|off` writes it. Only your user file can turn it on; a project file can turn it off. Without a value, an install that recorded events before 0.11.0 keeps it on. See [install.md](install.md#background-learning). |
-| `triage.max_per_day` | none (TOML only) | `10` | Triage runs per local calendar day. Each background run spends one; a failed background run gives its slot back, except past the day's first 3 failures; `capture` records `skipped: budget` and starts nothing once the day's runs reach the cap. Manual `triage <id>` still runs and warns on stderr. Must be a whole number; `0` skips every background run. See [triage.md](triage.md#daily-budget). |
-| `suggest.host` | none (TOML only) | unset | Host and agent for `oncebitten suggest`, as `<host>:<agent>`; `claude` or `codex`. Unset uses the triage target. See [suggest.md](suggest.md). |
+| `triage.max_per_day` | none (TOML only) | `10` | Triage runs per local calendar day. Each background run spends one; a failed background run gives its slot back, except past the day's first 3 failures; `capture` records `skipped: budget` and starts nothing once the day's runs reach the cap. Manual `triage <id>` still runs and warns on stderr. A project file can only [lower it](#what-a-project-file-may-not-set). Must be a whole number; `0` skips every background run. See [triage.md](triage.md#daily-budget). |
+| `suggest.host` | none (TOML only) | unset | Host and agent for `oncebitten suggest`, as `<host>:<agent>`; `claude` or `codex`. Unset uses the triage target. A project file [cannot set it](#what-a-project-file-may-not-set). See [suggest.md](suggest.md). |
 | `suggest.fixes` | none (TOML only) | `false` | Lets `suggest --fixes` send merged fix pull requests to the host, once a week. See [suggest.md](suggest.md#learn-from-merged-fixes). |
-| `suggest.max_candidates` | none (TOML only) | `10` | Candidates one `suggest` run asks for and queues, at most. Must be at least 1. |
+| `suggest.max_candidates` | none (TOML only) | `10` | Candidates one `suggest` run asks for and queues, at most. Must be at least 1. A project file can only [lower it](#what-a-project-file-may-not-set). |
 | `suggest.guidance` | none (TOML only) | `AGENTS.md`, `AGENTS.local.md`, `CLAUDE.md`, `.ai-collab/memory/*.md` | Repo-relative guidance files `suggest` puts in its prompt; a `*` matches file names in one directory. Blank entries fail the load. |
 | `triggers.session` | `ONCEBITTEN_TRIGGERS_SESSION` | `user-correction`, `test-fail-then-pass`, `repeat-failure`, `revert` | Session signals that start background triage. A cluster whose class has no entry here starts nothing; the cluster stays captured. `tool-failure` clusters use the `repeat-failure` entry. An empty list turns background triage off. Other values are rejected. |
 | `capture.correction_phrases` | none (TOML only) | the built-in list in `src/signal.rs` | Replaces the correction lexicon that `user-correction` matches. Must list at least one phrase. Blank phrases fail the load. |
@@ -66,7 +80,7 @@ A triage target has the form `<host>:<agent>`. The host is `claude`, `codex`, `p
 forge = "github"
 
 [triage]
-default = "pi:default"
+max_per_day = 5
 
 [triggers]
 gate = ["pr-create"]

@@ -43,7 +43,7 @@ What has run for real, as of 2026-11-16:
 | opencode | Fake-host tests only. |
 | Windows | CI runs `oncebitten triage` and background triage against a fake host installed as `claude.cmd` on `PATH`, with the prompt on stdin (`tests/it/triage_cli_host.rs`). No real host has run on Windows. |
 
-The model comes from the target: `triage.default` or `triage.<host>` in configuration (`<host>:<agent>`). `default` as the agent omits the model flag.
+The model comes from the target: `triage.default` or `triage.<host>` in your own configuration, not the project file (`<host>:<agent>`). `default` as the agent omits the model flag.
 
 ## Steer drafts
 
@@ -115,7 +115,7 @@ A skipped cluster gets one row and waits. The next `capture` in any repository, 
 
 ### Sharing the day between repositories
 
-The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster seen in the most sessions, then to the newest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs (see [configuration.md](configuration.md)).
+The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster seen in the most sessions, then to the newest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs, and [can only lower](configuration.md#what-a-project-file-may-not-set) what you allow.
 
 A linked git worktree counts as part of its main repository. Its clusters are triaged in the main checkout, with that checkout's rules and configuration, and the draft is written there. An accepted local rule applies in the main checkout and its worktrees (see [rules.md](rules.md#local-rules)). `capture` stores the worktree's main checkout, so the queue survives when the worktree is deleted; worktrees deleted before this was stored stay without a repository. A submodule is its own repository, and so is a worktree of a bare repository.
 

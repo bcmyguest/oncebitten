@@ -18,7 +18,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 
 | Check | ok | warn | fail |
 |---|---|---|---|
-| `config` | the layered configuration loads | a configuration warning | the configuration does not load |
+| `config` | the layered configuration loads | a configuration warning: an unknown `ONCEBITTEN_*` variable, or a value in the project file that [only your own file may set](configuration.md#what-a-project-file-may-not-set) | the configuration does not load |
 | `pre-commit` | `pre-commit --version` reports 3.2.0 or later, else `prek --version` reports 0.1.5 or later, else `uvx` is on `PATH`, else the git hook runs the gate itself | | none of these holds |
 | `gate config` | `.pre-commit-config.yaml` lists `oncebitten-gate`, `oncebitten-gate-system` or `oncebitten-gate-python`, or a hook whose `entry:` runs `oncebitten gate` (for example `cargo run -q --bin oncebitten -- gate pre-push`), or the git hook on this machine runs the gate itself | | no file, or neither a published id nor a gate entry |
 | `git pre-push` | the `pre-push` hook git runs here calls `oncebitten gate`, itself or in the `pre-push.legacy` that prek and pre-commit run, or calls prek or pre-commit and their config holds the gate, judged by the lines that are not comments, and on Linux and macOS is executable (git ignores it otherwise); `core.hooksPath` and linked worktrees are followed. A husky or lefthook hook that runs the gate from its own config gets the warning too | there is no such hook, so pushes from this machine are not checked; the fix is the command to run or the line to add. Not a failure, because a CI checkout has no git hook | |

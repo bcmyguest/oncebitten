@@ -446,10 +446,13 @@ mod draft {
     #[test]
     fn a_host_that_cannot_run_without_tools_is_refused() {
         let setup = setup(ONE_RULE, json!([]));
-        setup.repo.write(
-            ".oncebitten/config.toml",
-            "[reviews]\nagents = [\"coderabbit\"]\n[suggest]\nhost = \"codex:default\"\n",
-        );
+        let user = setup.repo.root.path().join("xdg-config/oncebitten");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            user.join("config.toml"),
+            "[suggest]\nhost = \"codex:default\"\n",
+        )
+        .unwrap();
         let output = setup.run(&["review-agent", "--draft", "--yes"]);
         assert_eq!(code(&output), 2);
         assert!(both(&output).contains("cannot be started without tools"));

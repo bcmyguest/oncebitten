@@ -30,7 +30,7 @@ fn show_prints_merged_toml_with_origins() {
     fs::create_dir_all(repo.join(".oncebitten")).unwrap();
     fs::write(
         repo.join(".oncebitten/config.toml"),
-        "[triage]\ndefault = \"pi:default\"\n",
+        "[triage]\nmax_per_day = 3\n",
     )
     .unwrap();
 
@@ -41,10 +41,7 @@ fn show_prints_merged_toml_with_origins() {
         &[("ONCEBITTEN_SANDBOX_RUNTIME", "openshell")],
     );
 
-    assert!(
-        out.contains("default = \"pi:default\"  # origin: project"),
-        "{out}"
-    );
+    assert!(out.contains("max_per_day = 3  # origin: project"), "{out}");
     assert!(
         out.contains("runtime = \"openshell\"  # origin: env"),
         "{out}"
