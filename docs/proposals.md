@@ -26,6 +26,7 @@ oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
 | `code` and `command`: `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
 | `code` and `command`: `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
+| `command --everywhere` | Apply the rule in every directory you work in, not in this repository only (from 0.12.0); see [Rules for every directory](rules.md#rules-for-every-directory). A draft without it says how to add it, and prints the whole command when your sentence sounds like all your projects |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake |

@@ -104,6 +104,9 @@ pub fn deliver(
         .dir
         .clone()
         .context("the proposal names no rule directory")?;
+    if proposals::is_everywhere(&row, inputs) {
+        bail!("`{id}` is your own rule for every directory; to share it, draft it without --everywhere in the repository that should have it");
+    }
     let repo = PathBuf::from(&row.repo);
     let mut rule =
         rule::load_rule(&dir).with_context(|| format!("loading the rule at {}", dir.display()))?;

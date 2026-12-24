@@ -70,6 +70,7 @@ pub fn request(inputs: &Inputs, asked: Asked) -> Result<Request> {
         .iter()
         .find(|path| !is_changed.is_match(path) && !is_needed.is_match(path));
     Ok(Request {
+        everywhere: false,
         sentence: asked.sentence,
         fixed: format!("{bad}\n{needed}"),
         bad,

@@ -7,6 +7,8 @@ use crate::rule::{load_rule, Check, Rule, Trigger};
 
 const EXAMPLES_SOURCE: &str = "examples";
 const LOCAL_SOURCE: &str = "local";
+pub const EVERYWHERE_SOURCE: &str = "everywhere";
+pub const EVERYWHERE_PREFIX: &str = "everywhere/";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layers {
@@ -22,6 +24,8 @@ pub enum Layer {
     Project,
     Source(String),
     Example,
+    /// A person's own, for every directory; no other layer replaces it.
+    Everywhere,
 }
 
 impl Layer {
@@ -31,6 +35,7 @@ impl Layer {
             Layer::Project => "project",
             Layer::Source(name) => name,
             Layer::Example => EXAMPLES_SOURCE,
+            Layer::Everywhere => EVERYWHERE_SOURCE,
         }
     }
 }
@@ -53,6 +58,30 @@ pub fn resolve_skipping_broken(
     layers: &Layers,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Vec<anyhow::Error>> {
     resolve_with(layers, None, true)
+}
+
+/// The rules in `dir` that apply everywhere, and what is wrong with the others.
+/// They resolve apart from the layers of a repository, so nothing there touches them.
+pub fn resolve_everywhere(dir: &Path) -> (Vec<Resolved>, Vec<anyhow::Error>) {
+    if !dir.exists() {
+        return (Vec::new(), Vec::new());
+    }
+    let (loaded, mut errors) = load_dir(dir);
+    let (rules, others): (Vec<Rule>, Vec<Rule>) = loaded
+        .into_iter()
+        .partition(|rule| matches!(rule.check, Check::Steer(_)));
+    errors.extend(others.iter().map(|rule| {
+        anyhow!(
+            "{}: only a rule about commands, tool calls or prompts applies everywhere; put this one in a repository",
+            rule.file.display()
+        )
+    }));
+    let rules = rules.into_iter().map(|rule| Resolved {
+        id: format!("{EVERYWHERE_SOURCE}/{}", rule.id),
+        layer: Layer::Everywhere,
+        rule,
+    });
+    (rules.collect(), errors)
 }
 
 /// `main_local` is the local layer of the main checkout, given in a linked
@@ -105,7 +134,7 @@ pub fn resolve_with(
             rule,
         })
         .collect();
-    let skipped = if skip_broken {
+    let mut skipped = if skip_broken {
         broken
     } else {
         errors = broken;
@@ -156,14 +185,24 @@ pub fn resolve_with(
         let Some(overrides) = &rule.overrides else {
             continue;
         };
-        if !candidates.iter().any(|c| c.id == overrides.target) {
-            errors.push(anyhow!(
-                "{}: overrides `{}`, which names no source or example rule",
-                rule.file.display(),
-                overrides.target
-            ));
+        let why = if overrides.target.starts_with(EVERYWHERE_PREFIX) {
+            "a person's own rule for every directory; a repository cannot change it, so it still applies"
+        } else if !candidates.iter().any(|c| c.id == overrides.target) {
+            "which names no source or example rule"
+        } else {
+            replaced.insert(overrides.target.clone());
+            continue;
+        };
+        let error = anyhow!(
+            "{}: overrides `{}`, {why}",
+            rule.file.display(),
+            overrides.target
+        );
+        // The target may lie in a source that did not load; the rule itself is sound.
+        match skip_broken {
+            true => skipped.push(error),
+            false => errors.push(error),
         }
-        replaced.insert(overrides.target.clone());
     }
     for rule in &project {
         let target = rule.overrides.as_ref().map(|o| o.target.as_str());

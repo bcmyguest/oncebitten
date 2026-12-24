@@ -26,7 +26,7 @@ use crate::lifecycle;
 use crate::linter_setting::{self, Edit, Plan};
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
-use crate::registry::Resolved;
+use crate::registry::{Layer, Resolved};
 use crate::replay::{host, CheckKind};
 use crate::rule::{self, fixture, Check, Effect, Rule, Status, Trigger};
 use crate::rules;
@@ -175,7 +175,7 @@ pub fn review(
             continue;
         };
         let replaces = replaced(&store, inputs, &row, deny)?;
-        let shown = preview(&row, deny, replaces.as_deref())?;
+        let shown = preview(inputs, &row, deny, replaces.as_deref())?;
         let grant = Grant {
             dir_sha256: proof::dir_hash(dir)?,
             deny,
@@ -286,7 +286,12 @@ impl Change {
         let mut lines = vec![
             format!("Turn this rule off ({})?", off.verb()),
             format!("{}: {}", rule.id, one_line(&rule.rule.description)),
-            format!("it now {}", effect_text(&rule.rule, false)),
+            match rule.layer {
+                Layer::Everywhere => {
+                    format!("it now {}, everywhere", effect_text(&rule.rule, false))
+                }
+                _ => format!("it now {}", effect_text(&rule.rule, false)),
+            },
             looks_for(&rule.rule)?,
         ];
         lines.extend(no_longer_caught(&rule.rule)?);
@@ -567,7 +572,12 @@ pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
 
 /// What a person needs to judge a rule: its sentence, its two examples and
 /// what it already finds here, and what [`replaced`] says.
-pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<String> {
+pub fn preview(
+    inputs: &Inputs,
+    row: &ProposalRow,
+    deny: bool,
+    replaces: Option<&str>,
+) -> Result<String> {
     let dir = row
         .dir
         .as_deref()
@@ -591,6 +601,7 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
     if let Check::Diff { .. } = &rule.check {
         lines.insert(2, looks_for(&rule)?);
     }
+    lines.splice(2..2, reach(inputs, row, &rule));
     if let Some(old) = replaces {
         lines.insert(2, old.to_owned());
     }
@@ -603,6 +614,29 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
         lines.push(format!("not proven: {why}"));
     }
     Ok(visible(&lines.join("\n")))
+}
+
+/// Where a drafted rule about commands applies; nothing for another rule.
+pub fn reach(inputs: &Inputs, row: &ProposalRow, rule: &Rule) -> Option<String> {
+    if proposals::is_everywhere(row, inputs) {
+        return Some("applies: everywhere, in every directory you work in".to_owned());
+    }
+    let Check::Steer(steer) = &rule.check else {
+        return None;
+    };
+    matches!(
+        steer.trigger,
+        Trigger::Tool {
+            command: Some(_),
+            ..
+        }
+    )
+    .then(|| {
+        format!(
+            "applies: in {} only; to have it everywhere, draft it again with --everywhere",
+            row.repo
+        )
+    })
 }
 
 /// `text` with every character replaced that could hide or reorder another line of a question.
@@ -633,7 +667,7 @@ pub fn replaced(
         cwd: PathBuf::from(&row.repo),
         vars: inputs.vars.clone(),
     };
-    let loaded = rules::load(&in_repo, false).map_err(proposals::failure_error)?;
+    let loaded = rules::beside(&in_repo, &id).map_err(proposals::failure_error)?;
     let found = loaded.into_iter().find(|entry| entry.id == id);
     let Some(old) = found.filter(|entry| entry.rule.status == Status::Active) else {
         return Ok(Some(format!("replaces: {id}, which is not on any more")));

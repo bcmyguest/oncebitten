@@ -62,10 +62,12 @@ pub fn here(store: &Store, inputs: &Inputs) -> Result<Vec<RuleFires>> {
         return Ok(Vec::new());
     };
     let counted = store.fires(&repo_key(&config::main_repo(&repo)))?;
-    let (rules, _) = rules::load_skipping_broken(inputs)
+    let (own, _) = rules::load_skipping_broken(inputs)
         .map_err(|failure| anyhow!("cannot load rules: {failure:?}"))?;
-    Ok(rules
+    let (everywhere, _) = rules::everywhere(&inputs.vars);
+    Ok(everywhere
         .into_iter()
+        .chain(own)
         .filter(|resolved| resolved.rule.status == Status::Active)
         .map(|resolved| {
             let counted = counted.get(&resolved.id);
@@ -82,7 +84,7 @@ pub fn here(store: &Store, inputs: &Inputs) -> Result<Vec<RuleFires>> {
 /// `PROMOTE_FIRES` times. No store means none; it is never created here.
 pub fn promotable(inputs: &Inputs) -> Result<Vec<RuleFires>> {
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    if store::probe(&path)? != Probe::Current {
+    if config::repo_root(&inputs.cwd).is_none() || store::probe(&path)? != Probe::Current {
         return Ok(Vec::new());
     }
     let warns = warn_rules(inputs)?;

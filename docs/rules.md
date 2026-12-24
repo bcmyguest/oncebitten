@@ -70,12 +70,13 @@ Unknown keys fail the load. Every error names the file.
 
 | Layer | Location | Qualified id |
 |---|---|---|
+| everywhere (from 0.12.0) | `rules/<id>/` in your own config folder, `~/.config/oncebitten`; see [Rules for every directory](#rules-for-every-directory) | `everywhere/<id>` |
 | local | `<repo>/.oncebitten/rules.local/<id>/`, gitignored | `local/<id>` |
 | project | `<repo>/.oncebitten/rules/<id>/` | `<id>` |
 | source | `[[rules.sources]]` clone, `<name>` in config | `<source>/<id>` |
 | examples | shipped in the binary (`examples/` in the repository), only those named in `rules.use_examples` | `examples/<id>` |
 
-Precedence: local, then project, then sources in config order, then examples. On a same-id clash the shared rule wins; see [Local rules](#local-rules).
+The first layer stands apart: no other layer replaces it. Precedence of the others: local, then project, then sources in config order, then examples. On a same-id clash the shared rule wins; see [Local rules](#local-rules).
 
 Examples are opt-in. Without `rules.use_examples`, no example is loaded, extracted or shown by `check`, `rules list` or `rules validate`. Each id in `rules.use_examples` must name a shipped example directory, and that rule is then loaded as active. Shipped examples have `status = "proposed"` in their file; listing one overrides that. To change a listed example, copy it into `.oncebitten/rules/` under an id of its own.
 
@@ -238,7 +239,7 @@ Without flags, `init` asks whether to use personal mode, prints the files it wou
 
 ## Local rules
 
-`.oncebitten/rules.local/<id>/` is your own rule layer. The rule directory format is the same as a project rule's. `rules sync` and a triage draft write add `rules.local/` and `baseline.local.json` to `.oncebitten/.gitignore`, so neither is committed. A source named `local` is a config error: the name is reserved.
+`.oncebitten/rules.local/<id>/` is your own rule layer. The rule directory format is the same as a project rule's. `rules sync` and a triage draft write add `rules.local/` and `baseline.local.json` to `.oncebitten/.gitignore`, so neither is committed. A source named `local` is a config error, and so is `everywhere` from 0.12.0: the names are reserved.
 
 A linked git worktree also uses the main checkout's local rules and `baseline.local.json`. When both hold a rule with one id, the worktree's own copy wins; if that copy does not load, agent hooks report it and run the main checkout's. `rules retire`, `rules rollback` and `replay` run in the worktree change the main checkout's copy of such a rule. Give a rule that protects the main checkout itself, such as "never rebase here", `checkout = "main"`: a session in a worktree may then rebase its own branch, and `git -C <main checkout> rebase` is refused from everywhere. oncebitten versions without that key reject the rule file, so upgrade every machine and CI job before you commit a rule that uses it. A local rule of the main checkout that does not load also fails `check`, `rules list` and `gate pre-push` in its worktrees.
 
@@ -247,6 +248,26 @@ Local rules add to the shared ones. A local rule with a bare id equal to a proje
 `check`, `replay --stale`, `rules list`, `rules validate`, `gate pre-push`, the steer hook, `rules retire`, `rules rollback` and `rules promote` treat a local rule like a project rule. `rules list` prints its origin as `local`. Baseline entries of local rules live in `.oncebitten/baseline.local.json` as `local/<id>` (see [gate.md](gate.md#baseline)). Nothing reads the layer or that file in CI: with `--ci`, and in `gate pr`, local rules are invisible even when the directory exists.
 
 Drafted proposals land here (see [proposals.md](proposals.md)). `proposals deliver --to pr` moves a drafted rule to `.oncebitten/rules/` before committing it, and moves its baseline entries into `baseline.json` and its exceptions to the bare id; `--to rules-repo` copies it and keeps the local one.
+
+## Rules for every directory
+
+From 0.12.0. "Never `git add -A`" is often a habit of yours and not a rule of one repository. Add `--everywhere`:
+
+```sh
+oncebitten draft command "Never use git add -A, name the files instead" \
+  --bad "git add -A" --fixed "git add src/main.rs" --everywhere
+```
+
+You say yes as for [any draft](proposals.md#who-can-accept). The agent's hook then applies the rule in every directory: in repositories that never ran `setup`, and outside git.
+
+- The rule lives in `rules/<id>/` beside your own `config.toml`: `~/.config/oncebitten` (or `$XDG_CONFIG_HOME/oncebitten`), on Windows `%APPDATA%\oncebitten`. Nothing is written to a repository. On another machine, copy that folder.
+- Only rules about commands, tool calls and prompts (`engine = "steer"`) work there. `draft code --everywhere` is refused: a code rule needs a baseline of what each repository already holds. `git push`, `check` and CI never read the folder.
+- `rules list` prints the origin as `everywhere`. `rules retire`, `rules rollback`, `rules promote` and `replay` take `everywhere/<id>` in any directory, also when the rules of the repository there do not load. A name without `everywhere/` means the repository's rule first.
+- A repository cannot change or switch off such a rule. `overrides = "everywhere/<id>"` in a project or local rule is an error, and the agent's hook keeps your rule on. A rule with the same id in a repository runs beside it. The reason: you made the rule for yourself, and a repository you clone must not undo it; it could also bring a `rules.local/` folder of its own. To let one repository off, retire the rule and draft it in the other repositories.
+- This protects you from the rules and configuration of a repository. It is no sandbox: an agent that may write to your home folder can edit the files, as it can edit its own settings.
+- `setup --remove` leaves these rules and names them ([install.md](install.md#uninstall)).
+
+To share rules between people or machines through git, use a source instead.
 
 ## Sources and the lockfile
 
@@ -272,14 +293,14 @@ Git runs through the `git` binary.
 | `oncebitten draft diff "<sentence>" --changed <glob> --needs <glob>` | Test a `diff` rule on examples it makes itself and queue it for your yes (from 0.12.0; see [proposals.md](proposals.md#changed-a-without-b)) | 0 drafted; 2 refused |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
-| `oncebitten rules list [--ci]` | Print `id  mode  status  origin  effect` per rule, where effect is `blocks`, `warns` or `reminds`, and `off` for a rule that is not active; without `--ci`, also name on stderr the `warn` rules that fired 3 times | 0; 1 on rule errors; 2 when the check cannot run |
+| `oncebitten rules list [--ci]` | Print `id  mode  status  origin  effect` per rule, where effect is `blocks`, `warns` or `reminds`, and `off` for a rule that is not active; first the rules for every directory; without `--ci`, also name on stderr the `warn` rules that fired 3 times | 0; 1 on rule errors; 2 when the check cannot run |
 | `oncebitten rules validate [--ci]` | Load and resolve every rule | 0 if clean; 1 on rule errors; 2 when the check cannot run |
-| `oncebitten rules retire <id> --reason <text>` | `<id>` is what `rules list` or `draft` prints; the same goes for `promote`, `rollback`, `replay` and `exception add`. Set `status = "retired"` and `retired_reason` on a project or local rule, after a person's yes when it is active (see [lifecycle.md](lifecycle.md#retire)) | 0 retired; 2 no person said yes, unknown, source or example rule, empty reason, or already retired |
+| `oncebitten rules retire <id> --reason <text>` | `<id>` is what `rules list` or `draft` prints; the same goes for `promote`, `rollback`, `replay` and `exception add`. Set `status = "retired"` and `retired_reason` on a rule of the project, local or everywhere layer, after a person's yes when it is active (see [lifecycle.md](lifecycle.md#retire)) | 0 retired; 2 no person said yes, unknown, source or example rule, empty reason, or already retired |
 | `oncebitten rules promote <id>` | Make an active rule that warns, or reminds about a command, block (see [lifecycle.md](lifecycle.md#warnings)) | 0; 2 when an agent runs it, the rule is neither, or a reminder does not prove as a rule that blocks |
-| `oncebitten rules rollback <id>` | Return an active project or local rule to `proposed`, keep its files and proof, after a person's yes; print the git commands that restore an earlier version (see [lifecycle.md](lifecycle.md#rollback)) | 0 rolled back; 2 no person said yes, unknown, source or example rule, or not active |
+| `oncebitten rules rollback <id>` | Return an active rule of the same layers to `proposed`, keep its files and proof, after a person's yes; print the git commands that restore an earlier version (see [lifecycle.md](lifecycle.md#rollback)) | 0 rolled back; 2 no person said yes, unknown, source or example rule, or not active |
 | `oncebitten exception add\|list` | Add, after a person's yes, or list exceptions in `.oncebitten/exceptions.toml` (see [lifecycle.md](lifecycle.md#exceptions)) | 0; 2 no person said yes, invalid entry or file |
 | `oncebitten doctor [--gateway <endpoint>]` | Read-only checks of the installation and the repository (see [doctor.md](doctor.md)) | 0 no check failed; 1 a check failed |
-| `oncebitten replay --stale [--checker <path>] [--gateway <endpoint>] [--local]` | Replay every project and local rule with status `active` or `proposed` whose proof is missing or stale; print `<id>: proven`, `<id>: rejected: <reason>` or `<id>: could not run: <reason>` per rule | 0 all proven or none needed; 1 any rejected; 2 any could not run (2 wins) |
+| `oncebitten replay --stale [--checker <path>] [--gateway <endpoint>] [--local]` | Replay every project, local and everywhere rule with status `active` or `proposed` whose proof is missing or stale; print `<id>: proven`, `<id>: rejected: <reason>` or `<id>: could not run: <reason>` per rule | 0 all proven or none needed; 1 any rejected; 2 any could not run (2 wins) |
 | `oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]` | Replay one ast-grep or diff rule and write `proof.json` when the replay proves it; replay a steer rule with the matcher and write `proof.json` when it proves it (see [Replay](#replay)) | 0 proven; 1 rejected; 2 could not run |
 | `oncebitten steer --host <host>` | Agent hook: match the payload on stdin against active steer rules and print the host's output; on claude and codex also deliver `at = "stop"` messages at the stop and announce waiting proposals at session start (see [steer.md](steer.md)) | always 0 |
 | `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale. `pr` judges with the base branch's rules ([gate.md](gate.md#rules-come-from-the-base-branch)) |
@@ -291,7 +312,7 @@ Git runs through the `git` binary.
 
 `--ci` never fetches. It requires each source clone to sit at the commit in `rules.lock` (`git rev-parse HEAD`). A missing lockfile, a missing entry, or a mismatch exits 2.
 
-Without `--ci`, a source that is not cloned exits 2 and asks for `rules sync`.
+Without `--ci`, a source that is not cloned exits 2 and asks for `rules sync`: what judges a push does not guess. The hooks of the agent (`steer`, `post-edit`) go on with every other rule from 0.12.0; they name the missing source on stderr, at the session start and in `doctor`. Up to 0.11.0 they then ran no rule at all.
 
 ## Replay
 

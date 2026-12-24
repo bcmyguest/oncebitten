@@ -24,6 +24,7 @@ mod engine_astgrep;
 mod engine_diff;
 mod engine_native;
 mod error_output;
+mod everywhere;
 mod evidence;
 mod evidence_decisions;
 mod evidence_expiry;
