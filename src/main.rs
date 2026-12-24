@@ -163,7 +163,7 @@ enum Command {
         #[command(subcommand)]
         action: ProposalsAction,
     },
-    /// Mine corrections from commit history (no model call), record their recurring themes as evidence and queue proposals: one pull request's commits, a local range, or the main line; exit 0 done, 2 error
+    /// Mine corrections from commit history (no model call) and record their recurring themes as evidence; they draft no rule: one pull request's commits, a local range, or the main line; exit 0 done, 2 error
     Corrections {
         /// Pull request number on the `origin` forge (GitHub)
         pr: Option<u64>,
@@ -1303,14 +1303,8 @@ fn review_one(run: &ReviewRun, pr: u64) -> Result<()> {
     let mined = run
         .corrections
         .then(|| {
-            corrections::cli::run(
-                run.inputs,
-                &CorrectionScope::Pr(pr),
-                run.store,
-                run.prove,
-                run.now,
-            )
-            .with_context(|| format!("reading the commit corrections of pull request #{pr}"))
+            corrections::cli::run(run.inputs, &CorrectionScope::Pr(pr), run.store, run.now)
+                .with_context(|| format!("reading the commit corrections of pull request #{pr}"))
         })
         .transpose()?;
     let counts = match &mined {
@@ -1821,9 +1815,7 @@ fn run_corrections(
     } else {
         Some(open_store(&inputs)?)
     };
-    let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
-    let report = corrections::cli::run(&inputs, &scope, store.as_ref(), &prove, now_millis()?)?;
+    let report = corrections::cli::run(&inputs, &scope, store.as_ref(), now_millis()?)?;
     print!("{}", corrections::cli::render(&report, dry_run));
     Ok(())
 }
