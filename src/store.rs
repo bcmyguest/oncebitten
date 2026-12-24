@@ -19,6 +19,9 @@ use crate::triage::host::CLAUDE_ERROR;
 const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
 pub const SUMMARY_LIMIT: usize = 2000;
+/// The end of a failed call's error output that is kept.
+pub const ERROR_OUTPUT_LINES: usize = 20;
+pub const ERROR_OUTPUT_BYTES: usize = 2048;
 const SCHEMA_VERSION: i64 = 4;
 pub const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,6 +32,8 @@ const CORRECTION_CURSORS: &str =
 /// Mode of the store file: its owner reads and writes, nobody else.
 #[cfg(unix)]
 const PRIVATE_MODE: u32 = 0o600;
+const FIX_RUNS: &str = "CREATE TABLE IF NOT EXISTS fix_runs \
+    (source TEXT PRIMARY KEY, ts INTEGER NOT NULL, merged_ms INTEGER NOT NULL, pr INTEGER NOT NULL);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -224,6 +229,9 @@ pub enum TriageOutcome {
     Started,
     SkippedBudget,
     SkippedLimit,
+    /// The cluster's prompts are no corrections under today's settings; each
+    /// pickup judges it again.
+    SkippedNotCorrection,
     SpawnFailed,
 }
 
@@ -233,6 +241,7 @@ impl TriageOutcome {
             TriageOutcome::Started => "started",
             TriageOutcome::SkippedBudget => "skipped: budget",
             TriageOutcome::SkippedLimit => "skipped: usage limit",
+            TriageOutcome::SkippedNotCorrection => "skipped: not a correction",
             TriageOutcome::SpawnFailed => "spawn-failed",
         }
     }
@@ -250,6 +259,16 @@ pub const USAGE_LIMIT_PHRASES: &[&str] = &[
     "hit your 5-hour limit",
     "hit your monthly spend limit",
     "usage limit reached",
+];
+/// Error context of a run whose answer arrived but could not be queued.
+pub const ANSWER_NOT_QUEUED: &str = "the answer was not queued";
+/// Parts of a failed run's error that show the host was asked and replied.
+const HOST_REPLIED: [&str; 5] = [
+    "claude reported an error: ",
+    "claude result has no structured_output",
+    "host output is not a verdict: verdict ",
+    "the drafted bad fixture quotes no changed lines",
+    ANSWER_NOT_QUEUED,
 ];
 /// Outcome of a run from before claude's error text was kept. Its cause is
 /// unknown, so it is tried once more.
@@ -276,6 +295,14 @@ pub struct TriageFailure {
     pub error: String,
 }
 
+/// When `suggest --fixes` last ran for a repository, and where it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixRun {
+    pub ts: i64,
+    pub merged_ms: i64,
+    pub pr: u64,
+}
+
 /// A `triage_runs` row, as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriageRun {
@@ -284,6 +311,8 @@ pub struct TriageRun {
     pub host: Option<String>,
     /// Times a usage limit refused the cluster.
     pub limited: i64,
+    /// The last pickup judged the cluster no correction.
+    pub not_correction: bool,
 }
 
 /// What a queue row holds: a drafted rule, or a triage finding without one.
@@ -480,6 +509,7 @@ impl Store {
         conn.execute_batch(REVIEW_CURSORS)?;
         conn.execute_batch(WORKTREES)?;
         conn.execute_batch(RULE_FIRES)?;
+        add_error_output_column(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -545,6 +575,50 @@ impl Store {
         }
         tx.commit()?;
         Ok(Some(id))
+    }
+
+    /// Keeps the end of a failed call's `output` with its event, without known
+    /// secrets. It leaves the store when the event expires.
+    pub fn set_error_output(&self, event_id: i64, output: &str) -> Result<()> {
+        // Redacted before the cut, which could take away the text that marks a secret.
+        let kept = last_lines(&redact(output));
+        self.conn.execute(
+            "UPDATE events SET error_output = ?1 WHERE id = ?2",
+            params![kept, event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn error_output(&self, event_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT error_output FROM events WHERE id = ?1",
+                [event_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The commands `event`'s tool ran with success later in its session, oldest first.
+    pub fn later_successes(&self, event: &StoredEvent, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT summary FROM events WHERE host = ?1 AND session_id = ?2 AND id > ?3 \
+             AND kind = ?4 AND tool = ?5 ORDER BY id LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                event.host,
+                event.session_id,
+                event.id,
+                signal::KIND_TOOL_OK,
+                event.tool,
+                limit as i64
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn session_history(
@@ -794,6 +868,43 @@ impl Store {
         Ok(())
     }
 
+    /// The last `suggest --fixes` run for `source`, and the last pull request it read.
+    pub fn fix_run(&self, source: &str) -> Result<Option<FixRun>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fix_runs')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ts, merged_ms, pr FROM fix_runs WHERE source = ?1",
+                [source],
+                |row| {
+                    Ok(FixRun {
+                        ts: row.get(0)?,
+                        merged_ms: row.get(1)?,
+                        pr: row.get::<_, i64>(2)?.unsigned_abs(),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_fix_run(&self, source: &str, run: &FixRun) -> Result<()> {
+        self.conn.execute_batch(FIX_RUNS)?;
+        self.conn.execute(
+            "INSERT INTO fix_runs (source, ts, merged_ms, pr) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(source) DO UPDATE SET \
+             ts = excluded.ts, merged_ms = excluded.merged_ms, pr = excluded.pr",
+            params![source, run.ts, run.merged_ms, i64::try_from(run.pr)?],
+        )?;
+        Ok(())
+    }
+
     /// Deletes events captured before `before` (ms) and their signals, except
     /// those a waiting proposal names. Returns the number of events deleted.
     pub fn expire(&self, before: i64) -> Result<usize> {
@@ -1024,6 +1135,19 @@ impl Store {
             if let Some(summary) = summary.filter(|s| !s.starts_with(PROMPT_DIGEST_PREFIX)) {
                 out.push(summary);
             }
+        }
+        Ok(out)
+    }
+
+    /// The host and commit of each event in `ids` that still exists.
+    pub fn event_origins(&self, ids: &[i64]) -> Result<Vec<(String, Option<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT host, git_head FROM events WHERE id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let origin = stmt.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)));
+            out.extend(origin.optional()?);
         }
         Ok(out)
     }
@@ -1308,7 +1432,7 @@ impl Store {
     }
 
     /// Hosts out of usage: the latest `limited: ` run of each host that has
-    /// queued no answer from a later run.
+    /// replied to no later run, with a queued answer or an ordinary error.
     pub fn usage_limits(&self) -> Result<Vec<TriageFailure>> {
         let mut stmt = self.conn.prepare(
             "SELECT t.cluster, t.ts, t.host, t.outcome FROM triage_runs t \
@@ -1335,7 +1459,66 @@ impl Store {
                 })
             },
         )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut limits = Vec::new();
+        for limit in rows {
+            let limit = limit?;
+            if !self.replied_since(&limit)? {
+                limits.push(limit);
+            }
+        }
+        Ok(limits)
+    }
+
+    /// Whether a later run on the limited host failed with a reply that names no limit.
+    fn replied_since(&self, limit: &TriageFailure) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT outcome FROM triage_runs WHERE host IS ?1 AND substr(outcome, 1, ?3) = ?4 \
+             AND id > (SELECT MAX(id) FROM triage_runs WHERE host IS ?1 \
+               AND cluster = ?2 AND substr(outcome, 1, ?5) = ?6)",
+        )?;
+        let failed = stmt.query_map(
+            params![
+                limit.host,
+                limit.cluster,
+                TRIAGE_FAILED_PREFIX.len() as i64,
+                TRIAGE_FAILED_PREFIX,
+                TRIAGE_LIMITED_PREFIX.len() as i64,
+                TRIAGE_LIMITED_PREFIX,
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        for outcome in failed {
+            let outcome = outcome?;
+            if HOST_REPLIED.iter().any(|part| outcome.contains(part))
+                && !names_usage_limit(&outcome)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Marks each (cluster, host) as no correction; its events stay.
+    pub fn record_not_corrections(&self, clusters: &[(&str, &str)], ts: i64) -> Result<()> {
+        if clusters.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (cluster, host) in clusters {
+            self.record_triage(cluster, Some(host), ts, TriageOutcome::SkippedNotCorrection)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether the store holds nothing of the event's session from before it.
+    pub fn opens_session(&self, event: &StoredEvent) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM events \
+             WHERE host = ?1 AND session_id = ?2 AND id < ?3)",
+        )?;
+        let args = params![event.host, event.session_id, event.id];
+        Ok(stmt.query_row(args, |row| row.get(0))?)
     }
 
     /// Whether `host` is out of usage and a run in the last `LIMIT_PROBE_MS`
@@ -1378,11 +1561,11 @@ impl Store {
     /// text was kept. Any later run of the cluster drops it from this list.
     pub fn budget_skipped(&self) -> Result<Vec<TriageRun>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.cluster, t.ts, t.host, l.limited FROM triage_runs t \
+            "SELECT t.cluster, t.ts, t.host, l.limited, t.outcome = ?6 FROM triage_runs t \
              JOIN (SELECT cluster, MAX(id) AS latest, \
                  SUM(substr(outcome, 1, ?4) = ?5) AS limited \
                FROM triage_runs GROUP BY cluster) l ON l.latest = t.id \
-             WHERE t.outcome IN (?1, ?2, ?3) OR substr(t.outcome, 1, ?4) = ?5 \
+             WHERE t.outcome IN (?1, ?2, ?3, ?6) OR substr(t.outcome, 1, ?4) = ?5 \
              ORDER BY t.ts, t.id",
         )?;
         let rows = stmt.query_map(
@@ -1392,6 +1575,7 @@ impl Store {
                 UNEXPLAINED_FAILURE,
                 TRIAGE_LIMITED_PREFIX.len() as i64,
                 TRIAGE_LIMITED_PREFIX,
+                TriageOutcome::SkippedNotCorrection.as_str(),
             ],
             |row| {
                 Ok(TriageRun {
@@ -1399,6 +1583,7 @@ impl Store {
                     ts: row.get(1)?,
                     host: row.get(2)?,
                     limited: row.get(3)?,
+                    not_correction: row.get(4)?,
                 })
             },
         )?;
@@ -1785,6 +1970,30 @@ fn add_git_head_column(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE events ADD COLUMN git_head TEXT")?;
     }
     Ok(())
+}
+
+/// Adds `events.error_output` to databases made before it existed. The schema
+/// version stays, so an older oncebitten still opens the store.
+fn add_error_output_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(events)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|name| name == "error_output") {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN error_output TEXT")?;
+    }
+    Ok(())
+}
+
+/// The last `ERROR_OUTPUT_LINES` lines of `text`, at most `ERROR_OUTPUT_BYTES`.
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let kept = lines[lines.len().saturating_sub(ERROR_OUTPUT_LINES)..].join("\n");
+    let mut start = kept.len().saturating_sub(ERROR_OUTPUT_BYTES);
+    while !kept.is_char_boundary(start) {
+        start += 1;
+    }
+    kept[start..].to_string()
 }
 
 fn add_mark_columns(conn: &Connection) -> Result<()> {

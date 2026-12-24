@@ -53,7 +53,7 @@ The draft is the optional `draft` key of the triage answer, `null` when no rule 
 |---|---|
 | `id` | lowercase kebab-case, at most 64 characters; the rule directory name |
 | `description`, `rationale` | 1 to 1000 characters |
-| `mode` | `block` or `steer` |
+| `mode` | `block` or `steer`; a `block` draft is written as `warn` unless `suggest` (without `--fixes`) or `draft code` made it (see [lifecycle.md](lifecycle.md#warnings)) |
 | `engine` | `ast-grep`, `diff`, `native` or `steer` |
 | `language` | optional |
 | `check` | ast-grep only: the `check.yml` text |
@@ -105,7 +105,7 @@ A steer draft with `prompt` set triggers on the user's prompt and speaks when th
 ## Commands
 
 ```
-oncebitten proposals list [--all]
+oncebitten proposals list [--all] [--held]
 oncebitten proposals show <cluster-id>
 oncebitten proposals accept <cluster-id> [--deny]
 oncebitten proposals reject <cluster-id> --reason <text>
@@ -114,6 +114,7 @@ oncebitten proposals reject <cluster-id> --duplicate-of <other-cluster-id>
 
 Proposals are keyed by their evidence cluster id.
 
+- `list` leaves out [held drafts](#held-drafts); `--held` prints only those.
 - `list` prints `cluster  state  kind  rule  proof  hits  repo` per queued result of the current repository; `--all` adds every other repository's rows and triage failures. State is `waiting`, `accepted` or `rejected`; kind is `proposal` or `finding`; proof is `proven`, `unproven`, `rule-dir-missing` (the rule directory is gone, as when it was drafted in a deleted worktree; `accept` cannot load it) or `-`; hits is `N hits in M files` or `-`. Proven means only that the fixtures agree with the rule: read the hits too. Without `--all`, a closing line counts the rule proposals waiting here, the number the session-start notice and the gate report, and the findings waiting here; a second line counts the rows and triage failures it hid.
 - `show` adds the existing hits with up to three sample lines (`path:line: text`), `existing hits: N hits in M files (cited by suggest)` for a suggested convention's checked violations, or `existing hits: not measured` with the reason for the engine, then the rule directory and the text of its files (`rule.toml` and the check file; not fixtures or proof records), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
 - `accept` flips `status = "proposed"` to `status = "active"` only when the rule has a valid proof, or is a native-linter rule, which replay exempts from proofs as the gate does. Otherwise it exits 2 with the reason: no proof, a stale proof, or a finding. It refuses every judge rule until the rule passes its precision gate (roadmap step 16); [review-comments.md](review-comments.md) drafts such rules. A project draft is committed with its `proof.json`; a local draft is gitignored, so share it with `oncebitten proposals deliver`. On activation, `accept` also writes, in the proposal's own repo whatever the cwd, one baseline entry per existing hit of that rule (in `.oncebitten/baseline.local.json` as `local/<id>` for a local rule, else in `.oncebitten/baseline.json`), and keeps the entries of other rules. Later commits that touch those lines pass the gate; a new hit fails it.
@@ -175,9 +176,28 @@ Capture ignores events outside a git repository for this purpose and never fails
 
 Two tables in the evidence database, created on open: `proposals` (one row per cluster: repo, kind, state, rule id and directory, proof flag and note, verdict JSON, rationale, occurrence ids, and after delivery the target, commit and PR URL) and `triage_locks`.
 
+## Held drafts
+
+A waiting draft is held back, so nobody has to review it, when any of these is true:
+
+| Reason | Drafts it applies to |
+|---|---|
+| its rule folder is gone | all |
+| it matches more than 20 places in the current code | those with counted [hits](#existing-hits): `ast-grep` drafts, and a suggested convention by its cited violations |
+| the code it names is gone: the rule matched nothing, or a plain path in `when_changed` or `require_changed` does not exist | drafts mined from commits. A session's mistake may never have reached the code |
+| it describes one change: all its evidence is one commit | drafts mined from commits |
+| it has no extra example that must not fire: `corpus/` is empty | `ast-grep`, `native` and `diff`. Replay reads no corpus for `steer` and `judge` rules |
+
+A rule written with `oncebitten draft` is held back only when its folder is gone.
+
+- `proposals list` leaves held drafts out and prints how many there are. `proposals list --held` prints them with every reason, and `proposals show` adds a `held back:` line.
+- The gate and session-start notices count only drafts that are not held back.
+- Nothing is deleted or decided. `accept`, `reject` and `deliver` work on a held draft by its id, and `stats` still counts it as waiting.
+- The reasons are worked out on each read; the hit count is the one stored with the draft. A useful rule about an old habit can match many places: read the held list before you reject it.
+
 ## Existing hits
 
-When a proposal is recorded, its rule runs over the tracked files as they are on disk. The count is stored as `N hits in M files` with up to three sample lines. It informs reviewers and never blocks.
+When a proposal is recorded, its rule runs over the tracked files as they are on disk. The count is stored as `N hits in M files` with up to three sample lines. It informs reviewers, and a count above 20 [holds the draft back](#held-drafts).
 
 - Only `ast-grep` rules are counted. Native rules and diff rules show `-`.
 - A scan that fails leaves the proposal queued with no hits.

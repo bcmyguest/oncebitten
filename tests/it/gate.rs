@@ -491,8 +491,13 @@ fn hook_and_templates_call_real_gate_commands() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("entry: "))
         .collect();
-    assert_eq!(entries.len(), 2);
-    assert!(entries.iter().all(|entry| *entry == entries[0]));
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[1], "packaging/git/pre-push.sh");
+    assert_eq!(entries[0], entries[2]);
+    let script = fs::read_to_string(root.join(entries[1])).unwrap();
+    // pre-commit on Windows cannot start `#!/bin/sh`.
+    assert!(script.starts_with("#!/usr/bin/env sh\n"));
+    assert!(script.contains(&format!("exec {} \"$@\"", entries[0])));
     let mut args: Vec<&str> = entries[0].split_whitespace().skip(1).collect();
     assert_eq!(args, ["gate", "pre-push"]);
     assert!(hooks.contains("stages: [pre-push]"));
@@ -976,4 +981,46 @@ fn sarif_run_properties_hold_stage_range_and_counts() {
     assert_eq!(properties["excepted"], 1);
     assert!(properties["range"]["from"].is_string(), "{log}");
     assert!(properties["range"]["to"].is_string(), "{log}");
+}
+
+/// Every shipped rule that needs a proof stands on the gate's own rerun: no warning, no `gate pr` failure.
+#[test]
+fn a_shipped_example_needs_no_proof_file() {
+    let repo = Repo::new();
+    let ids = [
+        "arch-diagram",
+        "js-moment",
+        "no-foreground-wait",
+        "no-sudo",
+        "py-no-print",
+        "py-utcnow",
+        "ts-no-as-any",
+        "ui-screenshot",
+    ];
+    repo.write(
+        ".oncebitten/config.toml",
+        &format!("[rules]\nuse_examples = {ids:?}\n"),
+    );
+    repo.run(&["rules", "sync"], &[]);
+    repo.commit_all("examples");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.write("notes.txt", "x\n");
+    repo.commit_all("notes");
+
+    for stage in ["pre-push", "pr"] {
+        let output = repo.run(&["gate", stage, "--base", "main"], &[]);
+        assert_eq!(code(&output), 0, "{stage}: {}", both(&output));
+        assert!(
+            !both(&output).contains("proof"),
+            "{stage}: {}",
+            both(&output)
+        );
+    }
+    let doctor = repo.run(&["doctor"], &[]);
+    assert_eq!(
+        stdout(&doctor).matches("proof examples/").count(),
+        stdout(&doctor).matches(": valid").count(),
+        "{}",
+        both(&doctor)
+    );
 }

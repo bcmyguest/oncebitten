@@ -4,16 +4,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
+use crate::doctor;
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
+use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
-use crate::rule::{self, Check, Rule, Status, Trigger};
+use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
-use crate::store::{Outcome, Store};
+use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
 use crate::triage::draft::{command_trigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{classes_block, context_block, KnownClass};
@@ -100,7 +102,8 @@ fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf
         if dir.join(GIT_MARKER).exists() {
             return Some(config::main_repo(dir));
         }
-        let main = PathBuf::from(worktrees.get(&*dir.to_string_lossy())?);
+        // A Windows child cannot start in a stored verbatim path such as `\\?\C:\x`.
+        let main = dunce::simplified(Path::new(worktrees.get(&*dir.to_string_lossy())?)).to_owned();
         main.join(GIT_MARKER).exists().then_some(main)
     })
 }
@@ -259,7 +262,9 @@ fn triage_locked(
         return Ok(Ran::Skipped);
     }
     let answer = ask(cluster)?;
-    record(store, inputs, cluster, &answer, prove, now).map(Ran::Recorded)
+    record(store, inputs, cluster, &answer, prove, now)
+        .context(ANSWER_NOT_QUEUED)
+        .map(Ran::Recorded)
 }
 
 /// Queues one triage answer for `cluster`. A draft becomes a rule directory
@@ -357,6 +362,13 @@ fn record_answer(
         && cluster.class != signal::SUGGESTION
     {
         steer_fixtures(store, &repo, cluster, &mut steered)?;
+    }
+    // A rule learned from a session has no track record, so it starts as a warning.
+    if steered.mode == Mode::Block
+        && steered.engine != Engine::Judge
+        && cluster.class != signal::SUGGESTION
+    {
+        steered.mode = Mode::Warn;
     }
     let draft = &steered;
     let existing = load_rules(inputs).context("the current rules do not load")?;
@@ -563,6 +575,29 @@ fn queue_written(
     Ok(Recorded::Proposed { proven })
 }
 
+/// The one next step for a draft without a proof that counts here.
+pub fn proof_fix(rule: &Rule, dir: &Path, runtime: Runtime) -> String {
+    let in_local = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == DRAFT_RULES[1]);
+    // `replay` looks rules up by qualified id.
+    let replay = if in_local {
+        format!("oncebitten replay local/{}", rule.id)
+    } else {
+        format!("oncebitten replay {}", rule.id)
+    };
+    let sandboxed = runtime == Runtime::Openshell && !matches!(rule.check, Check::Steer(_));
+    if sandboxed && !doctor::openshell_on_path() {
+        return format!(
+            "this project proves rules in OpenShell (sandbox.runtime = \"openshell\"), which is \
+             not installed; install it with {}, then run {replay}",
+            doctor::OPENSHELL_INSTALL
+        );
+    }
+    format!("replay it first: {replay}")
+}
+
 /// Flips a waiting proposal to `status = "active"` when its proof stands, or
 /// when its engine is exempt from replay proofs.
 /// Returns the rule directory.
@@ -598,27 +633,20 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
         );
     }
     let needs_proof = crate::gate::needs_proof(&rule.check);
-    match proof::validity_under(&rule, None, runtime) {
+    match proof::validity_under(&rule, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
-        Validity::Missing => {
-            let in_local = dir
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == DRAFT_RULES[1]);
-            // `replay` looks rules up by qualified id.
-            let replay_id = if in_local {
-                format!("local/{}", rule.id)
-            } else {
-                rule.id.clone()
-            };
-            bail!(
-                "rule `{}` has no proof; replay it first: oncebitten replay {replay_id}",
-                rule.id
-            )
-        }
+        Validity::Missing => bail!(
+            "rule `{}` has no proof; {}",
+            rule.id,
+            proof_fix(&rule, &dir, runtime)
+        ),
         Validity::Stale(reason) => bail!("rule `{}` has a stale proof: {reason}", rule.id),
-        Validity::NotProven(reason) => bail!("rule `{}` has no valid proof: {reason}", rule.id),
+        Validity::NotProven(reason) => bail!(
+            "rule `{}` has no valid proof: {reason}; {}",
+            rule.id,
+            proof_fix(&rule, &dir, runtime)
+        ),
     }
     let original = std::fs::read_to_string(&rule.file)
         .with_context(|| format!("reading {}", rule.file.display()))?;
@@ -627,8 +655,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
     let check = rule::load_rule(&dir).map(|active| {
-        let proven =
-            !needs_proof || proof::validity_under(&active, None, runtime) == Validity::Valid;
+        let proven = !needs_proof || proof::validity_under(&active, runtime) == Validity::Valid;
         (active.status, proven)
     });
     if !matches!(check, Ok((Status::Active, true))) {
@@ -770,13 +797,17 @@ pub fn queued_in(key: &str, repo: &Path) -> bool {
     key == repo_key(repo) || key == repo_key(&config::main_repo(repo))
 }
 
-/// The rule proposals waiting in `repo`, oldest first. Findings do not count.
+/// The rule proposals waiting for a person in `repo`, oldest first. Findings and
+/// held drafts do not count.
 pub fn waiting(store: &Store, repo: &Path) -> Result<Vec<ProposalRow>> {
-    let mut rows = store.proposals()?;
-    rows.retain(|row| {
-        row.kind == Kind::Proposal && row.state == State::Waiting && queued_in(&row.repo, repo)
-    });
-    Ok(rows)
+    let mut out = Vec::new();
+    for row in store.proposals()? {
+        let waits = row.kind == Kind::Proposal && row.state == State::Waiting;
+        if waits && queued_in(&row.repo, repo) && held::reason(store, &row)?.is_none() {
+            out.push(row);
+        }
+    }
+    Ok(out)
 }
 
 /// `waiting` for the repository holding `inputs.cwd`. Empty outside a

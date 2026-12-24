@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::evidence::{self, Cluster, CLASS_FAILURE};
-use crate::fires::RuleFires;
+use crate::fires::{OldWarning, RuleFires};
 use crate::signal::{REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION};
 use crate::store::{
     Decision, Kind, Rejection, SignalRow, State, Store, TriageOutcome, TRIAGE_LIMITED_PREFIX,
@@ -15,6 +15,8 @@ use crate::store::{
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const FIRES_TITLE: &str = "times each active rule fired in this repository, all records";
+const OLD_WARNINGS_TITLE: &str =
+    "rules that still only warn after 60 days: promote or retire each, or leave it";
 const NOT_RECORDED: &str = "n/a";
 const ACCEPTED_NOTE: &str =
     "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
@@ -36,6 +38,8 @@ const ROWS: [(&str, &[&str]); 5] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NotDrafted {
     pub never_run: usize,
+    pub no_repo: usize,
+    pub not_correction: usize,
     pub budget: usize,
     pub usage_limit: usize,
     pub error: usize,
@@ -64,6 +68,8 @@ pub struct Report {
     pub kinds: Vec<Row>,
     /// Every active rule of the current repository; `since_days` does not apply.
     pub rules: Vec<RuleFires>,
+    /// Warn rules accepted in the current repository over 60 days ago.
+    pub old_warnings: Vec<OldWarning>,
 }
 
 impl Row {
@@ -84,11 +90,16 @@ impl Row {
 }
 
 impl NotDrafted {
-    /// Counts one cluster by its latest triage outcome.
-    fn count(&mut self, answered: bool, outcome: Option<&str>) {
+    /// Counts one cluster by its latest triage outcome. A cluster without a
+    /// repository never gets a run.
+    fn count(&mut self, answered: bool, outcome: Option<&str>, in_repo: bool) {
         let stop = match outcome {
             _ if answered => &mut self.no_draft,
+            None if !in_repo => &mut self.no_repo,
             None => &mut self.never_run,
+            Some(o) if o == TriageOutcome::SkippedNotCorrection.as_str() => {
+                &mut self.not_correction
+            }
             Some(o) if o == TriageOutcome::Started.as_str() => &mut self.no_answer,
             Some(o) if o == TriageOutcome::SkippedBudget.as_str() => &mut self.budget,
             Some(o)
@@ -105,6 +116,8 @@ impl NotDrafted {
     fn text(&self) -> String {
         let stops = [
             (self.never_run, "never run"),
+            (self.no_repo, "no repo recorded"),
+            (self.not_correction, "not a correction"),
             (self.budget, "budget"),
             (self.usage_limit, "usage limit"),
             (self.error, "error"),
@@ -130,6 +143,7 @@ pub fn empty(since_days: Option<u32>) -> Report {
         since_days,
         kinds: ROWS.iter().map(|(class, _)| Row::new(class)).collect(),
         rules: Vec::new(),
+        old_warnings: Vec::new(),
     }
 }
 
@@ -202,7 +216,8 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
         let decided = cluster.decision.is_some() || cluster.rejection.is_some();
         if !decided && answer != Some(Kind::Proposal) {
             let outcome = latest.get(&cluster.id).map(String::as_str);
-            row.not_drafted.count(answer.is_some(), outcome);
+            let in_repo = !cluster.repos().is_empty();
+            row.not_drafted.count(answer.is_some(), outcome, in_repo);
         }
     }
     for proposal in proposals {
@@ -263,6 +278,13 @@ pub fn text(report: &Report) -> String {
         lines.push(String::new());
         lines.push(FIRES_TITLE.to_owned());
         lines.extend(report.rules.iter().map(fires_line));
+    }
+    if !report.old_warnings.is_empty() {
+        lines.push(String::new());
+        lines.push(OLD_WARNINGS_TITLE.to_owned());
+        for OldWarning { id, days } in &report.old_warnings {
+            lines.push(format!("  {id}  {days} days"));
+        }
     }
     lines.join("\n")
 }

@@ -25,11 +25,11 @@ repos:
 pre-commit install --hook-type pre-push
 ```
 
-The hook, in this repository's [`.pre-commit-hooks.yaml`](../.pre-commit-hooks.yaml), runs `oncebitten gate pre-push` once per push (`pass_filenames: false`, `always_run: true`, `stages: [pre-push]`). It needs pre-commit 3.2.0 or later, the first release with the `pre-push` stage name.
+The hook, in this repository's [`.pre-commit-hooks.yaml`](../.pre-commit-hooks.yaml), runs `oncebitten gate pre-push` once per push (`pass_filenames: false`, `always_run: true`, `stages: [pre-push]`). It needs pre-commit 3.2.0 or later, the first release with the `pre-push` stage name. `verbose: true` shows the output of a push that passes, because pre-commit hides it otherwise and `warn` rules would go unseen; a hook you wrote yourself needs that line too.
 
 It uses `language: rust`. On first use pre-commit clones this repository and runs `cargo install --bins --root <env> --path .` in it, which builds `oncebitten` and `oncebitten-checker` into a cached environment (source: `pre_commit/languages/rust.py`, read in pre-commit 4.6.0). It uses the `cargo` on `PATH`, or installs rustup when there is none. The build compiles tree-sitter grammars, so it needs a C compiler. `language: rust` works for anyone with a Rust toolchain or network access.
 
-`oncebitten-gate-system` is the same hook with `language: system`: it runs the `oncebitten` on `PATH` and builds nothing. Install the binary first with `install.sh` or `install.ps1` (see [install.md](install.md)), at a version that matches `rev`.
+`oncebitten-gate-system` runs the `oncebitten` on `PATH` and builds nothing. Install the binary first with `install.sh` or `install.ps1` (see [install.md](install.md)), at a version that matches `rev`. It is a small `sh` script (`language: script`): when `oncebitten` is gone it still refuses the push, and says how to install it again or which file to edit. Git for Windows brings the `sh` for a push; `prek run` or `pre-commit run` from PowerShell needs `sh` on `PATH`.
 
 Checked by running `pre-commit try-repo <this repo> oncebitten-gate --hook-stage pre-push --from-ref <a> --to-ref <b>` with pre-commit 4.6.0 on Linux.
 
@@ -60,7 +60,7 @@ note: this pull request changes .oncebitten/baseline.json (+3 -0 entries); it ta
 
 Rules come from the tip of the base branch, not from the merge base, so a branch cut before a rule existed is judged by that rule too. The checked paths still start at the merge base. `gate pre-push`, `check` and the hooks read your checkout: try a new rule with `oncebitten check` or `oncebitten gate pre-push --base origin/main`.
 
-The pull request's own `.oncebitten/` must also be fit to merge, because it judges the next pull request: it has to load, and each of its active rules needs a valid [proof](#proofs). Otherwise the gate exits 2. When the pull request changes a file under `.oncebitten/`, the gate loads and proves the committed version, exactly as the next gate will. `.oncebitten/`, `rules/`, everything in `rules/` and the four files must be regular files and directories: a symlink or submodule there exits 2, because its target could be a file any pull request can edit.
+The pull request's own `.oncebitten/` must also be fit to merge, because it judges the next pull request: it has to load, and each of its active rules needs a valid [proof](#proofs). Otherwise the gate exits 2, except that a `warn` rule without a valid proof only prints a warning. When the pull request changes a file under `.oncebitten/`, the gate loads and proves the committed version, exactly as the next gate will. `.oncebitten/`, `rules/`, everything in `rules/` and the four files must be regular files and directories: a symlink or submodule there exits 2, because its target could be a file any pull request can edit.
 
 | Pull request | Result |
 |---|---|
@@ -89,7 +89,7 @@ Require a review for both, for example with `CODEOWNERS` on `.github/workflows/`
 
 ## What it checks
 
-The gate runs every rule with `status = "active"` and `mode = "block"`. Steer rules, proposed rules and retired rules do not gate. It reuses the engines of `oncebitten check`, so a finding prints the same way: `<id>: <path>[:<line>]: <message>` on stdout. With `--format json` or `--format sarif` the findings go into the document instead; see [Machine-readable output](#machine-readable-output).
+The gate runs every rule with `status = "active"` and `mode = "block"` or `"warn"`. A `warn` rule prints `warning: ` before each finding and never changes the exit code, also when it could not run (see [lifecycle.md](lifecycle.md#warnings)); a failing proof of such a rule is a warning too. Steer rules, proposed rules and retired rules do not gate. It reuses the engines of `oncebitten check`, so a finding prints the same way: `<id>: <path>[:<line>]: <message>` on stdout. With `--format json` or `--format sarif` the findings go into the document instead; see [Machine-readable output](#machine-readable-output).
 
 It checks the paths that changed in a range of commits:
 
@@ -113,15 +113,15 @@ Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs 
 
 The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule in the checkout; at `pr` those are the rules that gate after the merge. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
 
-The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"` without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
+The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed, `mode = "warn"` read as `"block"`, and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"`, and `mode = "warn"` becomes `"block"`, without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
 
 The gate does not trust `proof.json`, because anybody can write one. When the file is valid the gate reruns the rule's fixtures itself, with its own checker or, for a steer rule, its own matcher. A rerun that differs or cannot run makes the proof not accepted, and the message says which: `rerun of its fixtures: fixtures/bad.py did not fire`, or `rerun of its fixtures could not run: <reason>`. The rerun runs inside the gate's process, needs no OpenShell and no `oncebitten-checker`, and has the time limits of a [replay](rules.md#replay). It has no memory limit of its own; the gate runs the same rule on the changed files in the same process. For 50 rules with 160 fixture and corpus files it adds 13 to 32 ms (release build on Linux, 2026-12-23).
 
-An `openshell` proof is also tied to its checker: where it records a `checker_sha256`, the gate compares that with the `oncebitten-checker` beside the running binary; a different hash makes the proof stale. When that file is absent, as in CI without the musl checker, the comparison is skipped. With `sandbox.runtime = "openshell"` the gate refuses a `local` proof.
+With `sandbox.runtime = "openshell"` the gate refuses a `local` proof.
 
-A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. `pr` prints `error` and exits 2 after running the rules. `pre-push` prints `warning` and exits as if the proof were valid.
+A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. For a `block` rule or a steer rule, `pr` prints `error` and exits 2 after running the rules. For a `warn` rule, and always in `pre-push`, the gate prints `warning` and exits as if the proof were valid.
 
-A shipped example from `rules.use_examples` is active, but its directory sits in the data directory, so CI has no proof for it and `gate pr` exits 2. Copy the example into `.oncebitten/rules/`, replay it and commit the proof.
+A shipped example from `rules.use_examples` needs no `proof.json`, also with `sandbox.runtime = "openshell"`: it comes out of the binary, and the rerun of its fixtures is its proof. A copy in `.oncebitten/rules/` needs one like any project rule.
 
 ## Baseline
 
@@ -217,6 +217,7 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
 | `exit_code` | the process exit code (see [Exit codes](#exit-codes)) |
 | `rules` | every gated rule: those the gate ran, in run order, after the baseline, exceptions and PR attachments apply (a rule whose findings are all known or excepted is `clean`), then those the stage skipped |
 | `rules[].outcome` | `fired` (with `findings`), `could-not-run` (with `reason`), `clean`, or `skipped` (with `reason`, such as `needs model claude-p`: `pre-push` skips every rule with `[needs]`) |
+| `rules[].warn_only` | `true` for a `warn` rule, whose outcome does not change `exit_code`; absent otherwise |
 | `rules[].findings[]` | `path`: repo-relative, `/`-separated, or `null` (native rules); `line`: 1-based or `null`; `message`; `text`: the matched source (ast-grep only) or `null` |
 | `proofs` | rules whose proof does not stand, at both stages (pre-push only warns about them): `status` `missing`, `stale` or `not-proven`; `reason` the cause, `null` for `missing`; `message` the stderr line without its level |
 | `known`, `excepted` | counts of findings the baseline matched and live exceptions covered |
@@ -232,8 +233,8 @@ A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif
 | SARIF field | Holds |
 |---|---|
 | `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof and each skipped rule |
-| `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error`, `message.text`; `locations[0].physicalLocation` with `artifactLocation` (`uri`: the repo-relative path, `/`-separated, each segment percent-encoded as an RFC 3986 relative reference, so `my file.py` is `my%20file.py`; `uriBaseId`: `%SRCROOT%`, the repository root) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
-| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`), a `warning` per gate warning and a `note` per rule change; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
+| `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error` (`warning` for a `warn` rule), `message.text`; `locations[0].physicalLocation` with `artifactLocation` (`uri`: the repo-relative path, `/`-separated, each segment percent-encoded as an RFC 3986 relative reference, so `my file.py` is `my%20file.py`; `uriBaseId`: `%SRCROOT%`, the repository root) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
+| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a `block` rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`warning` for a `warn` rule, with `associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`), a `warning` per gate warning and a `note` per rule change; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push` and for a `warn` rule, with `associatedRule.id`) and a `warning` per expired exception |
 | `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted` |
 
 Native-rule findings carry no path, so their results have no `locations`. GitHub code scanning does not display them: it needs at least one location per result ([SARIF support for code scanning, `result` object](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning#result-object)). The JSON format and the exit code still report them.

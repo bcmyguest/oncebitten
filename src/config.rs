@@ -266,6 +266,8 @@ pub struct Capture {
     pub relayed_prompt_markers: Vec<String>,
     /// Line prefixes a relay puts before a person's own message inside its frame.
     pub person_markers: Vec<String>,
+    /// Stores the end of a failed tool call's error output, secrets removed.
+    pub error_output: bool,
 }
 
 impl Default for Capture {
@@ -282,6 +284,7 @@ impl Default for Capture {
                 .map(|marker| (*marker).to_owned())
                 .collect(),
             person_markers: Vec::new(),
+            error_output: true,
         }
     }
 }
@@ -365,6 +368,8 @@ pub struct Suggest {
     pub host: Option<TriageTarget>,
     /// Candidates queued per run, at most.
     pub max_candidates: usize,
+    /// Lets `suggest --fixes` send merged fix pull requests to the host.
+    pub fixes: bool,
     /// Repo-relative guidance files; a `*` matches file names in one directory.
     pub guidance: Vec<String>,
 }
@@ -374,9 +379,17 @@ impl Default for Suggest {
         Suggest {
             host: None,
             max_candidates: DEFAULT_SUGGEST_MAX_CANDIDATES,
+            fixes: false,
             guidance: owned(DEFAULT_GUIDANCE_FILES),
         }
     }
+}
+
+/// Whose review comments become rule drafts, next to people's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Reviews {
+    pub agents: Vec<crate::review_agent::Agent>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +405,7 @@ pub struct Config {
     pub judge: Judge,
     pub corrections: Corrections,
     pub suggest: Suggest,
+    pub reviews: Reviews,
 }
 
 impl Config {

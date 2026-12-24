@@ -62,6 +62,9 @@ jobs:
       - name: Fresh project from artifacts
         if: inputs.source == 'artifacts'
         run: scripts/fresh-project.sh artifacts art
+      - name: First run on a clean machine
+        if: inputs.source == 'artifacts' && runner.os == 'Linux'
+        run: scripts/first-run.sh art
       - name: Fresh project from PyPI and npm
         if: inputs.source == 'published'
         env:

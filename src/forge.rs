@@ -7,6 +7,8 @@ use std::process::Command;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::harvest::search_bound;
+
 const CONFIG_KEY: &str = "forge";
 const GITHUB_HOST: &str = "github.com";
 const GITLAB_HOST_MARK: &str = "gitlab";
@@ -26,11 +28,18 @@ const GH_REVIEW_ENDPOINTS: [&str; 3] = [
 /// `closed_prs` asks for this many pull requests and fails when it gets them
 /// all, rather than drop the oldest.
 pub const CLOSED_FETCH_CAP: usize = 1000;
+const SECOND_MS: i64 = 1000;
 /// Projects each comment to the fields `ReviewComment` reads, one JSON object
 /// per line, so the rest of the payload never reaches oncebitten.
 const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), \
      path: .path, line: (.line // .original_line), hunk: .diff_hunk, \
-     author: (.user.login // \"\"), bot: (.user.type == \"Bot\")}";
+     author: (.user.login // \"\"), bot: (.user.type == \"Bot\"), \
+     author_id: .user.id, reply: (.in_reply_to_id != null), \
+     pr: (.pull_request_url // \"0\" | split(\"/\") | last | tonumber? // 0), \
+     created: (.created_at // \"\")}";
+/// `recent_inline_comments` reads at most this many pages of 100.
+const GH_RECENT_PAGES: usize = 3;
+const GH_PAGE: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,6 +104,18 @@ pub struct ReviewComment {
     pub author: String,
     #[serde(default)]
     pub bot: bool,
+    /// The account's numeric id: a login can be shared.
+    #[serde(default)]
+    pub author_id: Option<u64>,
+    /// Whether it answers another inline comment.
+    #[serde(default)]
+    pub reply: bool,
+    /// Its pull request, or 0 when the forge does not say.
+    #[serde(default)]
+    pub pr: u64,
+    /// RFC 3339, or empty.
+    #[serde(default)]
+    pub created: String,
 }
 
 /// A merged or closed pull request and when it closed, as unix ms.
@@ -102,6 +123,16 @@ pub struct ReviewComment {
 pub struct ClosedPr {
     pub number: u64,
     pub closed_ms: i64,
+}
+
+/// A merged pull request. `commit` is what the merge put on the base branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergedPr {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub merged_ms: i64,
+    pub commit: Option<String>,
 }
 
 pub trait Forge {
@@ -115,11 +146,25 @@ pub trait Forge {
         let _ = number;
         bail!("reading review comments is implemented for GitHub (`gh`) only")
     }
+    /// The newest inline review comments of the whole repository, newest first.
+    fn recent_inline_comments(&self) -> Result<Vec<ReviewComment>> {
+        bail!("reading review comments is implemented for GitHub (`gh`) only")
+    }
     /// Every merged or closed pull request that closed at or after `since`,
     /// an RFC 3339 UTC timestamp in whole seconds.
     fn closed_prs(&self, since: &str) -> Result<Vec<ClosedPr>> {
         let _ = since;
         bail!("listing closed pull requests is implemented for GitHub (`gh`) only")
+    }
+    /// Every pull request merged from `from_ms` to `to_ms`, both in whole seconds.
+    fn merged_prs(&self, from_ms: i64, to_ms: i64) -> Result<Vec<MergedPr>> {
+        let _ = (from_ms, to_ms);
+        bail!("listing merged pull requests is implemented for GitHub (`gh`) only")
+    }
+    /// The unified diff of pull request `number`.
+    fn diff(&self, number: u64) -> Result<String> {
+        let _ = number;
+        bail!("reading a pull request's diff is implemented for GitHub (`gh`) only")
     }
 }
 
@@ -269,6 +314,22 @@ struct GhClosed {
 }
 
 #[derive(Deserialize)]
+struct GhMerged {
+    number: u64,
+    title: String,
+    body: String,
+    #[serde(rename = "mergedAt")]
+    merged_at: String,
+    #[serde(rename = "mergeCommit")]
+    merge_commit: Option<GhCommit>,
+}
+
+#[derive(Deserialize)]
+struct GhCommit {
+    oid: String,
+}
+
+#[derive(Deserialize)]
 struct GhView {
     body: String,
     comments: Vec<GhComment>,
@@ -277,6 +338,23 @@ struct GhView {
 #[derive(Deserialize)]
 struct GhComment {
     body: String,
+}
+
+/// The comments `gh api --jq` printed, one JSON object per line.
+fn gh_comments(text: &str, endpoint: &str) -> Result<Vec<ReviewComment>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).with_context(|| format!("parsing gh api {endpoint}"))
+        })
+        .collect()
+}
+
+fn gh_time(number: u64, text: &str) -> Result<i64> {
+    let time: jiff::Timestamp = text
+        .parse()
+        .with_context(|| format!("PR #{number}: `{text}` is not a timestamp"))?;
+    Ok(time.as_millisecond())
 }
 
 impl Forge for GitHub {
@@ -329,11 +407,23 @@ impl Forge for GitHub {
             let text = self
                 .0
                 .run(&["api", "--paginate", &endpoint, "--jq", GH_REVIEW_JQ])?;
-            for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                out.push(
-                    serde_json::from_str(line)
-                        .with_context(|| format!("parsing gh api {endpoint}"))?,
-                );
+            out.extend(gh_comments(&text, &endpoint)?);
+        }
+        Ok(out)
+    }
+
+    fn recent_inline_comments(&self) -> Result<Vec<ReviewComment>> {
+        let mut out = Vec::new();
+        for page in 1..=GH_RECENT_PAGES {
+            let endpoint = format!(
+                "repos/{{owner}}/{{repo}}/pulls/comments?sort=created&direction=desc&per_page={GH_PAGE}&page={page}"
+            );
+            let text = self.0.run(&["api", &endpoint, "--jq", GH_REVIEW_JQ])?;
+            let comments = gh_comments(&text, &endpoint)?;
+            let last = comments.len() < GH_PAGE;
+            out.extend(comments);
+            if last {
+                break;
             }
         }
         Ok(out)
@@ -362,18 +452,57 @@ impl Forge for GitHub {
         }
         prs.into_iter()
             .map(|pr| {
-                let closed: jiff::Timestamp = pr.closed_at.parse().with_context(|| {
-                    format!(
-                        "PR #{}: closedAt `{}` is not a timestamp",
-                        pr.number, pr.closed_at
-                    )
-                })?;
                 Ok(ClosedPr {
                     number: pr.number,
-                    closed_ms: closed.as_millisecond(),
+                    closed_ms: gh_time(pr.number, &pr.closed_at)?,
                 })
             })
             .collect()
+    }
+
+    fn merged_prs(&self, from_ms: i64, to_ms: i64) -> Result<Vec<MergedPr>> {
+        let (first, last) = (search_bound(from_ms)?, search_bound(to_ms)?);
+        let search = format!("merged:{first}..{last}");
+        let cap = CLOSED_FETCH_CAP.to_string();
+        let text = self.0.run(&[
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--search",
+            &search,
+            "--json",
+            "number,title,body,mergedAt,mergeCommit",
+            "--limit",
+            &cap,
+        ])?;
+        let prs: Vec<GhMerged> = serde_json::from_str(&text).context("parsing gh pr list")?;
+        if prs.len() >= CLOSED_FETCH_CAP {
+            // GitHub returns no more than this for one search, so search each half.
+            if to_ms - from_ms < 2 * SECOND_MS {
+                bail!("{CLOSED_FETCH_CAP} or more pull requests merged at {first}");
+            }
+            let middle = from_ms + (to_ms - from_ms) / 2;
+            let mut halves = self.merged_prs(from_ms, middle)?;
+            halves.extend(self.merged_prs(middle + SECOND_MS, to_ms)?);
+            return Ok(halves);
+        }
+        prs.into_iter()
+            .map(|pr| {
+                Ok(MergedPr {
+                    number: pr.number,
+                    merged_ms: gh_time(pr.number, &pr.merged_at)?,
+                    title: pr.title,
+                    body: pr.body,
+                    commit: pr.merge_commit.map(|commit| commit.oid),
+                })
+            })
+            .collect()
+    }
+
+    fn diff(&self, number: u64) -> Result<String> {
+        self.0
+            .run(&["pr", "diff", &number.to_string(), "--color", "never"])
     }
 }
 

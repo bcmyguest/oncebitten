@@ -16,7 +16,7 @@ use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::proof;
 use crate::proposals::{Kind, ProposalRow, State};
-use crate::rule::{self, is_fixture_named, Check, Trigger};
+use crate::rule::{self, is_fixture_named, Check, Mode, Trigger};
 use crate::shell;
 use crate::steer::{Decision, SteerEvent};
 use crate::store::{self, Store};
@@ -125,12 +125,9 @@ pub fn require(
     terminal: bool,
     now: i64,
 ) -> Result<()> {
-    let agent = AGENT_VARS
-        .iter()
-        .find(|name| inputs.vars.contains_key(**name));
-    if terminal && agent.is_none() {
+    let Some(why) = no_person(inputs, terminal) else {
         return Ok(());
-    }
+    };
     if let Some(secret) = inputs.vars.get(APPROVAL_VAR) {
         let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
         let grant = read_grant(&path, &row.cluster)?
@@ -144,11 +141,19 @@ pub fn require(
             }
         }
     }
-    let why = match agent {
-        Some(name) => format!("{name} is set, so an agent runs this shell"),
-        None => "this command does not run in a terminal".to_owned(),
-    };
     bail!("{why}. {}", refusal(&row.cluster, deny))
+}
+
+/// Why no person can be typing this command; `None` when one may be.
+pub fn no_person(inputs: &Inputs, terminal: bool) -> Option<String> {
+    let agent = AGENT_VARS
+        .iter()
+        .find(|name| inputs.vars.contains_key(**name));
+    match agent {
+        Some(name) => Some(format!("{name} is set, so an agent runs this shell")),
+        None if !terminal => Some("this command does not run in a terminal".to_owned()),
+        None => None,
+    }
 }
 
 /// What a person needs to judge a rule: its sentence, its two examples and
@@ -162,6 +167,9 @@ pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
     let effect = match &rule.check {
         Check::Steer(_) if deny => "blocks the agent's command",
         Check::Steer(_) => "reminds the agent, blocks nothing",
+        _ if rule.mode == Mode::Warn => {
+            "warns about new hits in the agent and at git push, blocks nothing"
+        }
         _ => "blocks new hits in the agent and at git push",
     };
     let mut lines = vec![

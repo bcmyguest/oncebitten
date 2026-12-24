@@ -1,11 +1,13 @@
 use std::path::Path;
 
 use oncebitten::checker;
+use oncebitten::pipe;
 use oncebitten::replay::CheckKind;
 
 const USAGE: &str = "usage: oncebitten-checker [--as <path>] <rule.yml> <file> | [--as <path>] diff <rule.toml> <file>";
 
 fn main() {
+    pipe::exit_quietly_when_closed();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (shown, rest) = match args.as_slice() {
         [flag, shown, rest @ ..] if flag == "--as" => (Some(shown), rest),

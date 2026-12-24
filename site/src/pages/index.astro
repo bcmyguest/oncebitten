@@ -39,7 +39,7 @@ const sources = [
   { from: 'Your own words', what: 'Say “never use X, use Y” to your agent. It drafts the rule, oncebitten tests it, and you say yes or no.', command: 'oncebitten draft', slug: 'proposals' },
   { from: 'Agent sessions', what: 'Hooks record corrections, reverts and failures as you work. Say “never” and one session is enough; other mistakes need two.', command: 'oncebitten setup', slug: 'capture' },
   { from: 'Review comments', what: 'A comment that two GitHub pull requests raised.', command: 'oncebitten review-comments', slug: 'review-comments' },
-  { from: 'Commit history', what: 'The same kind of fix, repeated across commits.', command: 'oncebitten corrections --history', slug: 'corrections' },
+  { from: 'Merged fixes', what: 'Your agent reads the fix pull requests of the week and drafts at most three rules. Off until you turn it on.', command: 'oncebitten suggest --fixes', slug: 'suggest' },
   { from: 'Written guidance', what: 'Advice in files such as AGENTS.md that no rule enforces yet.', command: 'oncebitten suggest', slug: 'suggest' },
 ];
 ---

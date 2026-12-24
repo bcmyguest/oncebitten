@@ -47,6 +47,9 @@ pub enum RangeView {
 #[derive(Serialize)]
 struct RuleView {
     id: String,
+    /// The rule only warns: its outcome does not change `exit_code`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    warn_only: bool,
     #[serde(flatten)]
     outcome: OutcomeView,
 }
@@ -87,9 +90,10 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
         rules: report
             .checked
             .iter()
-            .map(rule)
+            .map(|item| rule(item, report.warn_only.contains(&item.id)))
             .chain(report.skipped.iter().map(|(id, reason)| RuleView {
                 id: id.clone(),
+                warn_only: report.warn_only.contains(id),
                 outcome: OutcomeView::Skipped {
                     reason: reason.clone(),
                 },
@@ -138,9 +142,10 @@ pub fn stage_name(stage: Stage) -> &'static str {
     }
 }
 
-fn rule(item: &Checked) -> RuleView {
+fn rule(item: &Checked, warn_only: bool) -> RuleView {
     RuleView {
         id: item.id.clone(),
+        warn_only,
         outcome: match &item.outcome {
             Outcome::Fired(findings) => OutcomeView::Fired {
                 findings: findings.iter().map(finding).collect(),

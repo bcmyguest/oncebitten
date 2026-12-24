@@ -406,7 +406,7 @@ fn settle_proof(
     prove: &dyn Fn(&Rule) -> Replayed,
     runtime: Runtime,
 ) -> Result<Proof> {
-    if proof::validity_under(rule, None, runtime) == Validity::Valid {
+    if proof::validity_under(rule, runtime) == Validity::Valid {
         return Ok(Proof::Proven);
     }
     let replayed = prove(rule);

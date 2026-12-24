@@ -13,7 +13,7 @@ No route needs a Rust toolchain. Every release on GitHub carries `oncebitten-<ta
 Once `oncebitten` is on `PATH` ([Command line](#command-line)), one command installs everything else:
 
 ```sh
-oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
+oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>]... [--scope user|project]
 ```
 
 | Step | What `setup` does |
@@ -24,6 +24,7 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
 | Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. `rust-no-unwrap` checks the whole crate at every push, so it stays off while the scan below finds `.unwrap()` calls outside test code. |
 | Gate hook | Adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
 | Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, writes `.git/hooks/pre-push`, a short script that runs the gate on the commits the push sends; delete the file to stop it. prek and pre-commit keep a hook you already have: they rename it to `pre-push.legacy` and still run it. Without either, `setup` leaves your hook as it is and writes no file into a `core.hooksPath` directory: the last line of the output then says that pushes from this machine are not checked and gives the line to add. A pre-push hook that prek or pre-commit wrote, or that calls `oncebitten gate`, counts as installed. |
+| Review agent | Looks for CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot among the newest 300 line comments on GitHub, and sets `reviews.agents` in `.oncebitten/config.toml` to those it finds. `--review-agent <name>` picks one, `--review-agent none` declines. A config that already sets the key is left alone. Without a signed-in `gh` it says so and the other steps go on. See [review-comments.md](review-comments.md#your-review-agent). |
 
 Outside a git repository `setup` does the host steps only and says so. It ends with what the shipped starter rules find in the repository, and one next step:
 
@@ -172,7 +173,7 @@ irm https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.ps1 | ie
 | `ONCEBITTEN_INSTALL_DIR` | `~/.local/bin`; Windows `%LOCALAPPDATA%\oncebitten\bin` | Where the binaries go |
 | `ONCEBITTEN_RELEASE_URL` | `https://github.com/bcmyguest/oncebitten/releases` | Releases base URL, for a mirror |
 
-`install.sh` needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. `install.ps1` needs Windows 10 1803 or later for `tar.exe`, and adds the install dir to the user `PATH`. Both refuse an archive whose checksum does not match.
+`install.sh` needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. It prints the line to run when `~/.local/bin` is not on your `PATH`. `install.ps1` needs Windows 10 1803 or later for `tar.exe`, and adds the install dir to the user `PATH`. Both refuse an archive whose checksum does not match.
 
 Then run `oncebitten setup` ([Setup](#setup)), or install hooks one host at a time: `oncebitten hooks install --host <claude|codex|cursor|copilot|opencode|pi|all> --scope user`.
 
@@ -209,6 +210,28 @@ repos:
 
 The templates in `templates/` install a pinned release with `install.sh`. The pre-commit hook `oncebitten-gate-system` runs the installed binary; `oncebitten-gate` builds from source instead (see [gate.md](gate.md)).
 
+## Uninstall
+
+```sh
+oncebitten setup --remove [--dry-run] [--yes]
+```
+
+Run it in each repository you set up, then remove the package. It prints what it will take out and asks once:
+
+| Part | What `--remove` does |
+| --- | --- |
+| Push hook | Deletes the hook that `setup` wrote. A hook that prek or pre-commit installed goes when no other hook is configured, or when `setup` installed it and no other hook names the pre-push stage; the hook you had before (`pre-push.legacy`) comes back. All worktrees of a repository share this hook. Otherwise it stays, with a line that says so. |
+| Gate entry | Takes this repository's entry out of `.pre-commit-config.yaml`, other lines unchanged, and deletes the file when nothing else is in it (it keeps `repos: []` when another pre-commit hook still reads the file). Commit the change: it turns the push check off for everybody who pulls it. |
+| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. |
+| Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
+| Stays | Rules and settings in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
+
+A second run finds nothing to remove. Exit 0 when done or declined, 1 when something is left for you or failed, 2 on a refusal or an error.
+
+Then remove the package the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
+
+Removed the package first? Pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run the command. A hook entry at `rev: v0.8.3` or older only says that `oncebitten` was not found.
+
 ## From source
 
 ```sh
@@ -224,4 +247,4 @@ The build compiles tree-sitter grammars and SQLite, so it needs a C compiler.
 
 The npm package is published last, after the GitHub Release exists, because its launcher downloads the binary from that release. Rerun **Release** on the tag to publish a version npm lacks.
 
-`tests/it/packaging.rs` and `tests/it/gate.rs` fail if the pinned versions differ. `scripts/fresh-project.sh` is the install smoke test: `scripts/fresh-project.sh artifacts <dir>` for the local wheel, npm tarball and release tarball, `scripts/fresh-project.sh published <version>` for the registries.
+`tests/it/packaging.rs` and `tests/it/gate.rs` fail if the pinned versions differ. `scripts/fresh-project.sh` is the install smoke test: `scripts/fresh-project.sh artifacts <dir>` for the local wheel, npm tarball and release tarball, `scripts/fresh-project.sh published <version>` for the registries. `scripts/first-run.sh <dir>` walks a newcomer's first run from the release tarball in a clean container (needs Docker): install, `setup`, draft a rule, accept it, break it, see the agent hook report it and `git push` refuse it. It prints the time of each step, and CI runs it on every pull request.

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -31,6 +32,8 @@ pub struct Checked {
 pub struct Ran {
     pub checked: Vec<Checked>,
     pub excepted: usize,
+    /// Ids of the `warn` rules, whose outcomes never change the exit code.
+    pub warn_only: BTreeSet<String>,
     /// Rules skipped for their `[needs]`.
     pub warnings: Vec<String>,
 }
@@ -49,11 +52,21 @@ pub fn run(inputs: &Inputs, base: &str) -> Result<Ran, Failure> {
     Ok(Ran {
         checked,
         excepted,
+        warn_only: warn_only(&rules),
         warnings: skipped_needs(rules.iter()),
     })
 }
 
-/// Runs the active block rules among `rules` against the changed repo-relative
+/// The ids of the `warn` rules among `rules`.
+pub fn warn_only<'a>(rules: impl IntoIterator<Item = &'a Resolved>) -> BTreeSet<String> {
+    rules
+        .into_iter()
+        .filter(|resolved| resolved.rule.mode == Mode::Warn)
+        .map(|resolved| resolved.id.clone())
+        .collect()
+}
+
+/// Runs the active block and warn rules among `rules` against the changed repo-relative
 /// paths. Steer rules are skipped: they act in the agent, not on git changes.
 /// Judge rules are skipped: `gate pr` runs them. Rules with `[needs]` run only
 /// when `with_needs` is set.
@@ -73,11 +86,11 @@ pub fn run_rules<'a>(
         .collect()
 }
 
-/// Whether `run_rules` runs the rule: active, block mode, not a judge, and
+/// Whether `run_rules` runs the rule: active, block or warn mode, not a judge, and
 /// without `[needs]` unless `with_needs`.
 pub fn runs(resolved: &Resolved, with_needs: bool) -> bool {
     resolved.rule.status == Status::Active
-        && resolved.rule.mode == Mode::Block
+        && resolved.rule.mode.runs_in_gate()
         && !matches!(resolved.rule.check, Check::Judge { .. })
         && (with_needs || resolved.rule.needs.is_empty())
 }
@@ -115,14 +128,14 @@ pub fn git_names(inputs: &Inputs, repo: &Path, args: &[&str]) -> Result<Vec<Stri
         .collect()
 }
 
-/// One warning per active block rule that declares `[needs]`, for the stages
+/// One warning per active block or warn rule that declares `[needs]`, for the stages
 /// that skip such rules.
 pub fn skipped_needs<'a>(rules: impl IntoIterator<Item = &'a Resolved>) -> Vec<String> {
     rules
         .into_iter()
         .filter(|resolved| {
             resolved.rule.status == Status::Active
-                && resolved.rule.mode == Mode::Block
+                && resolved.rule.mode.runs_in_gate()
                 && !resolved.rule.needs.is_empty()
         })
         .map(|resolved| {
@@ -135,9 +148,11 @@ pub fn skipped_needs<'a>(rules: impl IntoIterator<Item = &'a Resolved>) -> Vec<S
         .collect()
 }
 
-pub fn exit_code(checked: &[Checked]) -> i32 {
+/// 2 if a rule could not run, 1 if one fired, 0 otherwise. Rules in
+/// `warn_only` count for nothing.
+pub fn exit_code(checked: &[Checked], warn_only: &BTreeSet<String>) -> i32 {
     let mut code = 0;
-    for item in checked {
+    for item in checked.iter().filter(|item| !warn_only.contains(&item.id)) {
         match item.outcome {
             Outcome::Clean => {}
             Outcome::Fired(_) => code = code.max(1),
