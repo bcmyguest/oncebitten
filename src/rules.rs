@@ -131,6 +131,13 @@ pub fn is_shipped_example(id: &str) -> bool {
         .any(|dir| dir.path() == std::path::Path::new(id))
 }
 
+/// A file of a shipped example, such as its `check.yml`.
+pub fn example_text(id: &str, name: &str) -> Option<&'static str> {
+    EXAMPLES
+        .get_file(std::path::Path::new(id).join(name))?
+        .contents_utf8()
+}
+
 pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
     load_with(inputs, ci, false).map(|(rules, _)| rules)
 }

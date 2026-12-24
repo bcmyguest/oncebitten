@@ -36,6 +36,7 @@ use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
+use oncebitten::starter;
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
@@ -44,20 +45,9 @@ use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
-const SETUP_NEXT: &[(&str, &str)] = &[
-    (
-        "oncebitten doctor",
-        "check the installation and this repository",
-    ),
-    (
-        "oncebitten corrections --history",
-        "seed rules from corrections in this repository's commit history",
-    ),
-    (
-        "oncebitten review-comments",
-        "seed rules from review comments on closed pull requests",
-    ),
-];
+/// This preset checks the whole crate, so one old hit would refuse every push.
+const WHOLE_CRATE_PRESET: &str = "rust-no-unwrap";
+const ANY_SENTENCE: &str = "\"Never use X, use Y\"";
 
 #[derive(Parser)]
 #[command(
@@ -444,6 +434,9 @@ enum GateStage {
         /// Check changes since the merge-base with this ref instead of the pushed range
         #[arg(long)]
         base: Option<String>,
+        /// Read the pushed refs from stdin, as git's own pre-push hook gets them for this remote
+        #[arg(long, value_name = "REMOTE", conflicts_with = "base")]
+        git_hook: Option<String>,
         /// Output format on stdout
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -719,7 +712,7 @@ fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
 fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let root = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let (plan, config_path, config) = setup::plan_presets(&root)?;
+    let (plan, config_path, config) = setup::plan_presets(&root, &[])?;
     if plan.tools.is_empty() {
         println!("detected: nothing");
     }
@@ -1935,10 +1928,39 @@ fn run_check(base: &str) -> Result<()> {
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let (stage, base, format) = match &stage {
-        GateStage::PrePush { base, format } => (Stage::PrePush, base.as_deref(), *format),
+        GateStage::PrePush {
+            git_hook: Some(remote),
+            format,
+            ..
+        } => std::process::exit(run_git_hook(&inputs, remote, *format)?),
+        GateStage::PrePush { base, format, .. } => (Stage::PrePush, base.as_deref(), *format),
         GateStage::Pr { base, format } => (Stage::Pr, Some(base.as_str()), *format),
     };
-    let report = match gate::run(&inputs, stage, base) {
+    std::process::exit(gate_once(&inputs, stage, base, format)?)
+}
+
+/// Runs the gate on each ref git is about to push and returns the worst exit code.
+fn run_git_hook(inputs: &Inputs, remote: &str, format: Format) -> Result<i32> {
+    use std::io::Read;
+
+    let mut updates = String::new();
+    std::io::stdin().read_to_string(&mut updates)?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let mut worst = 0;
+    for (from, to) in gate::pushed(inputs, &repo, remote, &updates)? {
+        let mut inputs = inputs.clone();
+        inputs.vars.remove(gate::FROM_REF);
+        if let Some(from) = from {
+            inputs.vars.insert(gate::FROM_REF.to_owned(), from);
+            inputs.vars.insert(gate::TO_REF.to_owned(), to);
+        }
+        worst = worst.max(gate_once(&inputs, Stage::PrePush, None, format)?);
+    }
+    Ok(worst)
+}
+
+fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) -> Result<i32> {
+    let report = match gate::run(inputs, stage, base) {
         Ok(report) => report,
         Err(failure) => {
             let errors: Vec<String> = match &failure {
@@ -2007,10 +2029,10 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exceptions::describe(exception)
         );
     }
-    if let Some(notice) = proposals_notice(&inputs) {
+    if let Some(notice) = proposals_notice(inputs) {
         eprintln!("{notice}");
     }
-    std::process::exit(report.exit_code(stage))
+    Ok(report.exit_code(stage))
 }
 
 fn report_excepted(excepted: usize) {
@@ -2379,13 +2401,16 @@ struct RepoPlan {
     config: Option<(String, Vec<String>)>,
     gate: ConfigStep,
     push: PushStep,
+    survey: Result<starter::Survey>,
+    /// A preset that fits but would refuse every push today.
+    left_off: Option<&'static str>,
 }
 
 impl RepoPlan {
     fn changes(&self) -> bool {
         self.config.is_some()
             || matches!(self.gate, ConfigStep::Write { .. })
-            || matches!(self.push, PushStep::Run(_))
+            || matches!(self.push, PushStep::Run(_) | PushStep::Write { .. })
     }
 }
 
@@ -2436,14 +2461,19 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
     let finish = |failed: bool, repo: Option<&RepoPlan>| {
-        println!("next:");
-        for (command, why) in SETUP_NEXT {
-            println!("  {command:<34} {why}");
+        if let Some(repo) = repo {
+            print_survey(repo);
         }
-        if let Some(PushStep::Manual(command) | PushStep::Failed(command)) =
-            repo.map(|repo| &repo.push)
-        {
-            println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED);
+        match repo.map(|repo| &repo.push) {
+            Some(PushStep::Manual(hook)) => println!(
+                "warning: {}; {}",
+                setup::PUSH_UNCHECKED,
+                setup::push_by_hand(hook)
+            ),
+            Some(PushStep::Failed(command)) => {
+                println!("warning: {}; run: {command}", setup::PUSH_UNCHECKED)
+            }
+            _ => {}
         }
         i32::from(failed)
     };
@@ -2493,6 +2523,13 @@ fn run_setup(yes: bool, dry_run: bool, names: &[String], scope: Scope) -> Result
                 failed = true;
             }
         }
+        if let PushStep::Write { path, text } = &repo.push {
+            if let Err(error) = setup::write_push(path, text) {
+                eprintln!("oncebitten setup: {error:#}");
+                repo.push = PushStep::Failed("oncebitten setup".to_owned());
+                failed = true;
+            }
+        }
     }
     print_setup(scope_name, &hosts, repo.as_ref(), true);
     Ok(finish(failed, repo.as_ref()))
@@ -2523,10 +2560,18 @@ fn print_setup(
 }
 
 fn plan_repo(inputs: &Inputs, root: PathBuf) -> Result<RepoPlan> {
-    let (plan, config_path, config) = setup::plan_presets(&root)?;
+    let survey = starter::survey(inputs, &root, starter::TIME_LIMIT);
+    let leave_off: Vec<&'static str> = match &survey {
+        Ok(survey) if survey.hits(WHOLE_CRATE_PRESET).is_some() => vec![WHOLE_CRATE_PRESET],
+        _ => Vec::new(),
+    };
+    let (plan, config_path, config) = setup::plan_presets(&root, &leave_off)?;
     let rev = format!("v{}", env!("CARGO_PKG_VERSION"));
     let gate = setup::plan_config(&root, setup::gate_hook_id(), &rev)?;
     let push = setup::plan_push(inputs, &root)?;
+    let left_off = leave_off
+        .into_iter()
+        .find(|id| plan.presets.iter().all(|preset| preset.id != *id));
     Ok(RepoPlan {
         preset_ids: plan.presets.iter().map(|preset| preset.id).collect(),
         root,
@@ -2534,7 +2579,49 @@ fn plan_repo(inputs: &Inputs, root: PathBuf) -> Result<RepoPlan> {
         config,
         gate,
         push,
+        survey,
+        left_off,
     })
+}
+
+/// What the starter rules found, then the one next step.
+fn print_survey(repo: &RepoPlan) {
+    let survey = match &repo.survey {
+        Ok(survey) => survey,
+        Err(error) => {
+            println!("starter rules: not run: {error:#}");
+            println!("next: tell your agent one rule in one sentence: {ANY_SENTENCE}");
+            return;
+        }
+    };
+    if survey.found.is_empty() {
+        println!("starter rules: none fit; they cover Python, JavaScript, TypeScript and Rust");
+    } else {
+        let read = match survey.read < survey.files {
+            true => format!("the first {} of {}", survey.read, survey.files),
+            false => survey.files.to_string(),
+        };
+        println!("starter rules, run on {read} tracked file(s):");
+    }
+    for found in &survey.found {
+        if found.hits.count == 0 {
+            println!("  {:<14} finds nothing", found.id);
+            continue;
+        }
+        println!("  {:<14} {}", found.id, hits::summary_text(&found.hits));
+        for sample in &found.hits.samples {
+            println!("  {:<14}   {}", "", check::terminal_safe(sample));
+        }
+    }
+    let sentence = survey
+        .found
+        .iter()
+        .filter(|found| found.hits.count > 0)
+        .find_map(|found| found.sentence)
+        .map_or(ANY_SENTENCE.to_owned(), |sentence| {
+            format!("\"{sentence}\"")
+        });
+    println!("next: tell your agent one rule in one sentence: {sentence}");
 }
 
 /// One line per host: the hooks setup installs, finds present, leaves to the
@@ -2619,6 +2706,9 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             repo.preset_ids.join(", ")
         ),
     }
+    if let Some(id) = repo.left_off {
+        println!("  presets        left {id} off: it checks the whole crate, so the hits below would stop every push");
+    }
     match &repo.gate {
         ConfigStep::Present { path, id } => {
             println!("  gate hook      already present: {id} in {}", path.display())
@@ -2637,8 +2727,13 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             println!("  pre-push hook  already installed: {}", path.display())
         }
         PushStep::Run(command) => println!("  pre-push hook  {run} {}", command.join(" ")),
-        PushStep::Manual(command) => {
-            println!("  pre-push hook  neither prek nor pre-commit is on PATH; run: {command}")
+        PushStep::Write { path, .. } => println!(
+            "  pre-push hook  {} {}",
+            if applied { "wrote" } else { "would write" },
+            path.display()
+        ),
+        PushStep::Manual(hook) => {
+            println!("  pre-push hook  left alone: {}", hook.display())
         }
         PushStep::Failed(command) => {
             println!("  pre-push hook  failed: {command}; fix the error above and run it again")

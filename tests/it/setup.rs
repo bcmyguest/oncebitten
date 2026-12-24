@@ -356,7 +356,12 @@ mod cli {
             "{out}"
         );
         assert!(out.contains("dry run: nothing written"), "{out}");
-        assert!(out.contains("oncebitten corrections --history"), "{out}");
+        assert!(
+            out.ends_with(
+                "next: tell your agent one rule in one sentence: \"Never use X, use Y\"\n"
+            ),
+            "{out}"
+        );
         assert_eq!(files_under(repo.root.path()), before);
     }
 
@@ -453,29 +458,53 @@ mod cli {
     }
 
     #[test]
-    fn without_a_hook_runner_setup_prints_the_command() {
+    fn without_a_hook_runner_setup_writes_the_git_hook_once() {
         let repo = sandbox();
+        let hook = repo.project().join(".git/hooks/pre-push");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        assert!(out.contains("pre-push hook  would write"), "{out}");
+        assert!(!hook.exists());
         let output = setup(&repo, &["--yes"]);
         assert_eq!(code(&output), 0, "{}", both(&output));
         let out = stdout(&output);
-        assert!(out.contains("neither prek nor pre-commit is on PATH; run: uv tool install prek && prek install --hook-type pre-push"), "{out}");
+        assert!(out.contains("pre-push hook  wrote"), "{out}");
         assert!(out.contains("none found"), "{out}");
+        assert!(!out.contains("not checked"), "{out}");
+        let again = stdout(&setup(&repo, &["--yes"]));
+        assert!(
+            again.contains("pre-push hook  already installed"),
+            "{again}"
+        );
     }
 
     #[test]
-    fn setup_ends_by_saying_pushes_are_unchecked_until_the_hook_is_installed() {
+    fn setup_leaves_a_hook_it_did_not_write_and_ends_by_saying_so() {
         let repo = sandbox();
-        for args in [&["--yes"][..], &["--yes"], &["--dry-run"]] {
-            let out = stdout(&setup(&repo, args));
-            let last = out.lines().last().unwrap();
+        let hook = repo.project().join(".git/hooks/pre-push");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        super::support::write_script(&hook, "exec make lint");
+        let before = fs::read_to_string(&hook).unwrap();
+        let unchecked = |out: &str| {
+            let last = out.lines().last().unwrap().to_owned();
             assert!(
-                last.contains(
-                    "pushes from this machine are not checked; run: uv tool install prek"
-                ),
+                last.contains("pushes from this machine are not checked; add this line to")
+                    && last.contains("oncebitten gate pre-push || exit 1"),
                 "{out}"
             );
-        }
+        };
+        unchecked(&stdout(&setup(&repo, &["--yes"])));
+        assert_eq!(fs::read_to_string(&hook).unwrap(), before);
 
+        fs::remove_file(&hook).unwrap();
+        let shared = repo.root.path().join("shared-hooks");
+        repo.git(&["config", "core.hooksPath", shared.to_str().unwrap()]);
+        unchecked(&stdout(&setup(&repo, &["--yes"])));
+        assert!(!shared.exists() && !hook.exists());
+    }
+
+    #[test]
+    fn a_failing_hook_runner_ends_with_the_command_to_run() {
+        let repo = sandbox();
         fake(repo.root.path(), "prek", "exit 1");
         let failed = setup(&repo, &["--yes"]);
         assert_eq!(code(&failed), 1, "{}", both(&failed));
@@ -491,6 +520,97 @@ mod cli {
         fake(repo.root.path(), "prek", PREK);
         let out = stdout(&setup(&repo, &["--yes"]));
         assert!(!out.contains("not checked"), "{out}");
+    }
+
+    /// Pushes `branch` to a bare remote through the hook setup wrote.
+    fn push(repo: &Repo, args: &[&str]) -> Output {
+        let path = format!("{}:/usr/bin:/bin", bin(repo.root.path()).display());
+        std::process::Command::new("git")
+            .arg("push")
+            .args(args)
+            .current_dir(repo.project())
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", home(repo))
+            .env("XDG_CONFIG_HOME", repo.root.path().join("xdg-config"))
+            .env("XDG_DATA_HOME", repo.root.path().join("data"))
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_written_hook_blocks_a_push_that_breaks_a_rule() {
+        let repo = sandbox();
+        let remote = repo.root.path().join("remote.git");
+        repo.git(&["init", "-q", "--bare", remote.to_str().unwrap()]);
+        repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        repo.write("app.py", "x = 1\n");
+        repo.write(
+            ".oncebitten/config.toml",
+            "[rules]\nuse_examples = [\"py-utcnow\"]\n",
+        );
+        repo.commit_all("start");
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        let first = push(&repo, &["origin", "HEAD:refs/heads/main"]);
+        assert!(first.status.success(), "{}", both(&first));
+
+        repo.write("bad.py", "now = datetime.utcnow()\n");
+        repo.commit_all("bad");
+        for target in ["HEAD:refs/heads/main", "HEAD:refs/heads/new-branch"] {
+            let blocked = push(&repo, &["origin", target]);
+            assert!(!blocked.status.success(), "{}", both(&blocked));
+            assert!(both(&blocked).contains("bad.py:1"), "{}", both(&blocked));
+        }
+        // A deleted branch sends no code.
+        let deleted = push(&repo, &["origin", ":refs/heads/main"]);
+        assert!(!both(&deleted).contains("bad.py"), "{}", both(&deleted));
+
+        repo.write("bad.py", "now = datetime.now(UTC)\n");
+        repo.commit_all("fixed");
+        let fixed = push(&repo, &["origin", "HEAD:refs/heads/new-branch"]);
+        assert!(fixed.status.success(), "{}", both(&fixed));
+    }
+
+    #[test]
+    fn setup_ends_with_what_the_starter_rules_find_and_one_next_step() {
+        let repo = sandbox();
+        repo.write("app.py", "import x\nnow = datetime.utcnow()\n");
+        repo.write("web.js", "import a from \"a\";\n");
+        repo.commit_all("start");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        let tail = &out[out.find("starter rules").unwrap()..];
+        assert_eq!(
+            tail,
+            "starter rules, run on 2 tracked file(s):\n  \
+             py-utcnow      1 hit in 1 file\n                   \
+             app.py:2: datetime.utcnow()\n  \
+             js-moment      finds nothing\n  \
+             py-no-print    finds nothing\n\
+             next: tell your agent one rule in one sentence: \
+             \"Never use datetime.utcnow(), use datetime.now(UTC)\"\n"
+        );
+    }
+
+    #[test]
+    fn setup_leaves_the_whole_crate_preset_off_when_it_would_stop_every_push() {
+        let repo = sandbox();
+        repo.write("Cargo.toml", "[package]\nname = \"x\"\n");
+        repo.write("src/main.rs", "fn main() { Some(1).unwrap(); }\n");
+        repo.commit_all("start");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        assert!(out.contains("left rust-no-unwrap off"), "{out}");
+        assert!(!out.contains("would enable"), "{out}");
+        assert!(out.contains("rust-no-unwrap 1 hit in 1 file"), "{out}");
+
+        repo.write(
+            ".oncebitten/config.toml",
+            "[rules]\nuse_examples = [\"rust-no-unwrap\"]\n",
+        );
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        assert!(
+            out.contains("already enabled: rust-no-unwrap") && !out.contains("left rust"),
+            "{out}"
+        );
     }
 
     #[test]
