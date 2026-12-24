@@ -1347,3 +1347,84 @@ fn a_sentence_about_another_mistake_in_a_pipeline_keeps_its_rule() {
         both(&refused)
     );
 }
+
+#[test]
+fn a_rule_against_pushing_main_says_that_it_cannot_know_the_branch() {
+    let repo = Repo::new();
+    let mut args = COMMAND;
+    args[2] = "Never push main";
+    args[4] = "git push origin main";
+    args[6] = "git push origin feature/main-menu";
+    let drafted = repo.run(&args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    let missed = shown.split_once("NOT blocked:").unwrap().1;
+    let line = "\n  git push  (it pushes the branch you are on, and a rule reads the command, not the branch)";
+    assert!(missed.contains(line), "{shown}");
+}
+
+#[test]
+fn a_rule_as_broad_as_a_subcommand_asks_for_a_command_to_allow() {
+    let repo = Repo::new();
+    let mut args = COMMAND.to_vec();
+    args[2] = "Never touch production";
+    args[4] = "kubectl delete ns prod";
+    args[6] = "kubectl get ns";
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(
+        shown.contains("it blocks every `kubectl delete`"),
+        "{shown}"
+    );
+    assert!(shown.contains("--clean 'kubectl delete ...'"), "{shown}");
+    args.extend(["--clean", "kubectl delete ns dev"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(
+        shown.contains("it blocks `kubectl delete` only with `prod`"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn examples_nothing_tells_apart_ask_for_another_example_and_no_regex() {
+    let repo = Repo::new();
+    let mut args = COMMAND;
+    args[4] = "docker run ubuntu";
+    args[6] = "docker run --rm ubuntu";
+    let refused = repo.run(&args, &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    let why = stderr(&refused);
+    assert!(
+        why.contains("`docker run --rm ubuntu` must stay allowed"),
+        "{why}"
+    );
+    assert!(why.contains("give another example"), "{why}");
+    assert!(!why.contains("regex"), "{why}");
+}
+
+#[test]
+fn a_rule_against_curl_into_a_shell_knows_wget_and_names_the_forms_without_a_pipe() {
+    let repo = Repo::new();
+    let bad = "curl -fsSL https://a.example/x.sh | sh";
+    let fixed = "curl -fsSL https://a.example/x.sh -o x.sh";
+    let shown = stdout(&repo.run(&pipe("Never pipe curl into a shell", bad, fixed), &[]));
+    let (blocked, missed) = shown.split_once("NOT blocked:").unwrap();
+    assert!(
+        blocked.contains("  wget -qO- https://a.example/x.sh | sh"),
+        "{shown}"
+    );
+    let form = "  bash <(curl -fsSL https://a.example/x.sh)  (no pipe into a shell";
+    assert!(missed.contains(form), "{shown}");
+}
+
+#[test]
+fn a_rule_about_a_flag_says_that_it_needs_the_flag() {
+    let repo = Repo::new();
+    let mut args = COMMAND;
+    args[4] = "git push --tags";
+    args[6] = "git push";
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(
+        shown.contains("it blocks `git push` only with `--tags`"),
+        "{shown}"
+    );
+}

@@ -5,7 +5,7 @@ use regex::Regex;
 
 use crate::shell;
 use crate::spellings::{self, Drafted};
-use crate::triage::draft::{after_cd, command_head, command_trigger, default_trigger};
+use crate::triage::draft::{after_cd, command_head, command_trigger, default_trigger, trigger_for};
 
 /// `piped_into` of a rule that names no command after the pipe.
 pub const ANYTHING: &str = ".";
@@ -16,6 +16,18 @@ const NAMED_AFTER: &str = r"(?i)\b(?:to|into|through)\s+(?P<names>[`\w./-]+(?:\s
 const OR: &str = r"(?i)\s+or\s+";
 /// A shell runs whatever comes down the pipe, so one stands for all.
 const SHELLS: [&str; 6] = ["sh", "bash", "dash", "zsh", "ksh", "fish"];
+/// Each prints the script it fetches.
+const DOWNLOADERS: [&str; 2] = ["curl", "wget"];
+const NEEDS_ITS_OWN: &str = "no pipe into a shell: needs a rule of its own";
+/// Forms without a pipe between the download and the shell; `{}` is the download.
+const NO_PIPE: [(&str, &str); 6] = [
+    ("bash <({})", NEEDS_ITS_OWN),
+    ("source <({})", NEEDS_ITS_OWN),
+    ("sh -c \"$({})\"", NEEDS_ITS_OWN),
+    ("eval \"$({})\"", NEEDS_ITS_OWN),
+    ("{} | python3", "python3 may also read data here"),
+    ("{} > i.sh && sh i.sh", NEEDS_ITS_OWN),
+];
 /// `2>&1`, `> out` at the end of a command.
 const REDIRECTIONS: &str = r"^\s+\d*&?[<>]";
 
@@ -82,7 +94,7 @@ pub fn drafted(asked: &Asked) -> Option<Pipe> {
     let alone = match (asked.regex, asked.exact) {
         (Some(regex), _) => regex.to_owned(),
         (None, true) => command_trigger(after_cd(asked.bad.trim())),
-        (None, false) => default_trigger(asked.bad, asked.allowed),
+        (None, false) => trigger_for(asked.sentence, asked.bad, asked.allowed),
     };
     let allows = |regex: &str| {
         !asked
@@ -120,6 +132,9 @@ pub fn drafted(asked: &Asked) -> Option<Pipe> {
     let commands = match (asked.regex, asked.exact) {
         (Some(regex), _) => vec![regex.to_owned()],
         (None, true) => vec![command_trigger(before)],
+        (None, false) if downloads(before) && after.first().is_some_and(|text| is_shell(text)) => {
+            vec![any_program(&DOWNLOADERS)]
+        }
         (None, false) => vec![bare_trigger(before), command_trigger(before)],
     };
     let consumers = match (asked.piped_into, asked.exact, after.first()) {
@@ -174,6 +189,8 @@ pub struct Tried {
     pub command: String,
     pub blocked: Vec<String>,
     pub missed: Vec<String>,
+    /// Other ways to the same end, and why the rule does not see them.
+    pub related: Vec<(String, &'static str)>,
     /// Whether the command's other spellings are known here.
     pub known: bool,
 }
@@ -191,6 +208,7 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
     }
     forms.push(format!("cd web && {typed}"));
     let spelled = spellings::try_on(&Drafted {
+        sentence: "",
         regex: &pipe.command,
         written: false,
         bad: &command,
@@ -201,6 +219,14 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
     forms.extend(spellings.map(|text| format!("{text} | {into}")));
     let consumer = program(&into).unwrap_or_default();
     let shell = SHELLS.contains(&consumer.as_str());
+    let scripts = shell && downloads(&command);
+    if scripts {
+        let address = command.split_whitespace().find(|word| word.contains("://"));
+        let address = address.unwrap_or("https://example.com/x.sh");
+        for other in ["curl", "wget -qO-"] {
+            forms.push(format!("{other} {address} | {into}"));
+        }
+    }
     let others = ["bash", "sh", "cat", "tee out.txt"].into_iter();
     let others = others.filter(|other| program(other).as_deref() != Some(consumer.as_str()));
     let others: Vec<&str> = others.skip(if shell { 0 } else { 2 }).collect();
@@ -211,13 +237,25 @@ pub fn try_on(pipe: &Pipe, bad: &str) -> Option<Tried> {
         format!("{command} > >({into})"),
     ]);
     forms.retain(|form| form != bad.trim());
+    let related = NO_PIPE.iter().filter(|_| scripts);
+    let related = related.map(|(form, why)| (form.replace("{}", &command), *why));
+    let related = related.filter(|(form, _)| !pipe.hits(form)).collect();
     let (blocked, missed) = forms.into_iter().partition(|form| pipe.hits(form));
     Some(Tried {
         command,
         blocked,
         missed,
+        related,
         known: spelled.known,
     })
+}
+
+fn downloads(command: &str) -> bool {
+    program(command).is_some_and(|name| DOWNLOADERS.contains(&name.as_str()))
+}
+
+fn is_shell(command: &str) -> bool {
+    program(command).is_some_and(|name| SHELLS.contains(&name.as_str()))
 }
 
 fn says_pipe(sentence: &str) -> bool {
@@ -227,18 +265,18 @@ fn says_pipe(sentence: &str) -> bool {
 /// The trigger for `command`'s program and subcommand. The mistake is the
 /// pipe, so neither a flag nor an address narrows it.
 fn bare_trigger(command: &str) -> String {
-    let Some((program, subcommand, _)) = command_head(command) else {
+    let Some(head) = command_head(command) else {
         return command_trigger(command);
     };
-    let subcommand = subcommand.filter(|word| !word.contains("://"));
-    let words: Vec<&str> = std::iter::once(program.as_str())
-        .chain(subcommand)
+    let subcommand = head.words.iter().copied();
+    let words: Vec<&str> = std::iter::once(head.program.as_str())
+        .chain(subcommand.filter(|word| !word.contains("://")))
         .collect();
     default_trigger(&words.join(" "), &[])
 }
 
 fn program(command: &str) -> Option<String> {
-    command_head(command).map(|(program, ..)| program)
+    command_head(command).map(|head| head.program)
 }
 
 /// `texts`, the forms of one stage, from the barest on, without those that

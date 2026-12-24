@@ -17,6 +17,7 @@ use crate::config::{self, Inputs};
 use crate::engine::astgrep::{self, Scanner};
 use crate::evidence;
 use crate::lifecycle;
+use crate::named;
 use crate::pattern_advice::{self, Import, Setting};
 use crate::pipes::{self, Asked, Pipe};
 use crate::proof::Replayed;
@@ -31,7 +32,7 @@ use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
 use crate::triage::draft::{
-    after_cd, command_trigger, default_trigger, CommandTrigger, Draft, DraftFile, Engine,
+    after_cd, command_trigger, exact_trigger, trigger_for, CommandTrigger, Draft, DraftFile, Engine,
 };
 
 /// Every host's shell tool, as the shipped steer rules name it.
@@ -209,13 +210,23 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     if let Some(pipe) = pipe_of(rule) {
         return tried_pipe(&pipe, request);
     }
-    let mut lines = report(&spellings::try_on(&drafted(request, regex)), request);
-    let typed = command_trigger(after_cd(request.bad.trim()));
+    let asked = drafted(request, regex);
+    let forms = spellings::try_on(&asked);
+    let mut lines = report(&forms, request);
+    let narrow = forms.wider.is_none() && !forms.missed.is_empty();
+    if !asked.written && (!forms.known || narrow) {
+        lines.extend(named::reach(asked.bad, regex));
+    }
+    let typed = command_trigger(asked.bad);
     let narrow = spellings::try_on(&drafted(request, &typed));
     // The typed regex of `git checkout .` also blocks `git checkout main`, so nobody wants it.
-    if !drafted(request, regex).written
+    if !asked.written
         && regex != typed
         && narrow.harmless.is_empty()
+        && !asked
+            .allowed
+            .iter()
+            .any(|text| spellings::hits(&typed, text))
         && !narrow.missed.is_empty()
     {
         lines.push(TO_NARROW.to_owned());
@@ -267,7 +278,7 @@ pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<S
         None => {
             let made = [
                 command_trigger(after_cd(bad.trim())),
-                default_trigger(&bad, &allowed),
+                trigger_for(&rule.description, &bad, &allowed),
             ];
             let written = (!made.iter().any(|made| made == regex)).then(|| regex.to_owned());
             (written, None, Forms::Same)
@@ -323,14 +334,19 @@ fn tried_pipe(pipe: &Pipe, request: &Request) -> Vec<String> {
     let Some(tried) = pipes::try_on(pipe, &request.bad) else {
         return Vec::new();
     };
+    let listed = |forms: &[String]| -> Vec<String> {
+        forms.iter().map(|text| format!("  {text}")).collect()
+    };
+    let mut missed = listed(&tried.missed);
+    missed.extend(related_lines(&tried.related));
     let mut lines = Vec::new();
     for (title, forms) in [
-        ("also tried, blocked:", &tried.blocked),
-        ("also tried, NOT blocked:", &tried.missed),
+        ("also tried, blocked:", listed(&tried.blocked)),
+        ("also tried, NOT blocked:", missed),
     ] {
         if !forms.is_empty() {
             lines.push(title.to_owned());
-            lines.extend(forms.iter().map(|text| format!("  {text}")));
+            lines.extend(forms);
         }
     }
     if !tried.known {
@@ -382,27 +398,36 @@ fn pipe_for(request: &Request, exact: bool) -> Option<Pipe> {
 }
 
 fn unknown(command: &str) -> String {
-    let words: Vec<&str> = command.split_whitespace().take(2).collect();
     format!(
         "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
-         does not know this command; think of your own and add a --regex",
-        words.join(" ")
+         does not know this command; one that must be blocked too needs a rule of its own",
+        named::shown(command)
     )
 }
 
 fn drafted<'a>(request: &'a Request, regex: &'a str) -> Drafted<'a> {
     let allowed = std::iter::once(&request.fixed).chain(&request.clean);
+    let allowed: Vec<&str> = allowed.map(String::as_str).collect();
     let (written, forms) = match &request.look {
         Look::Command { regex, forms, .. } => (regex.is_some(), *forms),
         _ => (false, Forms::Same),
     };
     Drafted {
+        sentence: &request.sentence,
         regex,
         written,
-        bad: after_cd(request.bad.trim()),
-        allowed: allowed.map(String::as_str).collect(),
+        bad: match written {
+            true => after_cd(request.bad.trim()),
+            false => named::without_sudo(&request.sentence, after_cd(request.bad.trim()), &allowed),
+        },
+        allowed,
         closest: !written && forms != Forms::Wider,
     }
+}
+
+fn related_lines(related: &[(String, &'static str)]) -> Vec<String> {
+    let line = |(text, why): &(String, &str)| format!("  {text}  ({why})");
+    related.iter().map(line).collect()
 }
 
 fn report(tried: &Tried, request: &Request) -> Vec<String> {
@@ -428,6 +453,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
         };
         format!("  {text}  ({kind}: needs a rule of its own)")
     }));
+    missed.extend(related_lines(&tried.related));
     if !missed.is_empty() {
         lines.push("also tried, NOT blocked:".to_owned());
         lines.extend(missed);
@@ -445,7 +471,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
         lines.push(format!("not tried: a short or long form of `{flag}`"));
     }
     if !tried.known {
-        lines.push(unknown(after_cd(&request.bad)));
+        lines.push(unknown(drafted(request, "").bad));
     }
     match &tried.wider {
         Some(_) => {
@@ -466,7 +492,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
             }
         }
         None if !tried.missed.is_empty() => lines.push(
-            "no wider rule covers those and leaves your allowed examples alone; write a --regex"
+            "no wider rule covers those and leaves your allowed examples alone; each needs a rule of its own"
                 .to_owned(),
         ),
         None => {}
@@ -598,6 +624,13 @@ pub fn queue(
         })?;
     }
     draft.validate()?;
+    if let Some(allowed) = alike(request, &draft) {
+        bail!(
+            "the rule fails its examples: `{allowed}` must stay allowed, and nothing tells it from \
+             the bad example\ngive another example: a --bad with a word that only the forbidden \
+             command has, or an allowed command that lacks one of its words"
+        );
+    }
     test(&draft)?;
     let (name, proposal) = proposal_of(&home, &draft, &draft.id);
     if let Some(row) = store.proposal(&proposal)? {
@@ -1145,7 +1178,8 @@ pub fn build(request: &Request) -> Result<Draft> {
             let mut command = match (regex, forms) {
                 _ if pipe.is_some() => pipe.as_ref().map_or(String::new(), |p| p.command.clone()),
                 (Some(regex), _) => regex.clone(),
-                (None, Forms::Same) => default_trigger(bad, &drafted(request, "").allowed),
+                (None, Forms::Same) => trigger_for(sentence, bad, &drafted(request, "").allowed),
+                (None, Forms::Typed) => exact_trigger(bad, &drafted(request, "").allowed),
                 (None, _) => command_trigger(bad),
             };
             if *forms == Forms::Wider {
@@ -1301,6 +1335,16 @@ fn test_change(dir: &Path, rule: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// An allowed example that a drafted command rule blocks, unless the person wrote its regex.
+fn alike<'a>(request: &'a Request, draft: &'a Draft) -> Option<&'a str> {
+    let trigger = draft.trigger.as_ref()?;
+    let asked = drafted(request, &trigger.command);
+    let mut allowed = asked.allowed.into_iter();
+    allowed.find(|text| {
+        !asked.written && trigger.piped_into.is_none() && spellings::hits(&trigger.command, text)
+    })
 }
 
 /// Whether a rule for the language of `path` also filters by path.

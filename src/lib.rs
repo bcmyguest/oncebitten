@@ -37,6 +37,7 @@ pub mod linter_setting;
 pub mod live;
 pub mod lockfile;
 pub mod lsp;
+pub mod named;
 pub mod needs;
 pub mod pattern_advice;
 pub mod pipe;
