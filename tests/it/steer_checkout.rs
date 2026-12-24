@@ -137,7 +137,7 @@ fn a_session_in_the_main_checkout_is_refused_only_what_acts_on_it() {
             "cd .. && git -C tree merge x",
             "pushd @tree && git merge x",
             "cd @tree && eval 'git merge x'",
-            "eval 'cd @tree' && git merge x",
+            "eval \"cd @tree\" && git merge x",
             "bash -c 'cd ../tree && git merge x'",
             "env -C @tree git merge x",
             "sudo --chdir=@tree git merge x",
