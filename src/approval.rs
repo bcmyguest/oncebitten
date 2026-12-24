@@ -281,6 +281,8 @@ impl Change {
 
     /// Letting the findings of `rule` through in `repo` where `exception` says.
     pub fn exempt(repo: &Path, rule: &Resolved, exception: &Exception) -> Result<Change> {
+        // The yes covers the shown text, so hook and command must spell the path alike.
+        let repo = canonical(repo)?;
         let effect = effect_text(&rule.rule, false);
         let mut lines = vec![
             "Let this rule's findings through (exception)?".to_owned(),
@@ -314,7 +316,7 @@ impl Change {
         Ok(Change {
             key: format!(
                 "except {} {} {command}",
-                canonical(repo)?.display(),
+                repo.display(),
                 canonical(dir)?.display()
             ),
             dir: dir.to_owned(),
