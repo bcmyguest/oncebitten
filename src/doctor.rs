@@ -857,6 +857,11 @@ fn evidence_store(inputs: &Inputs) -> Line {
     };
     let shown = path.display();
     match store::probe(&path) {
+        Ok(Probe::Current | Probe::Older(_)) if store::readable_by_others(&path) => warn(
+            check,
+            format!("other accounts can read {shown}"),
+            format!("the next capture makes it private; if this stays, chmod 600 {shown}"),
+        ),
         Ok(Probe::Current) => ok(check, format!("opens: {shown}")),
         Ok(Probe::Missing) => ok(check, format!("empty; the first capture creates {shown}")),
         Ok(Probe::Older(version)) => ok(
