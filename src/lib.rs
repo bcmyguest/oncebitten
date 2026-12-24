@@ -8,6 +8,7 @@ pub mod config;
 pub mod corrections;
 pub mod delivery;
 pub mod doctor;
+pub mod drafting;
 pub mod duplicates;
 pub mod engine;
 pub mod evidence;

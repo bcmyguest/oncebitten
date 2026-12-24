@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 
 use crate::approval;
 use crate::config::{self, Inputs, Platform};
+use crate::drafting;
 use crate::fires;
 use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
@@ -490,6 +491,11 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
             eprintln!("oncebitten steer: {error:#}");
             None
         });
+    if let SteerEvent::Prompt { prompt } = &input.event {
+        decision
+            .inform
+            .extend(drafting::hint(prompt, &inputs).map(str::to_owned));
+    }
     let output = render_approved(host, &input.event, &decision, approved);
     if output.is_some() {
         let fired: Vec<&str> = active

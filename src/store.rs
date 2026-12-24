@@ -924,6 +924,15 @@ impl Store {
             .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?)
     }
 
+    /// Deletes a proposal nobody has answered, so a corrected draft can take its id.
+    pub fn remove_waiting_proposal(&self, cluster: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM proposals WHERE cluster = ?1 AND state = ?2",
+            params![cluster, State::Waiting.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub fn proposal(&self, cluster: &str) -> Result<Option<ProposalRow>> {
         Ok(self
             .query_proposals("WHERE cluster = ?1", &[&cluster])?
