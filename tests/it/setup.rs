@@ -980,7 +980,7 @@ mod cli {
         let said = both(&refused);
         let named = format!(
             "{} is oncebitten 0.8.3, and this hook needs {} or later",
-            fs::canonicalize(&old).unwrap().join("oncebitten").display(),
+            old.join("oncebitten").display(),
             env!("CARGO_PKG_VERSION")
         );
         assert!(said.contains(&named), "{said}");
@@ -994,11 +994,13 @@ mod cli {
         );
         let fix = &said[said.find("run: ").expect("a command") + 5..];
         let ran = sh(&bin(repo.root.path()), &["-c", fix.trim()]);
-        assert_eq!(
-            stdout(&ran),
-            fs::canonicalize(&old).unwrap().to_str().unwrap(),
-            "{said}{}",
-            both(&ran)
+        assert_eq!(stdout(&ran), old.to_str().unwrap(), "{said}{}", both(&ran));
+
+        super::support::write_script(&old.join("oncebitten"), "node old.js; exit 2");
+        let npm = both(&sh(&old, &[hook.to_str().unwrap(), "origin"]));
+        assert!(
+            npm.contains("run: npm install -g oncebitten@latest"),
+            "{npm}"
         );
     }
 

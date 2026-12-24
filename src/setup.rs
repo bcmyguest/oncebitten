@@ -584,21 +584,26 @@ fn push_script(exe: &Path) -> String {
         "#!/bin/sh\n\
          {OWN_HOOK_LINE} Delete this file to stop it.\n\
          {OWN_HOOK_EXE}{exe}' needs='{needs}'\n\
-         folder() {{ (cd \"$(dirname \"$1\")\" && {{ pwd -W 2>/dev/null || pwd; }}); }}\n\
+         say() {{ printf '%s\\n' \"$*\" >&2; }}\n\
+         folder() {{ (CDPATH= cd \"$(dirname \"$1\")\" && {{ pwd -W 2>/dev/null || pwd; }}); }}\n\
          quoted() {{ folder \"$1\" | sed \"s/'/$2/g\"; }}\n\
          found=$(command -v oncebitten) || found=$exe\n\
          if [ -x \"$found\" ]; then\n\
          \x20   \"$found\" {GATE_ARGS} --git-hook \"$1\" --help >/dev/null 2>&1 && exec \"$found\" {GATE_ARGS} --git-hook \"$1\"\n\
          \x20   version=$(\"$found\" --version 2>/dev/null)\n\
-         \x20   echo \"push refused: $(folder \"$found\")/$(basename \"$found\") is ${{version:-an oncebitten that does not start}}, and this hook needs $needs or later, so nothing checked this push.\" >&2\n\
+         \x20   say \"push refused: $(folder \"$found\")/$(basename \"$found\") is ${{version:-an oncebitten that does not start}}, and this hook needs $needs or later, so nothing checked this push.\"\n\
+         \x20   if [ \"$(head -c 2 \"$found\")\" = '#!' ] && grep -q node \"$found\"; then\n\
+         \x20       say \"To replace it, run: npm install -g oncebitten@latest\"\n\
+         \x20       exit 1\n\
+         \x20   fi\n\
          \x20   case \"$(uname -s)\" in\n\
-         \x20       MINGW* | MSYS* | CYGWIN*) echo \"To replace it, run in PowerShell: \\$env:ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"''\")'; irm {INSTALLER}.ps1 | iex\" >&2 ;;\n\
-         \x20       *) echo \"To replace it, run: curl -fsSL {INSTALLER}.sh | ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"'\\\\\\\\''\")' sh\" >&2 ;;\n\
+         \x20       MINGW* | MSYS* | CYGWIN*) say \"To replace it, run in PowerShell: \\$env:ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"''\")'; irm {INSTALLER}.ps1 | iex\" ;;\n\
+         \x20       *) say \"To replace it, run: curl -fsSL {INSTALLER}.sh | ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"'\\\\\\\\''\")' sh\" ;;\n\
          \x20   esac\n\
          \x20   exit 1\n\
          fi\n\
-         echo '{GONE}' >&2\n\
-         echo \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/pre-push'\" >&2\n\
+         say '{GONE}'\n\
+         say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/pre-push'\"\n\
          exit 1\n"
     )
 }

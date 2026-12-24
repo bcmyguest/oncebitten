@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 use crate::rule::is_kebab_case;
 use crate::signal::DEFAULT_CORRECTION_LEXICON;
 
+/// Read by the install scripts and the npm launcher, not by this program.
+const INSTALLER_VARS: [&str; 4] = [
+    "ONCEBITTEN_VERSION",
+    "ONCEBITTEN_INSTALL_DIR",
+    "ONCEBITTEN_RELEASE_URL",
+    "ONCEBITTEN_CACHE_DIR",
+];
+
 const PROJECT_DIR: &str = ".oncebitten";
 const CONFIG_FILE: &str = "config.toml";
 pub const GIT_MARKER: &str = ".git";
@@ -903,6 +911,7 @@ fn unknown_env_vars(vars: &BTreeMap<String, String>) -> impl Iterator<Item = &st
         .map(String::as_str)
         .filter(|name| name.starts_with(ENV_PREFIX))
         .filter(|name| !ENV_VARS.iter().any(|(known, _, _)| known == name))
+        .filter(|name| !INSTALLER_VARS.contains(name))
 }
 
 fn merge(

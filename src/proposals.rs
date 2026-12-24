@@ -407,8 +407,9 @@ pub fn possible_duplicate(
     Ok(first_match(&Candidate { id, class, text }, &others))
 }
 
-/// The first queued or rejected row whose evidence text reads as `cluster`'s:
-/// one message delivered to several sessions, whatever class triage gave each.
+/// The first waiting row whose evidence text reads as `cluster`'s: one message
+/// delivered to several sessions, whatever class triage gave each. Deciding a row
+/// deletes its events, and SQLite gives their ids to new ones.
 fn same_evidence(store: &Store, cluster: &Cluster) -> Result<Option<Mark>> {
     let texts: Vec<&str> = cluster
         .occurrences
@@ -420,7 +421,7 @@ fn same_evidence(store: &Store, cluster: &Cluster) -> Result<Option<Mark>> {
         return Ok(None);
     }
     for row in store.proposals()? {
-        if row.cluster == cluster.id {
+        if row.cluster == cluster.id || row.state != State::Waiting {
             continue;
         }
         let theirs = store.event_summaries(&row.occurrences)?;
