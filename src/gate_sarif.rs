@@ -205,14 +205,13 @@ pub fn report(report: &Report, stage: Stage) -> Log {
         message: text(&gate::change_note(change)),
         associated_rule: None,
     }));
-    let proof_level = match stage {
-        Stage::Pr => "error",
-        Stage::PrePush => "warning",
-    };
     let configuration = report
         .proofs
         .iter()
-        .map(|(id, validity)| notification(proof_level, &gate::describe(id, validity), id))
+        .map(|(id, validity)| {
+            let level = report.proof_level(stage, id);
+            notification(level, &gate::describe(id, validity), id)
+        })
         .chain(report.expired.iter().map(|exception| Notification {
             level: "warning",
             message: text(&format!(

@@ -60,7 +60,7 @@ note: this pull request changes .oncebitten/baseline.json (+3 -0 entries); it ta
 
 Rules come from the tip of the base branch, not from the merge base, so a branch cut before a rule existed is judged by that rule too. The checked paths still start at the merge base. `gate pre-push`, `check` and the hooks read your checkout: try a new rule with `oncebitten check` or `oncebitten gate pre-push --base origin/main`.
 
-The pull request's own `.oncebitten/` must also be fit to merge, because it judges the next pull request: it has to load, and each of its active rules needs a valid [proof](#proofs). Otherwise the gate exits 2. When the pull request changes a file under `.oncebitten/`, the gate loads and proves the committed version, exactly as the next gate will. `.oncebitten/`, `rules/`, everything in `rules/` and the four files must be regular files and directories: a symlink or submodule there exits 2, because its target could be a file any pull request can edit.
+The pull request's own `.oncebitten/` must also be fit to merge, because it judges the next pull request: it has to load, and each of its active rules needs a valid [proof](#proofs). Otherwise the gate exits 2, except that a `warn` rule without a valid proof only prints a warning. When the pull request changes a file under `.oncebitten/`, the gate loads and proves the committed version, exactly as the next gate will. `.oncebitten/`, `rules/`, everything in `rules/` and the four files must be regular files and directories: a symlink or submodule there exits 2, because its target could be a file any pull request can edit.
 
 | Pull request | Result |
 |---|---|
@@ -119,7 +119,7 @@ The gate does not trust `proof.json`, because anybody can write one. When the fi
 
 An `openshell` proof is also tied to its checker: where it records a `checker_sha256`, the gate compares that with the `oncebitten-checker` beside the running binary; a different hash makes the proof stale. When that file is absent, as in CI without the musl checker, the comparison is skipped. With `sandbox.runtime = "openshell"` the gate refuses a `local` proof.
 
-A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. `pr` prints `error` and exits 2 after running the rules. `pre-push` prints `warning` and exits as if the proof were valid.
+A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. For a `block` rule or a steer rule, `pr` prints `error` and exits 2 after running the rules. For a `warn` rule, and always in `pre-push`, the gate prints `warning` and exits as if the proof were valid.
 
 A shipped example from `rules.use_examples` is active, but its directory sits in the data directory, so CI has no proof for it and `gate pr` exits 2. Copy the example into `.oncebitten/rules/`, replay it and commit the proof.
 

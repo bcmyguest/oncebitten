@@ -95,6 +95,22 @@ fn a_warn_rule_prints_its_finding_and_passes_until_it_is_promoted() {
 }
 
 #[test]
+fn a_warn_rule_without_a_proof_passes_the_pull_request_gate_until_it_blocks() {
+    let repo = repo();
+    let dir = repo.project().join(".oncebitten/rules/py-utcnow");
+    fs::remove_file(dir.join("proof.json")).unwrap();
+    let args = ["gate", "pr", "--base", "HEAD~1"];
+    let output = repo.run(&args, &[]);
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    let line = "warning: py-utcnow: no replay proof";
+    assert!(stderr(&output).contains(line), "{}", both(&output));
+
+    lifecycle::promote(&inputs(&repo), "py-utcnow").unwrap();
+    let output = repo.run(&args, &[]);
+    assert_eq!(code(&output), 2, "{}", both(&output));
+}
+
+#[test]
 fn a_warn_rule_that_could_not_run_does_not_fail_the_push() {
     let repo = repo();
     let body = "description = \"d\"\nmode = \"warn\"\nstatus = \"active\"\nengine = \"native\"\ncommand = [\"no-such-tool-here\"]\n";

@@ -2044,10 +2044,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
         fires::record(&inputs.vars, &inputs.cwd, &fired);
     }
     for (id, validity) in &report.proofs {
-        let level = match stage {
-            Stage::Pr => "error",
-            Stage::PrePush => "warning",
-        };
+        let level = report.proof_level(stage, id);
         eprintln!("{level}: {}", gate::describe(id, validity));
     }
     for (id, reason) in &report.skipped {

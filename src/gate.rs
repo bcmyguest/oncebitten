@@ -56,6 +56,8 @@ pub struct Report {
     pub changes: Vec<String>,
     /// Rules in the checkout whose proof does not stand.
     pub proofs: Vec<(String, Validity)>,
+    /// Ids of the checkout's `warn` rules, whose failing proof is only a warning.
+    pub warn_proofs: BTreeSet<String>,
     /// Outcomes with baselined findings removed.
     pub checked: Vec<Checked>,
     /// Ids of the `warn` rules, whose outcomes never change the exit code.
@@ -76,14 +78,24 @@ pub struct Report {
 pub type ForgeFor<'a> = &'a dyn Fn(forge::Kind, &Path) -> Box<dyn Forge>;
 
 impl Report {
-    /// 2 if a block rule could not run, or for `pr` a proof is missing or stale;
+    /// 2 if a block rule could not run, or for `pr` its proof is missing or stale;
     /// 1 if a block rule fired on a new violation; 0 otherwise.
     pub fn exit_code(&self, stage: Stage) -> i32 {
         let code = check::exit_code(&self.checked, &self.warn_only);
-        if stage == Stage::Pr && !self.proofs.is_empty() {
+        let unproven = |(id, _): &(String, Validity)| self.proof_level(stage, id) == "error";
+        if self.proofs.iter().any(unproven) {
             2
         } else {
             code
+        }
+    }
+
+    /// `error` when rule `id`'s failing proof fails this stage, else `warning`.
+    pub fn proof_level(&self, stage: Stage, id: &str) -> &'static str {
+        if stage == Stage::Pr && !self.warn_proofs.contains(id) {
+            "error"
+        } else {
+            "warning"
         }
     }
 }
@@ -139,6 +151,7 @@ pub fn run_with_forge(
     let gated = gated(rules);
     let settings = &config.judge;
     let to_prove = merged.as_ref().map_or(&own_rules, |merged| &merged.rules);
+    let warn_proofs = check::warn_only(to_prove);
     let proofs = proved(to_prove)
         .into_iter()
         .filter(|resolved| needs_proof(&resolved.rule.check))
@@ -219,6 +232,7 @@ pub fn run_with_forge(
         changes,
         range,
         proofs,
+        warn_proofs,
         checked,
         warn_only: check::warn_only(gated.iter().copied()),
         known,
