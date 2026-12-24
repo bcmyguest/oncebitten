@@ -327,7 +327,8 @@ fn more_merges_than_one_search_returns_are_read_in_halves() {
         .collect();
     assert_eq!(ranges[1].0, ranges[0].0);
     assert_eq!(ranges[2].1, ranges[0].1);
-    assert!(ranges[1].1 < ranges[2].0, "{ranges:?}");
+    let second = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second();
+    assert_eq!(second(ranges[1].1) + 1, second(ranges[2].0), "{ranges:?}");
 }
 
 #[test]
