@@ -397,6 +397,12 @@ fn value_options(program: &str) -> Option<String> {
     known.map(|(_, names)| format!(r"\s+(?:{names})\s+{VALUE}"))
 }
 
+/// Whether the other spellings of `command` are listed here.
+pub fn knows(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    group_of(SAME, &words).is_some() || same_as_first(&words).is_some()
+}
+
 /// Tries `drafted` on other spellings of its bad example.
 pub fn try_on(drafted: &Drafted) -> Tried {
     let blocks = |command: &str| hits(drafted.regex, command);

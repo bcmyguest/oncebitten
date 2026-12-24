@@ -350,7 +350,7 @@ fn a_steer_engine_draft_needs_mode_steer() {
 }
 
 #[test]
-fn a_steer_draft_writes_an_inform_rule_with_the_recorded_command_as_bad() {
+fn a_steer_draft_writes_a_blocking_rule_with_the_recorded_command_as_bad() {
     let draft = steer_draft(
         "steer",
         "steer",
@@ -363,12 +363,13 @@ fn a_steer_draft_writes_an_inform_rule_with_the_recorded_command_as_bad() {
     let text = std::fs::read_to_string(dir.join("rule.toml")).unwrap();
     assert!(text.contains("engine = \"steer\""), "{text}");
     assert!(text.contains("[steer]"), "{text}");
-    assert!(text.contains("action = \"inform\""), "{text}");
+    assert!(text.contains("action = \"deny\""), "{text}");
+    assert!(text.contains("status = \"proposed\""), "{text}");
     let rule = rule::load_rule(&dir).unwrap();
     let Check::Steer(steer) = &rule.check else {
         panic!("expected a steer rule, got {:?}", rule.check);
     };
-    assert_eq!(steer.action, rule::Action::Inform);
+    assert_eq!(steer.action, rule::Action::Deny);
     assert_eq!(
         oncebitten::steer::replay(&dir, steer),
         oncebitten::replay::Verdict::Proven

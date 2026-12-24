@@ -8,7 +8,7 @@ use oncebitten::proposals::repo_key;
 use oncebitten::steer::{render, Decision, SteerEvent};
 use oncebitten::store::{Kind, ProposalRow, State, Store};
 use serde_json::{json, Value};
-use support::{both, code, Repo};
+use support::{both, code, stdout, Repo};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -701,6 +701,36 @@ fn session_start_announces_waiting_proposals_of_the_repo() {
     let elsewhere_payload = hook_payload(&elsewhere, "s", "SessionStart", json!({}));
     silent(&steer(&repo, "claude", &elsewhere_payload, &[]));
     silent(&steer(&repo, "cursor", &payload, &[]));
+}
+
+#[test]
+fn a_session_hears_of_a_waiting_proposal_once_and_never_after_a_snooze() {
+    let repo = Repo::new();
+    std::fs::create_dir_all(db(&repo).parent().unwrap()).unwrap();
+    queue(&repo, "tool-failure-aaaa", Kind::Proposal, State::Waiting);
+    let start = |session: &str, source: &str| {
+        let payload = hook_payload(&repo, session, "SessionStart", json!({"source": source}));
+        steer(&repo, "claude", &payload, &[])
+    };
+    let first = start("s", "startup");
+    assert!(
+        stdout(&first).contains("proposals snooze <id>"),
+        "{}",
+        both(&first)
+    );
+    silent(&start("s", "resume"));
+    silent(&start("s", "compact"));
+    queue(&repo, "tool-failure-bbbb", Kind::Proposal, State::Waiting);
+    let later = stdout(&start("s", "resume"));
+    assert!(later.contains("Ids: tool-failure-bbbb"), "{later}");
+
+    for id in ["tool-failure-aaaa", "tool-failure-bbbb"] {
+        let snoozed = repo.run(&["proposals", "snooze", id], &[("CLAUDECODE", "1")]);
+        assert_eq!(code(&snoozed), 0, "{}", both(&snoozed));
+    }
+    silent(&start("next", "startup"));
+    let listed = stdout(&repo.run(&["proposals", "list"], &[]));
+    assert!(listed.contains("tool-failure-aaaa"), "{listed}");
 }
 
 #[test]

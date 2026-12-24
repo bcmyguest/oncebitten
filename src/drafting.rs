@@ -81,8 +81,9 @@ without asking first: a draft blocks nothing. There are three kinds: `oncebitten
 command the agent must not run), `oncebitten draft code` (a code pattern) and `oncebitten draft diff` (a \
 change to one file that needs a change to another, such as a changelog, tests or docs). Each takes their \
 sentence and tests the rule; see its `--help`. When they mean all their projects, or \
-outside a git repository, add `--everywhere` to `draft command`. Show them what it prints and ask whether to \
-turn it on.";
+outside a git repository, add `--everywhere` to `draft command`. Show them what it prints and ask once \
+whether to turn it on; if they want to leave it, run `oncebitten proposals snooze <id>` and never mention \
+that rule again.";
 
 /// What a drafted rule looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1079,6 +1080,23 @@ fn import_of(inputs: &Inputs, repo: &Path, examples: &[&str], root: &str) -> Opt
     let first = imports.next()?;
     // `import time` in one file and `from datetime import time` in another name two things.
     imports.all(|import| import == first).then_some(first)
+}
+
+/// The rule `request` describes, when it tells its own examples apart.
+pub fn tested_draft(request: &Request) -> Result<Draft> {
+    let draft = build(request)?;
+    draft.validate()?;
+    test(&draft)?;
+    Ok(draft)
+}
+
+/// Whether `repo` already has the rule `draft` describes, or a person decided about it as
+/// a draft of `queue`.
+pub fn is_known(store: &Store, inputs: &Inputs, repo: &Path, draft: &Draft) -> Result<bool> {
+    let decided =
+        store.proposal(&proposal_of(&Home::Repo(repo.to_path_buf()), draft, &draft.id).1)?;
+    let loaded = proposals::load_rules(inputs)?;
+    Ok(decided.is_some() || loaded.iter().any(|entry| entry.rule.id == draft.id))
 }
 
 /// The rule `request` describes, still untested.

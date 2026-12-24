@@ -110,6 +110,47 @@ fn a_sentence_becomes_a_command_rule_that_blocks_after_a_yes() {
     assert_eq!(run("pnpm add react"), Value::Null);
 }
 
+/// Drafts with `args`, accepts with `flag`, and returns what the draft, `show` and `accept` said.
+fn accepted_as_shown(repo: &Repo, args: &[&str], flag: &[&str]) -> [String; 3] {
+    let drafted = repo.run(args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let shown = stdout(&repo.run(&["proposals", "show", &id], &[]));
+    let accept = [&["proposals", "accept", &id][..], flag].concat();
+    let (_, accepted) = accept_as(repo, &accept);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    [stdout(&drafted), shown, stdout(&accepted)]
+}
+
+#[test]
+fn a_plain_yes_does_what_the_draft_and_the_proposal_show() {
+    for (args, effect) in [
+        (&COMMAND[..], "blocks the agent's command"),
+        (&CODE[..], "blocks new hits in the agent and at git push"),
+    ] {
+        let repo = Repo::new();
+        for said in accepted_as_shown(&repo, args, &[]) {
+            assert!(said.contains(effect), "{said}");
+            assert!(!said.contains("--deny"), "{said}");
+            assert!(!said.contains("action = \"inform\""), "{said}");
+        }
+    }
+}
+
+#[test]
+fn remind_accepts_a_drafted_rule_that_blocks_nothing() {
+    for (args, effect) in [
+        (&COMMAND[..], "reminds the agent, blocks nothing"),
+        (&CODE[..], "warns about new hits"),
+    ] {
+        let repo = Repo::new();
+        let [drafted, _, accepted] = accepted_as_shown(&repo, args, &["--remind"]);
+        assert!(drafted.contains(" --remind"), "{drafted}");
+        assert!(accepted.contains(effect), "{accepted}");
+        assert!(accepted.contains("rules promote"), "{accepted}");
+    }
+}
+
 #[test]
 fn a_code_rule_shows_what_it_finds_here_and_waits() {
     let repo = Repo::new();
@@ -628,7 +669,7 @@ fn the_question_shows_the_old_rule_and_what_stops_being_blocked() {
     assert!(faked.contains(verdict), "{faked}");
     fs::write(&waiting, honest).unwrap();
 
-    let (reminding, secret) = ask("");
+    let (reminding, secret) = ask(" --remind");
     assert!(
         reminding.contains("WEAKER: the old rule blocks; the new one reminds"),
         "{reminding}"
@@ -643,7 +684,7 @@ fn the_question_shows_the_old_rule_and_what_stops_being_blocked() {
     assert_ne!(changed, text);
     fs::write(&file, changed).unwrap();
     let refused = repo.run(
-        &["proposals", "accept", &id],
+        &["proposals", "accept", &id, "--remind"],
         &[("ONCEBITTEN_APPROVAL", &secret)],
     );
     assert_eq!(code(&refused), 2, "{}", both(&refused));

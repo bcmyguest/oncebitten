@@ -68,7 +68,7 @@ to block only the form you typed, draft it again with --exact
 In Claude Code you say yes in the permission prompt. With any other agent you run that command in your own terminal: an agent's shell is refused.
 
 ```text
-$ oncebitten proposals accept 9c1c833b039b --deny
+$ oncebitten proposals accept 9c1c833b039b
 accepted 9c1c833b039b: /home/dev/p/.oncebitten/rules.local/never-use-git-push-force is active and blocks the agent's command
 $ oncebitten rules list
 local/never-use-git-push-force  steer  active  local  blocks
@@ -80,7 +80,7 @@ The rule works on your machine, in this repository. From 0.12.0, `oncebitten dra
 |---|---|
 | `oncebitten setup` | installs the hooks; `setup --remove` takes them out |
 | `oncebitten draft` | turns a sentence into a tested rule that waits for your yes |
-| `oncebitten proposals accept <id>` | turns the rule on |
+| `oncebitten proposals accept <id>` | turns the rule on; `--remind` makes it a reminder that blocks nothing |
 | `oncebitten rules list` | shows which rules are on, and which block |
 | `oncebitten doctor` | checks the installation and changes nothing |
 
