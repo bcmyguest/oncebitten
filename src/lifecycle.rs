@@ -1,5 +1,5 @@
-//! `rules retire` and `rules rollback`: status changes to a project or local
-//! rule's `rule.toml`, made in place so its comments and layout survive.
+//! `rules retire`, `rules rollback` and `rules promote`: status and mode
+//! changes to a project or local rule's `rule.toml`, made in place so its comments and layout survive.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -7,11 +7,12 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::config::{self, Inputs};
 use crate::registry::{Layer, Resolved};
-use crate::rule::Status;
+use crate::rule::{Mode, Status};
 use crate::rules::{self, Failure};
 
 pub const RETIRED_REASON: &str = "retired_reason";
 const STATUS: &str = "status";
+const MODE: &str = "mode";
 
 /// The rule.toml a rollback changed, and the git commands that restore an
 /// earlier version of its directory.
@@ -73,6 +74,24 @@ pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
             format!("git restore --source <commit> -- {dir}"),
         ],
     })
+}
+
+/// Turns an active `warn` rule into a `block` rule. Its proof stays valid.
+pub fn promote(inputs: &Inputs, id: &str) -> Result<PathBuf, Failure> {
+    let resolved = editable_rule(inputs, id, "promote it")?;
+    let rule = resolved.rule;
+    if rule.status != Status::Active || rule.mode != Mode::Warn {
+        return Err(Failure::CouldNotRun(anyhow!(
+            "`{id}` is {} with mode = \"{}\"; only an active warn rule is promoted",
+            rule.status.as_str(),
+            rule.mode.as_str()
+        )));
+    }
+    edit(&rule.file, |document| {
+        document[MODE] = toml_edit::value(Mode::Block.as_str());
+    })
+    .map_err(Failure::CouldNotRun)?;
+    Ok(rule.file)
 }
 
 /// `action` reads as an instruction, such as "retire it".

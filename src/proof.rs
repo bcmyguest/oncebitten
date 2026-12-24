@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Runtime;
 use crate::registry::{Layer, Resolved};
 use crate::replay::{replay_dir, Backend, Verdict};
-use crate::rule::{Check, Rule, Status};
+use crate::rule::{Check, Mode, Rule, Status};
 
 pub const PROOF_FILE: &str = "proof.json";
 const RULE_FILE: &str = "rule.toml";
@@ -85,7 +85,8 @@ pub fn proof_path(dir: &Path) -> PathBuf {
 /// path, a NUL, its length as a little-endian u64, then its bytes with CRLF
 /// read as LF, so a Windows checkout hashes like a Unix one. The top-level
 /// `rule.toml` hashes without its `status` key, so approving a proposed
-/// rule keeps its proof valid (see `status_free_bytes`).
+/// rule keeps its proof valid, and `mode = "warn"` as `block`, so promoting
+/// one does too (see `approval_free_bytes`).
 pub fn dir_hash(dir: &Path) -> Result<String> {
     let mut files = Vec::new();
     collect(dir, dir, &mut files)?;
@@ -93,7 +94,7 @@ pub fn dir_hash(dir: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
     for (relative, path) in &files {
         let bytes = if relative == RULE_FILE {
-            status_free_bytes(path)?
+            approval_free_bytes(path)?
         } else {
             let bytes =
                 std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -108,14 +109,17 @@ pub fn dir_hash(dir: &Path) -> Result<String> {
 }
 
 /// The `rule.toml` bytes that enter the hash: the parsed table without
-/// `status`, serialised canonically. Comments and layout do not reach the hash.
-fn status_free_bytes(path: &Path) -> Result<Vec<u8>> {
+/// `status` and with `warn` read as `block`, serialised canonically. Comments and layout do not reach the hash.
+fn approval_free_bytes(path: &Path) -> Result<Vec<u8>> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let text = String::from_utf8(lf_only(&bytes))
         .with_context(|| format!("{} is not UTF-8", path.display()))?;
     let mut table: toml::Table =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     table.remove("status");
+    if table.get("mode").and_then(toml::Value::as_str) == Some(Mode::Warn.as_str()) {
+        table.insert("mode".to_owned(), Mode::Block.as_str().into());
+    }
     Ok(toml::to_string(&table)?.into_bytes())
 }
 
@@ -150,33 +154,11 @@ pub fn write(dir: &Path, proof: &Proof) -> Result<PathBuf> {
 
 /// Whether the rule directory carries a proof that still stands.
 pub fn validity(rule: &Rule) -> Validity {
-    validity_with(rule, None)
+    validity_under(rule, Runtime::default())
 }
 
-/// The checker binary this process can compare a proof against: the
-/// `oncebitten-checker` beside the running binary. `None` for a steer rule,
-/// whose proof the gate re-checks by replaying, and when that file is absent,
-/// as in CI without the musl checker.
-pub fn local_checker(rule: &Rule) -> Option<PathBuf> {
-    if matches!(rule.check, Check::Steer(_)) {
-        return None;
-    }
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.with_file_name(format!(
-        "oncebitten-checker{}",
-        std::env::consts::EXE_SUFFIX
-    )))
-    .filter(|path| path.is_file())
-}
-
-/// Like [`validity`], and with a `checker` an OpenShell proof must record that
-/// checker's hash.
-pub fn validity_with(rule: &Rule, checker: Option<&Path>) -> Validity {
-    validity_under(rule, checker, Runtime::default())
-}
-
-/// Like [`validity_with`], under a `sandbox.runtime`: `openshell` refuses local proofs.
-pub fn validity_under(rule: &Rule, checker: Option<&Path>, runtime: Runtime) -> Validity {
+/// Like [`validity`], under a `sandbox.runtime`: `openshell` refuses local proofs.
+pub fn validity_under(rule: &Rule, runtime: Runtime) -> Validity {
     let dir = rule_dir(rule);
     let proof = match read(dir) {
         Ok(Some(proof)) => proof,
@@ -206,22 +188,9 @@ pub fn validity_under(rule: &Rule, checker: Option<&Path>, runtime: Runtime) -> 
         return Validity::Stale(format!("proof names rule `{}`", proof.rule));
     }
     match dir_hash(dir) {
-        Ok(hash) if hash == proof.dir_sha256 => {}
-        Ok(_) => return Validity::Stale("the rule directory changed since the replay".to_owned()),
-        Err(error) => return Validity::NotProven(format!("hashing the rule directory: {error:#}")),
-    }
-    // A local proof comes from another machine's build, so its checker hash is only a record.
-    let compared = proof.backend == OPENSHELL && !proof.checker_sha256.is_empty();
-    let Some(checker) = checker.filter(|_| compared) else {
-        return Validity::Valid;
-    };
-    match file_sha256(checker) {
-        Ok(hash) if hash == proof.checker_sha256 => Validity::Valid,
-        Ok(_) => Validity::Stale(format!(
-            "the replay used another checker than {}",
-            checker.display()
-        )),
-        Err(error) => Validity::NotProven(format!("hashing the checker: {error:#}")),
+        Ok(hash) if hash == proof.dir_sha256 => Validity::Valid,
+        Ok(_) => Validity::Stale("the rule directory changed since the replay".to_owned()),
+        Err(error) => Validity::NotProven(format!("hashing the rule directory: {error:#}")),
     }
 }
 
@@ -237,7 +206,7 @@ pub fn needing_replay(rules: &[Resolved], runtime: Runtime) -> Vec<&Resolved> {
                     resolved.rule.check,
                     Check::Native { .. } | Check::Judge { .. }
                 )
-                && validity_under(&resolved.rule, None, runtime) != Validity::Valid
+                && validity_under(&resolved.rule, runtime) != Validity::Valid
         })
         .collect()
 }

@@ -53,6 +53,7 @@ oncebitten proposals list         # rules that wait; then show, accept, reject o
 oncebitten check                  # run active rules against changes since HEAD
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
+oncebitten rules promote <id>     # make a rule that only warns block; a person runs it
 oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of the base branch's active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
@@ -62,6 +63,7 @@ oncebitten hooks uninstall --host claude --scope user
 oncebitten evidence list          # mistake clusters seen in 2+ sessions, or stated once
 oncebitten evidence reject <id> --reason "one-off"
 oncebitten review-agent [name]    # learn from the review agent you already use
+oncebitten review-agent --draft   # one model call looks for the same rule in other words; asks first
 oncebitten review-comments <pr>   # recurring review comment themes become proposals
 oncebitten review-comments [--since 30d] [--limit N]   # harvest closed PRs (comments and commit corrections) since the last harvest
 oncebitten suggest [--dry-run]    # a read-only agent proposes rules for guidance and code conventions no rule enforces

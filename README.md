@@ -69,13 +69,13 @@ The hit that was already there does not block you. To write a rule without an ag
 
 - Pre-alpha: commands and file formats can still change.
 - `draft` handles code patterns in Python, Rust, JavaScript and TypeScript, and shell commands. Rules built on a linter or on "changed A without B" are [written by hand](docs/rules.md).
-- A command rule stops the command before it runs. A code rule tells the agent right after the edit, except in Cursor and opencode, and the push is refused. What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
+- A command rule stops the command before it runs. A code rule made with `oncebitten draft` tells the agent right after the edit, except in Cursor and opencode, and the push is refused. A code rule that oncebitten drafts in the background only warns until you run [`oncebitten rules promote <id>`](docs/lifecycle.md#warnings). What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
 - `git push --no-verify` skips the local check. The [CI gate](docs/gate.md) does not depend on it.
 - A new rule works on your machine only. `oncebitten proposals deliver <id>` opens a pull request to share it.
-- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, at most 10 times a day. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
+- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, in at most 10 runs a day, not counting [failed ones](docs/triage.md#daily-budget). `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
 
 ## More
 
-[All docs](docs/index.md) · [Commands](docs/index.md#commands) · [Example rules](examples/README.md) · [Status and roadmap](docs/roadmap.md) · [Contributing](AGENTS.md)
+[All docs](docs/index.md) · [Commands](docs/index.md#commands) · [Example rules](examples/README.md) · [Summary for agents](llms.txt) · [Status and roadmap](docs/roadmap.md) · [Contributing](AGENTS.md)
 
 Apache-2.0. See [LICENSE](LICENSE).

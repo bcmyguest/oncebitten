@@ -10,7 +10,7 @@ use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
-use crate::rule::{self, Check, Rule, Status, Trigger};
+use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
@@ -362,6 +362,13 @@ fn record_answer(
     {
         steer_fixtures(store, &repo, cluster, &mut steered)?;
     }
+    // A rule learned from a session has no track record, so it starts as a warning.
+    if steered.mode == Mode::Block
+        && steered.engine != Engine::Judge
+        && cluster.class != signal::SUGGESTION
+    {
+        steered.mode = Mode::Warn;
+    }
     let draft = &steered;
     let existing = load_rules(inputs).context("the current rules do not load")?;
     if existing.iter().any(|resolved| resolved.rule.id == draft.id) {
@@ -602,7 +609,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
         );
     }
     let needs_proof = crate::gate::needs_proof(&rule.check);
-    match proof::validity_under(&rule, None, runtime) {
+    match proof::validity_under(&rule, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
         Validity::Missing => {
@@ -631,8 +638,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
     let check = rule::load_rule(&dir).map(|active| {
-        let proven =
-            !needs_proof || proof::validity_under(&active, None, runtime) == Validity::Valid;
+        let proven = !needs_proof || proof::validity_under(&active, runtime) == Validity::Valid;
         (active.status, proven)
     });
     if !matches!(check, Ok((Status::Active, true))) {

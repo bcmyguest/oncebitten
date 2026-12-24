@@ -3,7 +3,7 @@
 //! requires replay proofs (for active steer rules too), and lets baselined
 //! violations through. `pr` judges with the base commit's rules (`base.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -23,7 +23,7 @@ use crate::proof::{self, Validity};
 use crate::registry::Resolved;
 use crate::replay::host::{InProcess, LIMITS};
 use crate::replay::{replay_dir, Verdict};
-use crate::rule::{Check, Mode, Rule, Status};
+use crate::rule::{Check, Rule, Status};
 use crate::rules::{self, Failure};
 use crate::sources;
 
@@ -56,8 +56,12 @@ pub struct Report {
     pub changes: Vec<String>,
     /// Rules in the checkout whose proof does not stand.
     pub proofs: Vec<(String, Validity)>,
+    /// Ids of the checkout's `warn` rules, whose failing proof is only a warning.
+    pub warn_proofs: BTreeSet<String>,
     /// Outcomes with baselined findings removed.
     pub checked: Vec<Checked>,
+    /// Ids of the `warn` rules, whose outcomes never change the exit code.
+    pub warn_only: BTreeSet<String>,
     /// Findings the baseline matched.
     pub known: usize,
     /// Findings a live exception covered.
@@ -74,14 +78,24 @@ pub struct Report {
 pub type ForgeFor<'a> = &'a dyn Fn(forge::Kind, &Path) -> Box<dyn Forge>;
 
 impl Report {
-    /// 2 if a rule could not run, or for `pr` a proof is missing or stale;
-    /// 1 if a rule fired on a new violation; 0 otherwise.
+    /// 2 if a block rule could not run, or for `pr` its proof is missing or stale;
+    /// 1 if a block rule fired on a new violation; 0 otherwise.
     pub fn exit_code(&self, stage: Stage) -> i32 {
-        let code = check::exit_code(&self.checked);
-        if stage == Stage::Pr && !self.proofs.is_empty() {
+        let code = check::exit_code(&self.checked, &self.warn_only);
+        let unproven = |(id, _): &(String, Validity)| self.proof_level(stage, id) == "error";
+        if self.proofs.iter().any(unproven) {
             2
         } else {
             code
+        }
+    }
+
+    /// `error` when rule `id`'s failing proof fails this stage, else `warning`.
+    pub fn proof_level(&self, stage: Stage, id: &str) -> &'static str {
+        if stage == Stage::Pr && !self.warn_proofs.contains(id) {
+            "error"
+        } else {
+            "warning"
         }
     }
 }
@@ -137,6 +151,7 @@ pub fn run_with_forge(
     let gated = gated(rules);
     let settings = &config.judge;
     let to_prove = merged.as_ref().map_or(&own_rules, |merged| &merged.rules);
+    let warn_proofs = check::warn_only(to_prove);
     let proofs = proved(to_prove)
         .into_iter()
         .filter(|resolved| needs_proof(&resolved.rule.check))
@@ -217,7 +232,9 @@ pub fn run_with_forge(
         changes,
         range,
         proofs,
+        warn_proofs,
         checked,
+        warn_only: check::warn_only(gated.iter().copied()),
         known,
         excepted,
         expired,
@@ -423,12 +440,12 @@ pub fn baseline_rule(inputs: &Inputs, rule_id: &str) -> Result<PathBuf, Failure>
     baseline::replace_rule(&repo, rule_id, ours).map_err(Failure::CouldNotRun)
 }
 
-/// The rules the gate enforces: active and in block mode.
+/// The rules the gate runs: active and in block or warn mode.
 pub fn gated(rules: &[Resolved]) -> Vec<&Resolved> {
     rules
         .iter()
         .filter(|resolved| {
-            resolved.rule.status == Status::Active && resolved.rule.mode == Mode::Block
+            resolved.rule.status == Status::Active && resolved.rule.mode.runs_in_gate()
         })
         .collect()
 }
@@ -440,7 +457,7 @@ pub fn proved(rules: &[Resolved]) -> Vec<&Resolved> {
         .iter()
         .filter(|resolved| {
             resolved.rule.status == Status::Active
-                && (resolved.rule.mode == Mode::Block
+                && (resolved.rule.mode.runs_in_gate()
                     || matches!(resolved.rule.check, Check::Steer(_)))
         })
         .collect()
@@ -460,7 +477,7 @@ fn strictest(own: Runtime, base: Option<Runtime>) -> Runtime {
 /// `proof.json` is text anybody can write, so this reruns the fixtures: a steer
 /// rule's with the matcher, any other's with the checker in this process.
 pub fn proof_validity(rule: &Rule, runtime: Runtime) -> Validity {
-    let validity = proof::validity_under(rule, proof::local_checker(rule).as_deref(), runtime);
+    let validity = proof::validity_under(rule, runtime);
     if validity != Validity::Valid {
         return validity;
     }

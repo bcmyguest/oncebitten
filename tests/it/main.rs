@@ -104,4 +104,5 @@ mod triage_run_stdin;
 mod triage_run_windows;
 mod triage_turns;
 mod triage_verdict;
+mod warn_rules;
 mod worktree_rules;

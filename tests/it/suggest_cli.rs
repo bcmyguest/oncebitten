@@ -250,10 +250,12 @@ fn suggest_queues_each_valid_candidate_and_skips_invalid_ones() {
     let list = listed(&repo, &host);
     assert!(list.contains("changelog-with-src"), "{list}");
     assert!(list.contains("doc-public-fns"), "{list}");
-    assert!(repo
+    let rule = repo
         .project()
-        .join(".oncebitten/rules.local/doc-public-fns/rule.toml")
-        .is_file());
+        .join(".oncebitten/rules.local/doc-public-fns/rule.toml");
+    assert!(fs::read_to_string(rule)
+        .unwrap()
+        .contains("mode = \"block\""));
 }
 
 #[test]
