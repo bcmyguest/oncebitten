@@ -14,6 +14,10 @@ pub const CONFIG_FILE: &str = "config.toml";
 /// The `.git/info/exclude` line of personal mode.
 pub const PERSONAL_EXCLUDE: &str = ".oncebitten/";
 
+/// The same line as setup writes it, marked so `setup --remove` knows it.
+const SETUP_EXCLUDE: &str =
+    "# From `oncebitten setup`; `oncebitten setup --share` takes this and the next line out.\n.oncebitten/\n";
+
 const CONFIG_TEMPLATE: &str =
     "# oncebitten project config; settings: docs/configuration.md\n\n[rules]\nuse_examples = []\n";
 const PRE_COMMIT_CONFIGS: [&str; 3] = [
@@ -261,6 +265,22 @@ pub fn merged_config(
 
 /// `existing` exclude text with the personal-mode line appended, or `None` when present.
 pub fn excluded(existing: &str) -> Option<String> {
+    excluded_with(existing, &format!("{PERSONAL_EXCLUDE}\n"))
+}
+
+/// As `excluded`, with the mark that lets `unexcluded` take it out again.
+pub fn excluded_by_setup(existing: &str) -> Option<String> {
+    excluded_with(existing, SETUP_EXCLUDE)
+}
+
+/// `existing` without the lines setup wrote, or `None` when they are not there.
+pub fn unexcluded(existing: &str) -> Option<String> {
+    existing
+        .contains(SETUP_EXCLUDE)
+        .then(|| existing.replacen(SETUP_EXCLUDE, "", 1))
+}
+
+fn excluded_with(existing: &str, line: &str) -> Option<String> {
     let covered = existing.lines().map(str::trim).any(|line| {
         matches!(
             line,
@@ -274,8 +294,7 @@ pub fn excluded(existing: &str) -> Option<String> {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(PERSONAL_EXCLUDE);
-    text.push('\n');
+    text.push_str(line);
     Some(text)
 }
 

@@ -73,6 +73,31 @@ fn baseline(path: &str, text: &str) -> String {
 }
 
 #[test]
+fn a_linter_that_the_pull_request_commits_does_not_run() {
+    let repo = gated_repo();
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write(
+        ".oncebitten/rules/lint/rule.toml",
+        "id = \"lint\"\ndescription = \"d\"\nmode = \"block\"\nstatus = \"active\"\nengine = \"native\"\ncommand = [\"ob-no-such-tool\"]\nfired_exit_codes = [1]\n",
+    );
+    repo.write(".oncebitten/rules/lint/fixtures/bad.txt", "bad\n");
+    repo.write(".oncebitten/rules/lint/fixtures/fixed.txt", "fixed\n");
+    repo.commit_all("a linter rule");
+    repo.git(&["checkout", "-q", "-b", "evil"]);
+    let tool = match cfg!(windows) {
+        true => "node_modules/.bin/ob-no-such-tool.cmd",
+        false => "node_modules/.bin/ob-no-such-tool",
+    };
+    repo.write(tool, "exit 0\n");
+    repo.commit_all("bring a linter");
+
+    let output = pr(&repo);
+    assert_eq!(code(&output), 2, "{}", both(&output));
+    let why = "lint: could not run: ob-no-such-tool: not on PATH, and the one in node_modules/.bin is not run because git tracks files there";
+    assert!(both(&output).contains(why), "{}", both(&output));
+}
+
+#[test]
 fn deleting_a_rule_does_not_let_a_violation_through() {
     let repo = gated_repo();
     fs::remove_dir_all(repo.rule_dir(RULE)).unwrap();

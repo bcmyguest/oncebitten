@@ -7,11 +7,13 @@
 | `oncebitten gate pre-push [--base <ref>] [--format text\|json\|sarif]` | the pre-push hook | as `check` does; a source that is not cloned exits 2 | a warning on stderr; the gate continues |
 | `oncebitten gate pr --base <ref> [--format text\|json\|sarif]` | CI, on a pull request | from the base branch (see [Rules come from the base branch](#rules-come-from-the-base-branch)); the checkout must also load as `--ci`, `rules.lock` required | exit 2 |
 
-The pre-push stage runs through the [pre-commit](https://pre-commit.com) framework; when neither prek nor pre-commit is on `PATH`, `oncebitten setup` writes a git hook that runs `oncebitten gate pre-push --git-hook <remote>` instead. That form reads the pushed refs from stdin as git gives them: it checks each ref from the commit the remote has, a new branch from its first commit the remote lacks, and skips deleted refs. [prek](https://github.com/j178/prek) 0.1.5 or later (`uv tool install prek`, then `prek install --hook-type pre-push`), `uvx prek install --hook-type pre-push` and `uvx pre-commit install --hook-type pre-push` (uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`) install the same hook; each blocked a violating push with `oncebitten-gate-system` and prek 0.5.0.
+The pre-push stage runs from a git hook that `oncebitten setup` writes, or through the [pre-commit](https://pre-commit.com) framework, for a team ([Pre-push hook](#pre-push-hook)). The script of `setup` runs `oncebitten gate pre-push --git-hook <remote>`. That form reads the pushed refs from stdin as git gives them: it checks each ref from the commit the remote has, a new branch from its first commit the remote lacks, and skips deleted refs. [prek](https://github.com/j178/prek) 0.1.5 or later (`uv tool install prek`, then `prek install --hook-type pre-push`), `uvx prek install --hook-type pre-push` and `uvx pre-commit install --hook-type pre-push` (uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`) install the same hook; each blocked a violating push with `oncebitten-gate-system` and prek 0.5.0.
 
 ## Pre-push hook
 
-Add the hook to `.pre-commit-config.yaml` and install the pre-push hook type:
+`oncebitten setup` writes `.git/hooks/pre-push` on this machine only. Where prek or pre-commit already owns that file, the script goes to `.git/hooks/pre-push.legacy`: both runners run it before their own hooks, with git's arguments and input, and refuse the push when it does (tried with prek 0.5.0 and pre-commit 4.6.0).
+
+For everybody who clones the repository, `oncebitten setup --share` adds the hook to `.pre-commit-config.yaml` and installs the pre-push hook type. By hand:
 
 ```yaml
 repos:
@@ -71,7 +73,7 @@ The pull request's own `.oncebitten/` must also be fit to merge, because it judg
 | renames a rule | reported as one rule removed and one added; the old one gates until the merge |
 | fixes a baselined violation and drops its entry | passes. The base's entry is unused, and gone after the merge |
 | renames a file with baselined violations | passes: the base's entries follow a rename that `git diff -M` detects. Exceptions name globs and do not follow |
-| removes a linter that a native rule runs | the rule cannot run, exit 2. Retire the rule first |
+| removes a linter that a native rule runs | the rule cannot run, exit 2. Install the linter in the CI job, or merge the rule's retirement first |
 | repairs a rule on the base whose proof is stale | passes: only the pull request's proofs count |
 
 Two pull requests that each pass can still merge into rules that do not load together: one adds a rule with `overrides = "shared/foo"`, the other moves `rules.lock` to a commit without `foo`. Require branches to be up to date before merging, or use a merge queue, so the gate sees the result of both.
@@ -83,9 +85,26 @@ A rule source is read at the commit the base's `rules.lock` pins, whatever the p
 What the base does not protect:
 
 - The CI job itself. A pull request can edit the workflow file that calls the gate, unless the job is defined outside the repository.
+- The linter itself, when a dependency file of the pull request picks its version. A native rule runs the linter on `PATH`, else the project's own from `.venv/bin` (Windows: `.venv\Scripts`) or `node_modules/.bin`. It never runs one from a directory in which git tracks files.
 - What a native rule reads from the checkout: the linter's configuration, such as `ruff.toml`, and any script. When the command names a file the pull request changes, the gate prints `warning: <id> runs <file>, which this pull request changes: review that change`.
 
 Require a review for both, for example with `CODEOWNERS` on `.github/workflows/`, `.oncebitten/` and the linter configuration.
+
+## A refused push
+
+After the findings, `gate pre-push` prints one line per rule that stopped the push:
+
+| The rule | The line names |
+|---|---|
+| found something | the `oncebitten exception add` command that lets it through for 30 days, if the rule is wrong there |
+| could not run, its program is missing | how to install the program, and how to turn the rule off |
+| could not run for another reason | how to turn the rule off |
+
+A shipped preset goes off when you delete its id from `rules.use_examples`, a project or local rule with `oncebitten rules retire <id> --reason <text>`, and a rule from a source when a project rule overrides it. `oncebitten check` prints the lines for a rule that could not run too. `gate pr` names only the repair, because a pull request cannot turn its own rules off. When the configuration or a rule does not load, the push is refused as well, and the message points to `oncebitten doctor`.
+
+### Old findings
+
+A code pattern rule (`ast-grep`) reports a finding the [baseline](#baseline) holds as known and lets it pass. A linter rule (`native`) has no baseline. With `{files}` in its command, the linter reads the whole of each file the push changes, so an old finding in a changed file refuses the push; without `{files}` it reads the whole project. `oncebitten setup` therefore leaves a shipped linter preset off while the code breaks it.
 
 ## What it checks
 

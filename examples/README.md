@@ -52,6 +52,8 @@ oncebitten replay team-utcnow     # checks its fixtures on this machine; writes 
 git add .oncebitten/rules/team-utcnow
 ```
 
+When git says that the path is ignored, `oncebitten setup` hid `.oncebitten/`: run `oncebitten setup --share` first.
+
 Replay needs a non-empty `corpus/` of clean files. Every shipped ast-grep and diff example has one.
 
 ## Layout

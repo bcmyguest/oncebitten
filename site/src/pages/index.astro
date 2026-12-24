@@ -196,8 +196,9 @@ error: failed to push some refs…</code></pre>
         </p>
         <h3>Old pattern matches do not block you</h3>
         <p>
-          Accepting a pattern rule puts its existing matches in a baseline. Linter rules have no baseline: the presets that setup enables can
-          fail a push on old problems, and some check the whole repository.
+          Accepting a pattern rule puts its existing matches in a baseline. Linter rules have no baseline: they can
+          fail a push on old problems in the files you change, and some check the whole repository. So setup enables a linter preset only when
+          your code passes it.
         </p>
         <h3>Drafting sends evidence to a model</h3>
         <p>
