@@ -29,7 +29,7 @@ Both read the rules, baseline and exceptions again for every file, so an edited 
 oncebitten post-edit --host <claude|codex|copilot|pi>
 ```
 
-It reads the host's post-tool hook payload from stdin. For a successful `Edit`, `Write`, `MultiEdit`, `apply_patch` or `patch` call it scans each file the call wrote, and prints the findings in the host's output form. It prints nothing for any other tool, for a file no rule covers, or when every rule passes. It always exits 0, and a failure goes to stderr.
+It reads the host's post-tool hook payload from stdin. For a successful `Edit`, `Write`, `MultiEdit`, `apply_patch` or `patch` call it scans each file the call wrote, and prints the findings in the host's output form. From 0.12.0 it does the same for the files a [shell command](#shell-commands) changed. It prints nothing for any other tool, for a file no rule covers, or when every rule passes. It always exits 0, and a failure goes to stderr.
 
 The rules share a 2 s budget per hook call. They run cheapest first: ast-grep, then diff, then native. A rule that has started runs to the end; once the budget is spent, the rest are not started, and the output names them by rule id and path under "not checked within the 2 s budget". `oncebitten check` and the gate still run them. A rule that could not run, such as a missing linter, is named with its reason.
 
@@ -37,14 +37,39 @@ Each finding is one line, `<path>:<line>: <rule id>: <message>`, followed by the
 
 | Host | Event `hooks install` writes | Output | Source |
 |---|---|---|---|
-| Claude Code | `PostToolUse`, matcher `Edit\|Write\|MultiEdit`, in `.claude/settings.json` | With a finding, `{"decision": "block", "reason": "<report>"}`: Claude Code adds the reason next to the tool result as feedback. With only skipped or failed rules, `hookSpecificOutput.additionalContext` | [PostToolUse decision control](https://code.claude.com/docs/en/hooks#posttooluse-decision-control) |
-| Codex | `PostToolUse`, matcher `apply_patch\|Edit\|Write`, in `.codex/hooks.json` | `hookSpecificOutput.additionalContext`, added as developer context. Codex's `decision: "block"` would replace the patch result, so oncebitten does not use it | [Codex hooks, PostToolUse](https://developers.openai.com/codex/hooks) |
+| Claude Code | `PostToolUse`, matcher `Edit\|Write\|MultiEdit\|Bash\|PowerShell`, and `PostToolUseFailure`, matcher `Bash\|PowerShell`, in `.claude/settings.json` | With a finding, `{"decision": "block", "reason": "<report>"}`: Claude Code adds the reason next to the tool result as feedback. With only skipped or failed rules, or after a command that failed, `hookSpecificOutput.additionalContext` | [PostToolUse decision control](https://code.claude.com/docs/en/hooks#posttooluse-decision-control) |
+| Codex | `PostToolUse`, matcher `apply_patch\|Edit\|Write\|Bash`, in `.codex/hooks.json` | `hookSpecificOutput.additionalContext`, added as developer context. Codex's `decision: "block"` would replace the patch result, so oncebitten does not use it | [Codex hooks, PostToolUse](https://learn.chatgpt.com/docs/hooks) |
 | Copilot CLI | `postToolUse` in `.copilot/hooks/oncebitten-post-edit.json` (user) or `.github/hooks/oncebitten-post-edit.json` (project) | `{"additionalContext": "<report>"}`, appended to the tool result the model reads | [Hooks reference, postToolUse output](https://docs.github.com/en/copilot/reference/hooks-reference) |
 | pi | `tool_result` in the extension `oncebitten-post-edit.js` beside the capture extension | The extension appends the report to the tool result's `content` | [pi extensions, tool_result](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md#tool_result) |
 | Cursor | none | Not verified: `cursor.com/docs/agent/hooks` redirects to a page oncebitten could not confirm as Cursor's documentation. `hooks install --host cursor` prints a note | |
 | opencode | none | opencode's plugin docs list `tool.execute.after` without saying which output the model sees. Use the language server under opencode's `lsp` key instead (below). `hooks install --host opencode` prints a note | [opencode plugins](https://opencode.ai/docs/plugins/) |
 
 The Claude Code and Codex plugins in `packaging/` ship the same hook. The Copilot plugin does not: its hooks file uses the `PostToolUse` form, whose output shape is not verified. The pi package (`package.json`) ships only capture.
+
+## Shell commands
+
+From 0.12.0, on Claude Code, Codex, Copilot CLI and pi, the post-edit hook also checks the files a shell command changed: `cat >>`, `sed -i`, `tee`, a script, a formatter, also when the same command commits them or fails. It does not read the command. The steer hook notes the time before the command runs. Afterwards the post-edit hook asks git which files are changed, untracked, or in a commit made since then, and scans those that were written since then.
+
+- **Told once.** A hit the agent already heard of in this session, from an edit or a command, is not told again after a later command. It is told again when it was fixed and comes back. An edit tool still reports every hit in the file it wrote.
+- **Old hits.** The baseline and the exceptions apply as after an edit.
+- **Work git brings.** Files from a checkout, merge, pull, rebase, cherry-pick or stash are not the agent's work: git commits them under another name in the reflog, or already held their content. They are not reported.
+- **At most** 100 files are scanned and 20 hits told per command; the answer says how many are left out.
+- **A command that changed nothing** costs one `git status`. In a repository without a code rule, it does not start git.
+
+It does not see:
+
+- files outside the repository the command started or ended in
+- files that git ignores
+- what the command committed, in a repository without a reflog file (`core.logAllRefUpdates=false`, or the `reftable` format)
+- what a background command writes after the call returned
+- a bad line whose file has exactly the content of an older git object, such as a file put back to an earlier commit
+- an uncommitted bad line, when the same command also left a merge, cherry-pick or rebase stopped halfway
+
+The push check still judges all of these that you commit.
+
+`oncebitten setup` or `oncebitten hooks install --host <host> --scope <scope>` brings an older install up to date; `oncebitten doctor` names one that needs it. The Claude Code and Codex plugins bring the hook with their update. Codex asks you to trust a changed hook again, and skips it until you do.
+
+Cursor and opencode get no findings after a shell command, as they get none after an edit (see the table above). Real payloads of Claude Code and Codex are in `tests/fixtures/`. The hook ran in a real Claude Code session; on Codex it is tested with those payloads only; on Copilot CLI and pi it is built from their docs and not tested live.
 
 ## Language server
 

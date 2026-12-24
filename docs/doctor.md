@@ -28,7 +28,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `exceptions` | the file loads and no exception has expired | one line per expired exception | the file does not load |
 | `baseline` | printed only on a problem | one line per entry with `rule` only, which the gate ignores | a baseline file does not load |
 | `capture <host>` | the host's oncebitten plugin runs capture, the capture hook is in the user or project file, or the host is not installed | the host is installed without the hook | |
-| `post-edit <host>` | printed only for an installed host: the plugin runs post-edit (claude, codex), the hook is in the user or project file, or the host has no post-edit hook (cursor, opencode) | the host is installed without the hook | |
+| `post-edit <host>` | printed only for an installed host: the plugin runs post-edit (claude, codex), the hook is in the user or project file, or the host has no post-edit hook (cursor, opencode) | the host is installed without the hook, or the hook is from before 0.12.0 and does not run after shell commands | |
 | `hooks <host>` | | | printed only on a problem: a hook runs from more than one place (the plugin, the user file, the project file), so each event runs it more than once |
 | `hook version <host>` | | printed only on a problem: the Claude Code plugin, or a binary the user file's hooks name, is older than this command, or that binary does not run. Codex, Cursor, Copilot and pi record no plugin version, so their plugins are not checked | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |

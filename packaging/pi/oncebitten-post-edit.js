@@ -1,5 +1,5 @@
 // oncebitten-managed: written by `oncebitten hooks install pi`; remove with `hooks uninstall`.
-// After an edit or write, asks `oncebitten post-edit --host pi` for rule findings
+// After an edit, write or shell command, asks `oncebitten post-edit --host pi` for rule findings
 // and appends them to the tool result the model reads. Fails open.
 import { spawn } from "node:child_process";
 
@@ -42,9 +42,12 @@ function ask(payload) {
 
 export default function oncebittenPostEdit(pi) {
   pi.on("tool_result", async (event, ctx) => {
-    if (event.isError) return;
+    // A shell command that fails may still have written files.
+    if (event.isError && event.toolName !== "bash") return;
     const answer = await ask({
       hook_event_name: "tool_result",
+      session_id: ctx.sessionManager.getSessionId(),
+      tool_use_id: event.toolCallId,
       cwd: ctx.cwd,
       toolName: event.toolName,
       input: event.input,
