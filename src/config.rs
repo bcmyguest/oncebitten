@@ -266,6 +266,8 @@ pub struct Capture {
     pub relayed_prompt_markers: Vec<String>,
     /// Line prefixes a relay puts before a person's own message inside its frame.
     pub person_markers: Vec<String>,
+    /// Stores the end of a failed tool call's error output, secrets removed.
+    pub error_output: bool,
 }
 
 impl Default for Capture {
@@ -282,6 +284,7 @@ impl Default for Capture {
                 .map(|marker| (*marker).to_owned())
                 .collect(),
             person_markers: Vec::new(),
+            error_output: true,
         }
     }
 }
