@@ -25,6 +25,8 @@ use crate::triage::draft::{command_trigger, CommandTrigger, Draft, DraftFile, En
 
 /// Every host's shell tool, as the shipped steer rules name it.
 const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
+/// Host recorded on the evidence of a rule a person asked for.
+pub const HOST: &str = "draft";
 const EXAMPLE_TOOL: &str = "Bash";
 /// One per supported language; the first the language claims names its examples.
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
@@ -124,6 +126,7 @@ pub fn queue(
         }
     }
     let entry = suggest::Entry {
+        host: HOST,
         name: &name,
         summary: draft.description.clone(),
         root_cause: draft.description.clone(),

@@ -712,6 +712,7 @@ pub fn queue(
         return Ok(Outcome::Skipped(reason));
     }
     let entry = Entry {
+        host: EVENT_HOST,
         name: &draft.id,
         summary: format!("{}: {}", candidate.source, draft.description),
         root_cause: root_cause(candidate),
@@ -729,6 +730,8 @@ pub fn queue(
 
 /// One drafted rule on its way into the queue as `suggestion` evidence.
 pub(crate) struct Entry<'a> {
+    /// Who drafted it: `suggest`, or `draft` for a rule a person asked for.
+    pub host: &'static str,
     /// Names the evidence cluster: the same name is the same proposal.
     pub name: &'a str,
     pub summary: String,
@@ -749,7 +752,7 @@ pub(crate) fn record_entry(
     let cluster_id = evidence::cluster_id(SUGGESTION, &engine, entry.name);
     let event = NewEvent {
         ts: now,
-        host: EVENT_HOST.to_owned(),
+        host: entry.host.to_owned(),
         session_id: format!("suggest:{now}"),
         repo: Some(proposals::repo_key(repo)),
         kind: SUGGESTION.to_owned(),

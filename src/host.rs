@@ -172,6 +172,26 @@ pub fn normalize(host: Host, payload: &str, ts: i64) -> Result<Option<NewEvent>>
     }))
 }
 
+/// The error text a failed tool call's payload carries: Claude's and Copilot's
+/// `error`, Cursor's `error_message`, or Copilot's failed `toolResult`. `None`
+/// for any other event, and for pi, whose extension forwards no output.
+pub fn error_output(host: Host, payload: &str) -> Result<Option<String>> {
+    let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
+    if !host.capabilities().tool_outcome || !matches!(classify(&value), Some(Outcome::ToolError)) {
+        return Ok(None);
+    }
+    let text = [
+        &value["error"],
+        &value["error"]["message"],
+        &value["error_message"],
+        &value["toolResult"]["textResultForLlm"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .filter(|text| !text.trim().is_empty());
+    Ok(text.map(str::to_string))
+}
+
 /// Maps a host's event name, or the fields present when it names none, onto an outcome.
 /// Unknown events (session start, pre-tool, stop) map to nothing.
 fn classify(value: &Value) -> Option<Outcome> {
