@@ -32,10 +32,11 @@ const stops = [
   { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command, for lessons like “never run sudo”. Accept a drafted one with <code>--deny</code>. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
   { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. The agent gets the finding right after the edit. Tested live in Claude Code; built from the hosts’ docs for Codex, Copilot CLI and pi.', command: 'oncebitten post-edit', slug: 'lsp' },
   { when: 'On git push', what: '<b>Blocks.</b> The pre-push hook checks each push against the pattern, diff and linter rules, whichever agent or person made it.', command: 'oncebitten gate pre-push', slug: 'gate' },
-  { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
+  { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. The job uses the base branch’s rules, so a pull request cannot weaken a rule to pass. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
 ];
 
 const sources = [
+  { from: 'Your own words', what: 'Say “never use X, use Y” to your agent. It drafts the rule, oncebitten tests it, and you say yes or no.', command: 'oncebitten draft', slug: 'proposals' },
   { from: 'Agent sessions', what: 'Hooks record corrections, reverts and failures as you work. Say “never” and one session is enough; other mistakes need two.', command: 'oncebitten setup', slug: 'capture' },
   { from: 'Review comments', what: 'A comment that two GitHub pull requests raised.', command: 'oncebitten review-comments', slug: 'review-comments' },
   { from: 'Merged fixes', what: 'Your agent reads the fix pull requests of the week and drafts at most three rules. Off until you turn it on.', command: 'oncebitten suggest --fixes', slug: 'suggest' },
@@ -188,6 +189,11 @@ error: failed to push some refs…</code></pre>
           oncebitten records sessions from Claude Code, Codex, Copilot CLI, Cursor, opencode and pi. Drafting is tested end to end with Claude
           Code only.
         </p>
+        <h3>Only you turn a rule on</h3>
+        <p>
+          You accept a rule in your own terminal, or in Claude Code’s permission prompt. An agent cannot accept its own rule in passing.
+          oncebitten tests each pattern rule on your machine; you do not need Docker.
+        </p>
         <h3>Old pattern matches do not block you</h3>
         <p>
           Accepting a pattern rule puts its existing matches in a baseline. Linter rules have no baseline: the presets that setup enables can
@@ -195,8 +201,9 @@ error: failed to push some refs…</code></pre>
         </p>
         <h3>Drafting sends evidence to a model</h3>
         <p>
-          Captured events are stored in a file on your machine. Once a mistake has enough evidence, drafting starts on its own. It sends your
-          correction, the evidence and the changed code to Claude Code, or to the agent you set in <code>triage.default</code>.
+          Captured events are stored in a file on your machine, with secrets in <a href={docs('capture')}>known formats</a> removed. Once a
+          mistake has enough evidence, drafting starts on its own. It sends your correction, the evidence and the changed code to Claude Code,
+          or to the agent you set in <code>triage.default</code>.
           Set <code>triage.send_code = false</code> to leave the changed code out; drafting still sends short tool-call summaries, which can
           include commands. Set <code>triage.background = false</code> to stop automatic drafting.
         </p>
