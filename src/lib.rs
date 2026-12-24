@@ -40,6 +40,7 @@ pub mod redact;
 pub mod registry;
 pub mod replay;
 pub mod review_agent;
+pub mod review_draft;
 pub mod reviews;
 pub mod rule;
 pub mod rules;

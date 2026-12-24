@@ -53,7 +53,7 @@ The draft is the optional `draft` key of the triage answer, `null` when no rule 
 |---|---|
 | `id` | lowercase kebab-case, at most 64 characters; the rule directory name |
 | `description`, `rationale` | 1 to 1000 characters |
-| `mode` | `block` or `steer` |
+| `mode` | `block` or `steer`; a `block` draft is written as `warn` unless `suggest` made it (see [lifecycle.md](lifecycle.md#warnings)) |
 | `engine` | `ast-grep`, `diff`, `native` or `steer` |
 | `language` | optional |
 | `check` | ast-grep only: the `check.yml` text |

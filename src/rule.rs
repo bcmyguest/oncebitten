@@ -21,13 +21,21 @@ pub const ON_OPAQUE_PLACE: &str =
 pub enum Mode {
     #[default]
     Block,
+    /// Runs and prints like `block`, and never fails `check` or the gate.
+    Warn,
     Steer,
 }
 
 impl Mode {
+    /// Whether `check` and the gate run rules of this mode.
+    pub fn runs_in_gate(self) -> bool {
+        matches!(self, Mode::Block | Mode::Warn)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Block => "block",
+            Mode::Warn => "warn",
             Mode::Steer => "steer",
         }
     }

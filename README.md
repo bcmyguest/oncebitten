@@ -34,7 +34,7 @@ If CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot reviews your pull 
 oncebitten review-agent coderabbit   # or claude, codex, bugbot, copilot, none
 ```
 
-It shows how many past comments it found and which of them repeat. No model runs, and no rule is active until you accept it. It needs GitHub and a signed-in `gh`. Review agents seldom use the same words twice, so many repositories get no draft at first. Details: [docs/review-comments.md](docs/review-comments.md#your-review-agent).
+It shows how many past comments it found and which of them repeat. No model runs, and no rule is active until you accept it. It needs GitHub and a signed-in `gh`. Review agents seldom use the same words twice, so many repositories get no draft this way; `oncebitten review-agent --draft` asks a model once instead, after it shows you the size of the call. Details: [docs/review-comments.md](docs/review-comments.md#your-review-agent).
 
 ### Agent plugins
 

@@ -108,6 +108,7 @@ fn switching_a_rule_off_does_not_let_a_violation_through() {
     for (from, to) in [
         ("status = \"active\"", "status = \"proposed\""),
         ("mode = \"block\"", "mode = \"steer\""),
+        ("mode = \"block\"", "mode = \"warn\""),
     ] {
         let repo = gated_repo();
         edit(&repo, ".oncebitten/rules/py-utcnow/rule.toml", from, to);
