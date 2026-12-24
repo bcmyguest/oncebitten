@@ -33,6 +33,7 @@ pub mod live;
 pub mod lockfile;
 pub mod lsp;
 pub mod needs;
+pub mod pattern_advice;
 pub mod pipe;
 pub mod post_edit;
 pub mod precision;

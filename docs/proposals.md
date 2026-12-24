@@ -24,6 +24,8 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
+| `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
+| `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone |
 | `command --wider` | Also block the same tool's other spellings, which a draft without it lists as not blocked |
 
@@ -45,6 +47,18 @@ to block the same tool's other spellings too, draft the wider rule in its place:
 ```
 
 Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool. oncebitten knows other spellings for `pip`, `npm`, `npx`, `yarn` and `pnpm`; for any other command it says that it tried none.
+
+`draft code` says what a pattern misses and which linter setting does the same job:
+
+```text
+tested: blocks your bad example, lets your fixed example through
+not caught: `time.time` imported under another name, as after `import time as t` or `from time import time`
+ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."time.time".msg
+```
+
+A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for `object.property`, `eval`, `alert` and `debugger` (ESLint). oncebitten prints the setting and never writes it.
+
+A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
 

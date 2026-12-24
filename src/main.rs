@@ -321,6 +321,12 @@ enum DraftRule {
         /// A full ast-grep rule file, when one pattern is not enough
         #[arg(long)]
         check: Option<PathBuf>,
+        /// Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable (default: every file)
+        #[arg(long, conflicts_with = "check")]
+        paths: Vec<String>,
+        /// Where the rule does not look: a directory or a glob from the repository root; repeatable
+        #[arg(long, conflicts_with = "check")]
+        ignore: Vec<String>,
     },
     /// Block a shell command the agent runs
     Command {
@@ -1059,12 +1065,16 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             examples,
             lang,
             pattern: Some(pattern),
+            paths,
+            ignore,
             ..
         } => (
             examples,
             Look::Pattern {
                 language: lang,
                 pattern,
+                paths,
+                ignores: ignore,
             },
         ),
         DraftRule::Code {
@@ -1107,10 +1117,10 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let row = proposals::find(&store, &queued.proposal)?;
     println!("{}", approval::preview(&row, blocks_command)?);
     let flag = if blocks_command { " --deny" } else { "" };
-    let tried = match &row.dir {
-        Some(dir) => drafting::tried(&rule::load_rule(dir)?, &request),
-        None => Vec::new(),
-    };
+    let mut tried = drafting::code_notes(&inputs, &request);
+    if let Some(dir) = &row.dir {
+        tried.extend(drafting::tried(&rule::load_rule(dir)?, &request));
+    }
     if row.proven {
         println!("{}", drafting::tested(&request));
         for line in &tried {
