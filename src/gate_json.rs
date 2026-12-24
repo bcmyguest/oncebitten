@@ -139,6 +139,7 @@ pub fn range(range: &Range) -> RangeView {
 
 pub fn stage_name(stage: Stage) -> &'static str {
     match stage {
+        Stage::PreCommit => "pre-commit",
         Stage::PrePush => "pre-push",
         Stage::Pr => "pr",
     }
