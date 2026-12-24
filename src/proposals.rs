@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use crate::config::{self, Inputs, SessionTrigger, Triggers, GIT_MARKER};
+use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
 use crate::hits;
@@ -567,6 +567,11 @@ fn queue_written(
 /// when its engine is exempt from replay proofs.
 /// Returns the rule directory.
 pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
+    accept_under(store, id, Runtime::default())
+}
+
+/// `accept`, under a `sandbox.runtime`: `openshell` refuses local proofs.
+pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf> {
     let row = find(store, id)?;
     if row.kind == Kind::Finding {
         bail!("`{id}` is a finding; it has no rule to accept");
@@ -593,7 +598,7 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
         );
     }
     let needs_proof = crate::gate::needs_proof(&rule.check);
-    match proof::validity(&rule) {
+    match proof::validity_under(&rule, None, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
         Validity::Missing => {
@@ -608,7 +613,7 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
                 rule.id.clone()
             };
             bail!(
-                "rule `{}` has no proof; replay it in a sandbox first: oncebitten replay {replay_id}",
+                "rule `{}` has no proof; replay it first: oncebitten replay {replay_id}",
                 rule.id
             )
         }
@@ -622,7 +627,8 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
     let check = rule::load_rule(&dir).map(|active| {
-        let proven = !needs_proof || proof::validity(&active) == Validity::Valid;
+        let proven =
+            !needs_proof || proof::validity_under(&active, None, runtime) == Validity::Valid;
         (active.status, proven)
     });
     if !matches!(check, Ok((Status::Active, true))) {
@@ -833,10 +839,7 @@ fn now_millis() -> Result<i64> {
 pub fn proven(rule: &Rule, replayed: &Replayed) -> (bool, Option<String>) {
     match &replayed.verdict {
         Verdict::Proven if proof::validity(rule) == Validity::Valid => (true, None),
-        Verdict::Proven => (
-            false,
-            Some("replay passed but wrote no sandbox proof".to_owned()),
-        ),
+        Verdict::Proven => (false, Some("replay passed but wrote no proof".to_owned())),
         Verdict::Rejected(reason) => (false, Some(format!("replay rejected it: {reason}"))),
         Verdict::CouldNotRun(reason) => (false, Some(format!("replay could not run: {reason}"))),
     }

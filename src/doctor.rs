@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 
 use crate::baseline;
-use crate::config::{self, Inputs, Platform};
+use crate::config::{self, Inputs, Platform, Runtime};
 use crate::engine::native::{find_on_path, spawn_path};
 use crate::exceptions;
 use crate::gate;
@@ -51,9 +51,9 @@ const OPENSHELL: &str = "openshell";
 const OPENSHELL_INSTALL: &str =
     "curl -LsSf https://raw.githubusercontent.com/NVIDIA/OpenShell/main/install.sh | sh \
      (https://docs.nvidia.com/openshell/latest/about/installation)";
-/// Printed when a rule that replays in OpenShell is drafted without the CLI.
-pub const OPENSHELL_MISSING: &str = "openshell is not on PATH: this rule stays unproven until \
-     oncebitten replay runs it in OpenShell; see oncebitten doctor";
+/// Printed when `sandbox.runtime = "openshell"` and a draft finds no CLI.
+pub const OPENSHELL_MISSING: &str = "openshell is not on PATH: sandbox.runtime = \"openshell\", \
+     so this rule stays unproven until oncebitten replay runs it in OpenShell; see oncebitten doctor";
 const DOCKER: &str = "docker";
 /// Install commands for programs oncebitten or its rules run, from each
 /// tool's official install page.
@@ -190,6 +190,9 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
         }
     };
     let config_loads = loaded.is_some();
+    let runtime = loaded
+        .as_ref()
+        .map_or_else(Runtime::default, |l| l.config.sandbox.runtime);
     let repo = config::repo_root(&inputs.cwd);
     lines.push(pre_commit());
     match &repo {
@@ -204,6 +207,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
                         .as_ref()
                         .map(|l| l.config.judge.clone())
                         .unwrap_or_default(),
+                    runtime,
                 ));
             }
             lines.extend(exception_lines(repo));
@@ -218,7 +222,10 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     let project = repo.as_deref().unwrap_or(&inputs.cwd);
     lines.extend(capture_hooks(inputs, project));
     lines.push(evidence_store(inputs));
-    lines.push(openshell(gateway));
+    lines.push(match (runtime, gateway) {
+        (Runtime::Local, None) => ok("replay", "runs on this machine, within limits"),
+        _ => openshell(gateway),
+    });
     if let Some(loaded) = &loaded {
         lines.extend(triage_hosts(loaded));
     }
@@ -395,7 +402,7 @@ fn lockfile_matches(inputs: &Inputs, repo: &Path) -> Line {
     }
 }
 
-fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge) -> Vec<Line> {
+fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) -> Vec<Line> {
     let resolved = match rules::load(inputs, false) {
         Ok(resolved) => resolved,
         Err(Failure::Invalid(errors)) => {
@@ -451,7 +458,7 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge) -> Vec<Line> {
         }
         let check = format!("proof {}", entry.id);
         let fix = format!("run oncebitten replay {} and commit proof.json", entry.id);
-        let validity = gate::proof_validity(&entry.rule);
+        let validity = gate::proof_validity(&entry.rule, runtime);
         replay_needed |= validity != Validity::Valid;
         match validity {
             Validity::Valid => lines.push(ok(check, "valid")),
@@ -468,7 +475,7 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge) -> Vec<Line> {
         }
         lines.push(tool(program, &format!("rule {id} runs it")));
     }
-    if replay_needed {
+    if replay_needed && runtime == Runtime::Openshell {
         lines.push(tool(DOCKER, "replay builds its sandbox image with it"));
     }
     lines
@@ -905,7 +912,7 @@ fn openshell(gateway: Option<&str>) -> Line {
     } else {
         format!(
             "install the OpenShell CLI: {OPENSHELL_INSTALL}; see docs/rules.md#replay; \
-             replay --local works without it"
+             or set sandbox.runtime = \"local\" to replay without it"
         )
     };
     if find_on_path(OPENSHELL).is_none() {

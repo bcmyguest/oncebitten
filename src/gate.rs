@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use crate::attachments;
 use crate::baseline::{self, Baseline};
 use crate::check::{self, Checked};
-use crate::config::{self, Inputs};
+use crate::config::{self, Inputs, Runtime};
 use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
@@ -20,7 +20,8 @@ use crate::needs;
 use crate::precision;
 use crate::proof::{self, Validity};
 use crate::registry::Resolved;
-use crate::replay::Verdict;
+use crate::replay::host::{InProcess, LIMITS};
+use crate::replay::{replay_dir, Verdict};
 use crate::rule::{Check, Mode, Rule, Status};
 use crate::rules::{self, Failure};
 use crate::sources;
@@ -97,10 +98,12 @@ pub fn run_with_forge(
     let exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
     let today = exceptions::today();
     let gated = gated(&rules);
+    let loaded = config::load(inputs).map_err(Failure::CouldNotRun)?.config;
+    let (settings, runtime) = (loaded.judge, loaded.sandbox.runtime);
     let proofs = proved(&rules)
         .into_iter()
         .filter(|resolved| needs_proof(&resolved.rule.check))
-        .filter_map(|resolved| match proof_validity(&resolved.rule) {
+        .filter_map(|resolved| match proof_validity(&resolved.rule, runtime) {
             Validity::Valid => None,
             other => Some((resolved.id.clone(), other)),
         })
@@ -114,10 +117,6 @@ pub fn run_with_forge(
             )
         })
         .collect();
-    let settings = config::load(inputs)
-        .map_err(Failure::CouldNotRun)?
-        .config
-        .judge;
     let skipped = match stage {
         Stage::PrePush => skipped_needs(&gated),
         Stage::Pr => inactive_judges(&gated, &settings),
@@ -395,23 +394,30 @@ pub fn proved(rules: &[Resolved]) -> Vec<&Resolved> {
         .collect()
 }
 
-/// Whether the rule's proof stands for this binary. A steer rule also replays
-/// its fixtures with the local matcher, whatever `proof.json` says.
-pub fn proof_validity(rule: &Rule) -> Validity {
-    let validity = proof::validity_with(rule, proof::local_checker(rule).as_deref());
-    match (&rule.check, validity) {
-        (Check::Steer(steer), Validity::Valid) => {
-            match crate::steer::replay(proof::rule_dir(rule), steer) {
-                Verdict::Proven => Validity::Valid,
-                Verdict::Rejected(reason) => {
-                    Validity::NotProven(format!("matcher replay: {reason}"))
-                }
-                Verdict::CouldNotRun(reason) => {
-                    Validity::NotProven(format!("matcher replay could not run: {reason}"))
-                }
-            }
+/// Whether the rule's proof stands for this binary under `sandbox.runtime`.
+/// `proof.json` is text anybody can write, so this reruns the fixtures: a steer
+/// rule's with the matcher, any other's with the checker in this process.
+pub fn proof_validity(rule: &Rule, runtime: Runtime) -> Validity {
+    let validity = proof::validity_under(rule, proof::local_checker(rule).as_deref(), runtime);
+    if validity != Validity::Valid {
+        return validity;
+    }
+    let dir = proof::rule_dir(rule);
+    let (what, verdict) = match &rule.check {
+        Check::Steer(steer) => ("matcher replay", crate::steer::replay(dir, steer)),
+        Check::AstGrep { .. } | Check::Diff { .. } => (
+            "rerun of its fixtures",
+            // InProcess starts no checker, so the path stays empty.
+            replay_dir(dir, Path::new(""), &InProcess(LIMITS)),
+        ),
+        Check::Native { .. } | Check::Judge { .. } => return Validity::Valid,
+    };
+    match verdict {
+        Verdict::Proven => Validity::Valid,
+        Verdict::Rejected(reason) => Validity::NotProven(format!("{what}: {reason}")),
+        Verdict::CouldNotRun(reason) => {
+            Validity::NotProven(format!("{what} could not run: {reason}"))
         }
-        (_, validity) => validity,
     }
 }
 
