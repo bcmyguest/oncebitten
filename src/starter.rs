@@ -19,8 +19,24 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(3);
 /// Larger tracked files are generated or data, and slow to parse.
 const FILE_LIMIT: u64 = 1024 * 1024;
 /// What `rust-no-unwrap` looks for, without the clippy build that rule runs.
-const UNWRAP_CHECK: &str =
-    "id: rust-no-unwrap\nlanguage: rust\nseverity: error\nmessage: do not call unwrap\nrule:\n  pattern: $X.unwrap()\n";
+/// Clippy skips test code there, so this does too.
+const UNWRAP_CHECK: &str = r#"
+id: rust-no-unwrap
+language: rust
+severity: error
+message: do not call unwrap
+ignores: ["**/tests/**", "**/benches/**", "**/examples/**", "**/tests.rs", "**/test.rs"]
+rule:
+  pattern: $X.unwrap()
+  not:
+    inside:
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: '^#\[(cfg\(.*\btest\b|([\w:]+::)?test\b)'
+        not: { regex: 'not\(\s*test' }
+        stopBy: { not: { kind: attribute_item } }
+"#;
 
 /// A shipped rule this scan can run on any repository.
 struct Starter {
@@ -139,4 +155,36 @@ pub fn survey(inputs: &Inputs, root: &Path, limit: Duration) -> Result<Survey> {
         files: paths.len(),
         read,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unwraps_in_test_code_do_not_count() {
+        let scanner = Scanner::new(UNWRAP_CHECK, "rust-no-unwrap").unwrap();
+        let lines = |source: &str| -> Vec<_> {
+            let found = scanner.scan("src/lib.rs", source);
+            found
+                .into_iter()
+                .map(|finding| finding.line.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            lines("fn a() {\n    b().unwrap();\n}\n\n#[cfg(test)]\nmod tests {\n    fn c() {\n        d().unwrap();\n    }\n}\n"),
+            [2]
+        );
+        assert!(lines("#[tokio::test]\n#[ignore]\nasync fn c() { d().unwrap(); }\n").is_empty());
+        assert_eq!(lines("#[test]\nfn c() {}\nfn a() { b().unwrap(); }\n"), [3]);
+        for path in [
+            "tests/it.rs",
+            "crates/x/tests/a.rs",
+            "src/parse/tests.rs",
+            "benches/b.rs",
+        ] {
+            assert!(!scanner.applies(path), "{path}");
+        }
+        assert!(scanner.applies("src/main.rs"));
+    }
 }
