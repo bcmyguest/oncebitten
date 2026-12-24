@@ -53,6 +53,7 @@ mod native_files;
 mod native_resolve;
 mod packaging;
 mod pi_agent_dir;
+mod pipe;
 mod post_edit;
 mod proof;
 mod proposal_accept_baseline;

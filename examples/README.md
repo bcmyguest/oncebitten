@@ -45,14 +45,14 @@ Set `status = "active"` in the copy to enable it.
 
 ## Gate on one
 
-`oncebitten gate pr` needs a proof for each active ast-grep rule. A proof written for a shipped example stays on the machine that wrote it, so copy the example into `.oncebitten/rules/` first, then prove the copy and commit the proof:
+An example listed in `use_examples` gates at once, in CI too: oncebitten reruns its fixtures itself. CI also needs `.oncebitten/rules.lock`: run `oncebitten rules sync` and commit it. A copy that you changed is your own rule, so `oncebitten gate pr` needs a proof for it:
 
 ```sh
 oncebitten replay team-utcnow     # checks its fixtures on this machine; writes proof.json
 git add .oncebitten/rules/team-utcnow
 ```
 
-Replay needs a non-empty `corpus/` of clean files. Of the shipped examples, only `py-utcnow` has one; give a copy of another example its own corpus before you replay it.
+Replay needs a non-empty `corpus/` of clean files. Every shipped ast-grep and diff example has one.
 
 ## Layout
 

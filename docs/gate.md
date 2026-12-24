@@ -121,7 +121,7 @@ With `sandbox.runtime = "openshell"` the gate refuses a `local` proof.
 
 A missing, stale or not-proven proof prints `<level>: <id>: <reason>` to stderr. For a `block` rule or a steer rule, `pr` prints `error` and exits 2 after running the rules. For a `warn` rule, and always in `pre-push`, the gate prints `warning` and exits as if the proof were valid.
 
-A shipped example from `rules.use_examples` is active, but its directory sits in the data directory, so CI has no proof for it and `gate pr` exits 2. Copy the example into `.oncebitten/rules/`, replay it and commit the proof.
+A shipped example from `rules.use_examples` needs no `proof.json`, also with `sandbox.runtime = "openshell"`: it comes out of the binary, and the rerun of its fixtures is its proof. A copy in `.oncebitten/rules/` needs one like any project rule.
 
 ## Baseline
 

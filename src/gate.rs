@@ -20,7 +20,7 @@ use crate::forge::{self, Forge};
 use crate::needs;
 use crate::precision;
 use crate::proof::{self, Validity};
-use crate::registry::Resolved;
+use crate::registry::{Layer, Resolved};
 use crate::replay::host::{InProcess, LIMITS};
 use crate::replay::{replay_dir, Verdict};
 use crate::rule::{Check, Rule, Status};
@@ -155,7 +155,7 @@ pub fn run_with_forge(
     let proofs = proved(to_prove)
         .into_iter()
         .filter(|resolved| needs_proof(&resolved.rule.check))
-        .filter_map(|resolved| match proof_validity(&resolved.rule, runtime) {
+        .filter_map(|resolved| match proof_validity(resolved, runtime) {
             Validity::Valid => None,
             other => Some((resolved.id.clone(), other)),
         })
@@ -474,13 +474,20 @@ fn strictest(own: Runtime, base: Option<Runtime>) -> Runtime {
 }
 
 /// Whether the rule's proof stands for this binary under `sandbox.runtime`.
-/// `proof.json` is text anybody can write, so this reruns the fixtures: a steer
-/// rule's with the matcher, any other's with the checker in this process.
-pub fn proof_validity(rule: &Rule, runtime: Runtime) -> Validity {
-    let validity = proof::validity_under(rule, runtime);
-    if validity != Validity::Valid {
-        return validity;
+/// `proof.json` is text anybody can write, so this reruns the fixtures. A shipped
+/// example comes out of this binary without one, so the rerun is its proof.
+pub fn proof_validity(entry: &Resolved, runtime: Runtime) -> Validity {
+    if entry.layer != Layer::Example {
+        let validity = proof::validity_under(&entry.rule, runtime);
+        if validity != Validity::Valid {
+            return validity;
+        }
     }
+    rerun(&entry.rule)
+}
+
+/// Replays a steer rule's fixtures with the matcher, any other's with the checker in this process.
+fn rerun(rule: &Rule) -> Validity {
     let dir = proof::rule_dir(rule);
     let (what, verdict) = match &rule.check {
         Check::Steer(steer) => ("matcher replay", crate::steer::replay(dir, steer)),
