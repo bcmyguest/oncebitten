@@ -33,11 +33,18 @@ pub struct Past<'a> {
     pub own_baseline: bool,
     /// Old path by new path, for the files the change renames.
     pub renames: BTreeMap<String, String>,
-    /// The scanned text is the file on disk, so git can tell its old lines.
-    pub on_disk: bool,
-    /// The scanned text of the one file scanned; `None` reads each file from disk.
-    pub text: Option<&'a str>,
+    pub text: Text<'a>,
     pub written_at: WrittenAt,
+}
+
+/// Where the scanned text is, for git to tell its old lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Text<'a> {
+    /// The file on disk.
+    Disk,
+    /// An editor's unsaved text, which git cannot see.
+    Unsaved(&'a str),
+    Commit(String),
 }
 
 /// The commits the shared and the local baseline file were written at.
@@ -344,12 +351,8 @@ fn without_edits(
     if gone.values().all(|left| *left == 0) {
         return false;
     }
-    let text = match past.text {
-        Some(text) => text.to_owned(),
-        None => match std::fs::read(past.repo.join(path)) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(_) => return true,
-        },
+    let Some(text) = past.scanned(path) else {
+        return true;
     };
     let edits = Edits::new(source, &text);
     let unchanged = edits::pairs(&edits, known, &now, |old, new| {
@@ -444,7 +447,7 @@ impl Past<'_> {
                     "rev-list",
                     "-1",
                     &format!("--before=@{}", written.as_secs()),
-                    "HEAD",
+                    self.tip(),
                 ])
             })
         } else {
@@ -455,7 +458,7 @@ impl Past<'_> {
                     return last(&["rev-list", "-1", self.from.as_deref()?, "--", FILE]);
                 }
                 // A file with a count is a newer oncebitten's, which only kept the old entry.
-                let commits = last(&["rev-list", "HEAD", "--", FILE])?;
+                let commits = last(&["rev-list", self.tip(), "--", FILE])?;
                 commits
                     .lines()
                     .find(|commit| {
@@ -470,9 +473,29 @@ impl Past<'_> {
         .as_deref()
     }
 
+    /// The text of `path` that was scanned; `None` when it cannot be read.
+    fn scanned(&self, path: &str) -> Option<String> {
+        let bytes = match &self.text {
+            Text::Unsaved(text) => return Some((*text).to_owned()),
+            Text::Disk => std::fs::read(self.repo.join(path)).ok()?,
+            Text::Commit(commit) => {
+                git_bytes(self.vars, self.repo, &["show", &format!("{commit}:{path}")]).ok()?
+            }
+        };
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The commit under review.
+    fn tip(&self) -> &str {
+        match &self.text {
+            Text::Commit(commit) => commit,
+            Text::Disk | Text::Unsaved(_) => "HEAD",
+        }
+    }
+
     /// The line numbers of `path` that are older than the change; `None` when git cannot tell.
     fn old_lines(&self, path: &str) -> Option<BTreeSet<usize>> {
-        if !self.on_disk {
+        if matches!(self.text, Text::Unsaved(_)) {
             return None;
         }
         let from = self.from.as_ref().map(|from| format!("^{from}"));
@@ -486,6 +509,9 @@ impl Past<'_> {
             "-w",
             "--line-porcelain",
         ];
+        if let Text::Commit(commit) = &self.text {
+            args.push(commit);
+        }
         args.extend(from.as_deref());
         if self.remotes {
             args.extend(["--not", "--remotes"]);
@@ -506,10 +532,14 @@ impl Past<'_> {
 
     /// The line numbers of `path` that the change as a whole adds; none when git cannot tell.
     fn added_lines(&self, path: &str) -> BTreeSet<usize> {
-        let (Some(from), true) = (&self.from, self.on_disk) else {
+        let Some(from) = self
+            .from
+            .as_ref()
+            .filter(|_| !matches!(self.text, Text::Unsaved(_)))
+        else {
             return BTreeSet::new();
         };
-        let args = [
+        let mut args = vec![
             "--literal-pathspecs",
             "-c",
             "diff.interHunkContext=0",
@@ -520,9 +550,11 @@ impl Past<'_> {
             "-U0",
             "-w",
             from,
-            "--",
-            path,
         ];
+        if let Text::Commit(commit) = &self.text {
+            args.push(commit);
+        }
+        args.extend(["--", path]);
         let diff = git_bytes(self.vars, self.repo, &args).unwrap_or_default();
         String::from_utf8_lossy(&diff)
             .lines()

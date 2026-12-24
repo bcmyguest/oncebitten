@@ -1,19 +1,18 @@
-//! What `gate pr` judges a pull request with: the `.oncebitten/` of the base
-//! branch's commit, written to a temporary directory, so an edit to the rules
-//! in the pull request cannot let a violation through. docs/gate.md, "Rules
-//! come from the base branch".
+//! The `.oncebitten/` of a commit, written to a temporary directory. `gate pr`
+//! judges with the base branch's, so an edit to the rules in the pull request
+//! cannot let a violation through (docs/gate.md, "Rules come from the base
+//! branch"); `gate pre-push` with the pushed commit's ("What a push is judged on").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::Stdio;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use tempfile::TempDir;
 
 use crate::baseline::{self, Baseline, Entry};
 use crate::check;
+use crate::commit::{self, Object};
 use crate::config::{self, Config, Inputs, Platform};
 use crate::exceptions::{self, Exception};
 use crate::lockfile::{self, Lockfile};
@@ -60,6 +59,15 @@ enum Links {
     Inside,
 }
 
+/// Whose rules `load_commit` loads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layering {
+    /// What everybody shares, at the locked commits only.
+    Shared,
+    /// That plus this machine's local rules, with its clone of a source the commit does not lock.
+    Machine,
+}
+
 struct TreeEntry {
     mode: String,
     oid: String,
@@ -74,6 +82,7 @@ pub fn load(inputs: &Inputs, repo: &Path, base: &str) -> Result<Base, Failure> {
         repo,
         base,
         &format!("the rules of the base `{base}` cannot be used"),
+        Layering::Shared,
     )
 }
 
@@ -85,7 +94,76 @@ pub fn load_merged(inputs: &Inputs, repo: &Path, to: &str) -> Result<Base, Failu
         repo,
         to,
         "the gate cannot use the rules this pull request would merge",
+        Layering::Shared,
     )
+}
+
+/// Loads what judges a push of `commit`: its shared rules, config, baseline and
+/// exceptions, and this machine's local rules with their baseline and exceptions.
+/// `None` when the commit holds no shared file, as for a personal setup.
+pub fn load_pushed(inputs: &Inputs, repo: &Path, commit: &str) -> Result<Option<Base>, Failure> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--full-tree",
+        commit,
+        "--",
+    ];
+    let mut wanted = vec![PROJECT_DIR.to_owned()];
+    wanted.extend(config_places(repo, &inputs.cwd));
+    args.extend(wanted.iter().map(String::as_str));
+    let held = check::git_names(inputs, repo, &args).map_err(Failure::CouldNotRun)?;
+    if !held.iter().any(|path| gates(path)) {
+        return Ok(None);
+    }
+    let problem = format!(
+        "the rules in the pushed commit {} cannot be used",
+        commit::short(commit)
+    );
+    let mut base = load_commit(inputs, repo, commit, &problem, Layering::Machine)?;
+    // Only a local rule's entries belong in that uncommitted file.
+    let local = baseline::read_all_local(repo).map_err(Failure::CouldNotRun)?;
+    base.baseline.entries.extend(
+        local
+            .into_iter()
+            .filter(|entry| entry.rule.starts_with(baseline::LOCAL_PREFIX)),
+    );
+    let own = exceptions::read(repo).map_err(Failure::CouldNotRun)?;
+    for exception in own {
+        let local = exception.rule.starts_with(baseline::LOCAL_PREFIX);
+        if local && !base.exceptions.iter().any(|held| held.same(&exception)) {
+            base.exceptions.push(exception);
+        }
+    }
+    Ok(Some(base))
+}
+
+/// The shared files under `.oncebitten/` whose changes in the folder are not
+/// committed, so a push is not judged by them.
+pub fn uncommitted(inputs: &Inputs, repo: &Path) -> Result<Vec<String>> {
+    let lines = check::git_names(
+        inputs,
+        repo,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--",
+            PROJECT_DIR,
+        ],
+    )?;
+    Ok(lines
+        .iter()
+        .filter_map(|line| line.get(3..))
+        .filter(|path| gates(path))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Whether a path of the range can change what `load_merged` returns.
@@ -95,7 +173,13 @@ pub fn touches_rules(paths: &[String]) -> bool {
         .any(|path| path.split('/').any(|part| part == PROJECT_DIR))
 }
 
-fn load_commit(inputs: &Inputs, repo: &Path, rev: &str, problem: &str) -> Result<Base, Failure> {
+fn load_commit(
+    inputs: &Inputs,
+    repo: &Path,
+    rev: &str,
+    problem: &str,
+    layering: Layering,
+) -> Result<Base, Failure> {
     let explained = |error: anyhow::Error| error.context(problem.to_owned());
     let could_not_run = |error: anyhow::Error| Failure::CouldNotRun(explained(error));
     let vars = &inputs.vars;
@@ -121,14 +205,22 @@ fn load_commit(inputs: &Inputs, repo: &Path, rev: &str, problem: &str) -> Result
     let config = config::load_with_project(inputs, config_file)
         .map_err(could_not_run)?
         .config;
-    let lock = if lockfile::path(&project).is_file() || !config.rules.sources.is_empty() {
+    let locked = layering == Layering::Shared && !config.rules.sources.is_empty();
+    let lock = if lockfile::path(&project).is_file() || locked {
         lockfile::read(&project).map_err(could_not_run)?
     } else {
         Lockfile::default()
     };
-    let pinned = rules::pair_locked(&config.rules.sources, &lock).map_err(could_not_run)?;
     let clones = sources::sources_root(vars, Platform::current()).map_err(could_not_run)?;
     let mut dirs = Vec::new();
+    let pinned = match (rules::pair_locked(&config.rules.sources, &lock), layering) {
+        (Ok(pinned), _) => pinned,
+        (Err(error), Layering::Shared) => return Err(could_not_run(error)),
+        (Err(_), Layering::Machine) => {
+            dirs = rules::cloned(&config, &clones).map_err(could_not_run)?;
+            Vec::new()
+        }
+    };
     for (source, locked) in pinned {
         let dir = tree.path().join(SOURCES_DIR).join(&source.name);
         sources::repository_with(vars, &clones, &source.name, &source.url, &locked.commit)
@@ -137,15 +229,16 @@ fn load_commit(inputs: &Inputs, repo: &Path, rev: &str, problem: &str) -> Result
             .map_err(could_not_run)?;
         dirs.push((source.name.clone(), dir));
     }
+    let machine = (layering == Layering::Machine).then_some(repo);
     let rules =
-        rules::load_exported(&config, &project, dirs, &clones).map_err(
-            |failure| match failure {
+        rules::load_exported(&config, &project, dirs, &clones, machine).map_err(|failure| {
+            match failure {
                 Failure::Invalid(errors) => {
                     Failure::Invalid(errors.into_iter().map(explained).collect())
                 }
                 Failure::CouldNotRun(error) => could_not_run(error),
-            },
-        )?;
+            }
+        })?;
     let baseline = baseline::read(&project).map_err(could_not_run)?;
     let exceptions = exceptions::read(&project).map_err(could_not_run)?;
     Ok(Base {
@@ -414,45 +507,16 @@ fn blobs(
     repo: &Path,
     entries: &[&TreeEntry],
 ) -> Result<Vec<Vec<u8>>> {
-    if entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut ids = tempfile::tempfile().context("creating a temporary file")?;
-    for entry in entries {
-        writeln!(ids, "{}", entry.oid)?;
-    }
-    ids.seek(SeekFrom::Start(0))?;
-    let output = sources::git_command(vars, repo, &["cat-file", "--batch"])
-        .stdin(Stdio::from(ids))
-        .output()
-        .context("running git cat-file --batch")?;
-    if !output.status.success() {
-        bail!(
-            "git cat-file --batch: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let mut rest = output.stdout.as_slice();
-    entries
-        .iter()
-        .map(|entry| {
-            let end = rest
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .ok_or_else(|| anyhow!("git cat-file ended before {}", entry.path))?;
-            let header = String::from_utf8_lossy(&rest[..end]).into_owned();
-            let size: usize = header
-                .rsplit_once(' ')
-                .and_then(|(_, size)| size.parse().ok())
-                .with_context(|| format!("git has no content for {}: {header}", entry.path))?;
-            let body = rest
-                .get(end + 1..end + 1 + size)
-                .with_context(|| format!("git cat-file cut {} short", entry.path))?
-                .to_vec();
-            rest = rest.get(end + size + 2..).unwrap_or_default();
-            Ok(body)
-        })
-        .collect()
+    let ids: Vec<String> = entries.iter().map(|entry| entry.oid.clone()).collect();
+    let mut found = Vec::new();
+    commit::read_objects(vars, repo, &ids, |index, object| {
+        let Object::Blob(bytes) = object else {
+            bail!("git has no content for {}", entries[index].path);
+        };
+        found.push(bytes);
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 #[cfg(unix)]

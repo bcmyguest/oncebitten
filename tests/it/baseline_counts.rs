@@ -626,3 +626,14 @@ fn an_edit_of_a_match_the_baseline_never_held_is_refused() {
         "src/app.py:",
     );
 }
+
+#[test]
+fn an_edit_is_looked_up_in_the_pushed_commit_and_not_on_disk() {
+    let source = format!("{HEAD}{EACH}y = 1\n");
+    let repo = repo_with_eval(&source);
+    repo.write(FILE, &source.replace("'x'", "' '"));
+    repo.commit_all("change");
+    repo.write(FILE, "nothing = 1\n");
+    let output = pre_push(&repo);
+    assert_eq!(code(&output), 0, "{}", both(&output));
+}

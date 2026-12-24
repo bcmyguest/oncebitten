@@ -67,11 +67,7 @@ pub fn read_local(repo: &Path) -> Result<Baseline> {
 pub fn read_all(repo: &Path, ci: bool) -> Result<Baseline> {
     let mut all = read(repo)?;
     if !ci {
-        all.entries.extend(read_local(repo)?.entries);
-        let main = config::main_repo(repo);
-        if main != repo {
-            all.entries.extend(read_local(&main)?.entries);
-        }
+        all.entries.extend(read_all_local(repo)?);
     }
     Ok(all)
 }
@@ -81,22 +77,40 @@ pub fn read_all(repo: &Path, ci: bool) -> Result<Baseline> {
 pub fn files_with(repo: &Path, known: &BTreeSet<(String, String)>) -> Vec<String> {
     let main = config::main_repo(repo);
     let mut files = vec![path(repo), local_path(repo)];
+    // The pushed commit's entries, which the file on disk may lack.
+    let shared = known
+        .iter()
+        .any(|(rule, _)| !rule.starts_with(LOCAL_PREFIX));
     if main != repo {
         files.push(local_path(&main));
     }
     files
         .into_iter()
         .filter(|file| {
-            read_file(file).is_ok_and(|held| {
-                held.entries.iter().any(|entry| {
-                    known.iter().any(|(rule, path)| {
-                        entry.rule == *rule && entry.path.as_deref() == Some(path)
+            let is_shared = *file == path(repo);
+            is_shared && shared
+                || read_file(file).is_ok_and(|held| {
+                    held.entries.iter().any(|entry| {
+                        // A local file covers local rules only.
+                        (is_shared || entry.rule.starts_with(LOCAL_PREFIX))
+                            && known.iter().any(|(rule, path)| {
+                                entry.rule == *rule && entry.path.as_deref() == Some(path)
+                            })
                     })
                 })
-            })
         })
         .map(|file| relative(repo, &file))
         .collect()
+}
+
+/// The local entries of the checkout at `repo` and of its main checkout.
+pub fn read_all_local(repo: &Path) -> Result<BTreeSet<Entry>> {
+    let mut entries = read_local(repo)?.entries;
+    let main = config::main_repo(repo);
+    if main != repo {
+        entries.extend(read_local(&main)?.entries);
+    }
+    Ok(entries)
 }
 
 fn read_file(path: &Path) -> Result<Baseline> {

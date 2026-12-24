@@ -434,7 +434,7 @@ fn editing_the_script_a_native_rule_runs_is_reported() {
 fn the_json_report_names_the_commit_and_the_changes() {
     let repo = gated_repo();
     fs::remove_dir_all(repo.rule_dir(RULE)).unwrap();
-    repo.commit_all("delete");
+    let head = repo.commit_all("delete");
     let main = repo.git(&["rev-parse", "main"]);
 
     let output = repo.run(&["gate", "pr", "--base", "main", "--format", "json"], &[]);
@@ -450,7 +450,7 @@ fn the_json_report_names_the_commit_and_the_changes() {
         report["rule_changes"],
         serde_json::json!(["removes the rule py-utcnow, which still gates here"])
     );
-    assert_eq!(push["rules_from"], serde_json::Value::Null);
+    assert_eq!(push["rules_from"], head.as_str());
     assert_eq!(push["rule_changes"], serde_json::json!([]));
 }
 

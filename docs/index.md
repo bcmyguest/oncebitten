@@ -51,7 +51,7 @@ oncebitten config show --origin   # annotate each value with its layer
 oncebitten config path            # configuration files it reads
 oncebitten draft code|command ...  # turn one sentence into a tested rule that waits for your yes
 oncebitten proposals list         # rules that wait; then show, accept, reject or deliver <id>
-oncebitten check                  # run active rules against changes since HEAD
+oncebitten check                  # run active rules on your uncommitted changes (a push is judged by its commits)
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
 oncebitten rules promote <id>     # make a rule that only warns or reminds block; a person runs it

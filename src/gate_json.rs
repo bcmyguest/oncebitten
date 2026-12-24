@@ -25,6 +25,7 @@ pub struct ReportView {
     excepted: usize,
     expired_exceptions: Vec<String>,
     warnings: Vec<String>,
+    hints: Vec<String>,
 }
 
 /// What `gate` prints when it could not build a report at all.
@@ -113,6 +114,7 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
             .map(|(id, reason)| gate::skip_warning(id, reason))
             .chain(report.warnings.iter().cloned())
             .collect(),
+        hints: report.hints.clone(),
     }
 }
 
