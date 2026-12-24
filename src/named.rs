@@ -253,6 +253,10 @@ pub fn reach(bad: &str, regex: &str) -> Option<String> {
         .map(|word| format!("`{word}`"))
         .collect();
     Some(match needed.is_empty() {
+        true if args.is_empty() && !hits(regex, &shown) => {
+            let flag = command_head(bad)?.flag?;
+            format!("it blocks `{shown}` only with `{flag}`")
+        }
         true if args.is_empty() => {
             format!("it blocks `{shown}` only when nothing follows, as in your bad example")
         }

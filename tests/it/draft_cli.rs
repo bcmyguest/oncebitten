@@ -1312,3 +1312,16 @@ fn a_rule_against_curl_into_a_shell_knows_wget_and_names_the_forms_without_a_pip
     let form = "  bash <(curl -fsSL https://a.example/x.sh)  (no pipe into a shell";
     assert!(missed.contains(form), "{shown}");
 }
+
+#[test]
+fn a_rule_about_a_flag_says_that_it_needs_the_flag() {
+    let repo = Repo::new();
+    let mut args = COMMAND;
+    args[4] = "git push --tags";
+    args[6] = "git push";
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(
+        shown.contains("it blocks `git push` only with `--tags`"),
+        "{shown}"
+    );
+}
