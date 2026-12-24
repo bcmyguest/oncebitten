@@ -2,9 +2,13 @@
 
 use crate::support;
 
-use std::process::{Command, Output};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::Output;
 
-use support::{both, code, path_with_oncebitten, stderr, stdout, write_script, Repo};
+use support::{both, code, stderr, stdout, Repo};
+#[cfg(unix)]
+use support::{path_with_oncebitten, write_script};
 
 const RULE: &str = "py-utcnow";
 const BAD: &str = "import datetime\nstamp = datetime.datetime.utcnow()\n";
