@@ -2,12 +2,13 @@
 //! runs the active block rules on the paths a push or pull request changes,
 //! requires replay proofs (for active steer rules too), and lets baselined
 //! violations through. `pr` judges with the base commit's rules (`base.rs`),
-//! `pre-push` the pushed commit (`commit.rs`) with the rules it holds.
+//! `pre-push` the pushed commit (`commit.rs`) with the rules it holds, and
+//! `pre-commit` the staged files with the base commit's rules.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 
 use crate::attachments;
 use crate::base;
@@ -39,12 +40,16 @@ const LOCAL_BRANCH: &str = "PRE_COMMIT_LOCAL_BRANCH";
 
 /// The baseline that judges a pull request, as its messages name it.
 const SHARED_BASELINE: &str = ".oncebitten/baseline.json";
+/// The same for `gate pre-commit`.
+const NO_BASE_RULES_STAGED: &str =
+    "the base has no .oncebitten/, so no rule checked this commit; rules gate once they are merged";
 /// The warning when the base branch has no `.oncebitten/`.
 const NO_BASE_RULES: &str =
     "the base has no .oncebitten/, so no rule gated this pull request; rules it adds gate the next one";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    PreCommit,
     PrePush,
     Pr,
 }
@@ -138,6 +143,90 @@ pub fn run_pushed(inputs: &Inputs, pushed: &Pushed) -> Result<Report, Failure> {
         pushed_range(inputs, &repo, pushed),
         true,
     )
+}
+
+/// Writes the staged files as a commit no ref names, on top of `HEAD`. Reads the
+/// index git's hook environment names, as `git commit -a` and `git commit <path>` set it.
+pub fn staged_commit(inputs: &Inputs) -> Result<String, Failure> {
+    let repo = repository(inputs)?;
+    let written = || {
+        let tree = sources::git(&inputs.vars, &repo, &["write-tree"])?;
+        let head = commit_of(inputs, &repo, "HEAD")
+            .ok_or_else(|| anyhow!("no commit yet, so there is no base to compare with"))?;
+        let merged = commit_of(inputs, &repo, "MERGE_HEAD");
+        let mut args = vec![
+            "-c",
+            "user.name=oncebitten",
+            "-c",
+            "user.email=oncebitten@localhost",
+            "commit-tree",
+            &tree,
+            "-m",
+            "staged files, for oncebitten gate pre-commit",
+            "-p",
+            &head,
+        ];
+        if let Some(merged) = &merged {
+            args.extend(["-p", merged]);
+        }
+        sources::git(&inputs.vars, &repo, &args)
+    };
+    written()
+        .context("reading the staged files")
+        .map_err(Failure::CouldNotRun)
+}
+
+/// Judges `staged`, from `staged_commit`, with the rules of `base`.
+pub fn run_staged(inputs: &Inputs, base: &str, staged: &str) -> Result<Report, Failure> {
+    let repo = repository(inputs)?;
+    let range = since_merge_base(inputs, &repo, base, staged).map_err(Failure::CouldNotRun)?;
+    let judged_by = base::load(inputs, &repo, base)?;
+    let from = range.from();
+    let mut baseline = judged_by.baseline.clone();
+    let mut warnings: Vec<String> = ignored_entries(&baseline).collect();
+    if !judged_by.set_up {
+        warnings.push(NO_BASE_RULES_STAGED.to_owned());
+    }
+    let (mut changes, mut renames) = (Vec::new(), BTreeMap::new());
+    if let Some(from) = &from {
+        changes = base::changes(inputs, &repo, from, staged).map_err(Failure::CouldNotRun)?;
+        renames = base::follow_renames(inputs, &repo, from, staged, &mut baseline)
+            .map_err(Failure::CouldNotRun)?;
+    }
+    let today = exceptions::today();
+    let gated = gated(&judged_by.rules);
+    let snapshot = Snapshot::new(&inputs.vars, &repo, from.as_deref(), staged)
+        .map_err(Failure::CouldNotRun)?;
+    let checked = snapshot.run_rules(&gated, &mut warnings);
+    let past = Past {
+        vars: &inputs.vars,
+        repo: &repo,
+        from,
+        remotes: false,
+        own_baseline: true,
+        renames,
+        text: Text::Commit(staged.to_owned()),
+        written_at: WrittenAt::default(),
+    };
+    let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
+    let (checked, excepted) = exceptions::apply(checked, &judged_by.exceptions, today);
+    Ok(Report {
+        rules_from: Some(judged_by.commit.clone()),
+        rules: gated.iter().copied().cloned().collect(),
+        hints: Vec::new(),
+        changes,
+        range,
+        proofs: failing_proofs(&judged_by.rules, judged_by.config.sandbox.runtime),
+        warn_proofs: check::warn_only(&judged_by.rules),
+        checked,
+        warn_only: check::warn_only(gated.iter().copied()),
+        known: known.len(),
+        known_in: vec![SHARED_BASELINE.to_owned()],
+        excepted,
+        expired: expired(judged_by.exceptions.clone(), today),
+        warnings,
+        skipped: skipped_needs(&gated),
+    })
 }
 
 fn repository(inputs: &Inputs) -> Result<PathBuf, Failure> {
@@ -776,10 +865,14 @@ pub fn skip_warning(id: &str, reason: &str) -> String {
     format!("{id} skipped: {reason}")
 }
 
-/// The note for one rule change in the pull request.
-pub fn change_note(change: &str) -> String {
+/// The note for one rule change in the pull request, or in the branch before a commit.
+pub fn change_note(stage: Stage, change: &str) -> String {
+    let what = match stage {
+        Stage::PreCommit => "this branch",
+        Stage::PrePush | Stage::Pr => "this pull request",
+    };
     format!(
-        "this pull request {}; it takes effect after the merge",
+        "{what} {}; it takes effect after the merge",
         check::terminal_safe(change)
     )
 }

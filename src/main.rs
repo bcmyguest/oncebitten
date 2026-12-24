@@ -14,6 +14,7 @@ use oncebitten::delivery;
 use oncebitten::doctor;
 use oncebitten::draft_diff;
 use oncebitten::drafting::{self, Forms, Look};
+use oncebitten::engine::native::GIT_LOCATION;
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
 use oncebitten::exceptions::{self, Exception};
@@ -546,6 +547,15 @@ enum Format {
 
 #[derive(Subcommand)]
 enum GateStage {
+    /// A pre-commit hook: checks the staged files with the base branch's rules, as `pr` does in CI
+    PreCommit {
+        /// The branch whose rules judge, such as origin/main
+        #[arg(long)]
+        base: String,
+        /// Output format on stdout
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+    },
     /// The pre-push hook: checks what the push sends; a missing or stale proof is a warning
     PrePush {
         /// Check changes since the merge-base with this ref instead of the pushed range
@@ -2773,6 +2783,16 @@ fn run_check(base: &str) -> Result<()> {
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let (stage, base, format) = match &stage {
+        GateStage::PreCommit { base, format } => {
+            let report = gate::staged_commit(&inputs).and_then(|staged| {
+                // Git's hook sets these for this repository; a rule source is another one.
+                for name in GIT_LOCATION {
+                    std::env::remove_var(name);
+                }
+                gate::run_staged(&inputs, base, &staged)
+            });
+            std::process::exit(report_gate(&inputs, Stage::PreCommit, report, *format)?)
+        }
         GateStage::PrePush {
             git_hook: Some(remote),
             format,
@@ -2835,14 +2855,19 @@ fn report_gate(
                     serde_json::to_string_pretty(&gate_sarif::failure(stage, 2, &errors))?
                 ),
             }
-            if let (Stage::PrePush, Format::Text) = (stage, format) {
-                eprintln!("push refused: the gate could not run. Repair the error below; {} doctor lists every problem and its fix.", hooks::command_name());
+            let refused = match stage {
+                Stage::PreCommit => Some("commit"),
+                Stage::PrePush => Some("push"),
+                Stage::Pr => None,
+            };
+            if let (Some(what), Format::Text) = (refused, format) {
+                eprintln!("{what} refused: the gate could not run. Repair the error below; {} doctor lists every problem and its fix.", hooks::command_name());
             }
             exit_could_not_run(failure)
         }
     };
     for change in &report.changes {
-        eprintln!("note: {}", gate::change_note(change));
+        eprintln!("note: {}", gate::change_note(stage, change));
     }
     if stage == Stage::PrePush {
         let fired: Vec<&str> = report
@@ -3211,7 +3236,7 @@ fn report_ways_out(
             }
         }
         match (&item.outcome, stage) {
-            (Outcome::CouldNotRun(_), Some(Stage::Pr)) => {
+            (Outcome::CouldNotRun(_), Some(Stage::Pr | Stage::PreCommit)) => {
                 eprintln!("to run {}: {}", item.id, check::repair(&repo, resolved))
             }
             (Outcome::CouldNotRun(_), _) => eprintln!(

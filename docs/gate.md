@@ -1,9 +1,10 @@
 # Gate
 
-`oncebitten gate` blocks a push or a pull request that adds a violation of an active block rule. It has two stages.
+`oncebitten gate` blocks a push or a pull request that adds a violation of an active block rule. It has three stages.
 
 | Command | Runs from | Rules load | Missing or stale proof |
 |---|---|---|---|
+| `oncebitten gate pre-commit --base <ref> [--format text\|json\|sarif]` | a hook you add ([Pre-commit hook](#pre-commit-hook)) | from the base branch, as in `gate pr` | a warning on stderr; the gate continues |
 | `oncebitten gate pre-push [--base <ref>] [--format text\|json\|sarif]` | the pre-push hook | from the pushed commit (see [What a push is judged on](#what-a-push-is-judged-on)); a source that is not cloned exits 2 | a warning on stderr; the gate continues |
 | `oncebitten gate pr --base <ref> [--format text\|json\|sarif]` | CI, on a pull request | from the base branch (see [Rules come from the base branch](#rules-come-from-the-base-branch)); the checkout must also load as `--ci`, `rules.lock` required | exit 2 |
 
@@ -36,6 +37,38 @@ It uses `language: rust`. On first use pre-commit clones this repository and run
 `oncebitten-gate-system` runs the `oncebitten` on `PATH` and builds nothing. Install the binary first with `install.sh` or `install.ps1` (see [install.md](install.md)), at a version that matches `rev`. It is a small `sh` script (`language: script`): when `oncebitten` is gone it still refuses the push, and says how to install it again or which file to edit. Git for Windows brings the `sh` for a push; `prek run` or `pre-commit run` from PowerShell needs `sh` on `PATH`.
 
 Checked by running `pre-commit try-repo <this repo> oncebitten-gate --hook-stage pre-push --from-ref <a> --to-ref <b>` with pre-commit 4.6.0 on Linux.
+
+## Pre-commit hook
+
+`oncebitten gate pre-commit --base origin/main` checks before a commit what [`gate pr`](#rules-come-from-the-base-branch) checks in CI. It judges the files you staged and the branch's earlier commits, with the rules, config, baseline and exceptions of `origin/main`, so a rule weakened on the branch still gates. Changes you did not stage do not count.
+
+You add this hook yourself. As a plain git hook, in an executable `.git/hooks/pre-commit`:
+
+```sh
+#!/bin/sh
+exec oncebitten gate pre-commit --base origin/main
+```
+
+Through pre-commit or prek, with `oncebitten` on `PATH`:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: oncebitten-pre-commit
+        name: oncebitten gate
+        entry: oncebitten gate pre-commit --base origin/main
+        language: system
+        stages: [pre-commit]
+        pass_filenames: false
+        always_run: true
+        verbose: true
+```
+
+- It does not fetch: the rules are those of `origin/main` at your last `git fetch`.
+- It leaves to `gate pr`: judge rules, rules with `[needs]`, evidence attached to a pull request, and whether the rules you changed are fit to merge. Local rules do not run.
+- A linter rule (`native`) runs in a temporary checkout of the staged files.
+- `git commit --no-verify` skips it, and an agent can edit the hook. Only a required `gate pr` in [CI](#ci) is out of its reach.
 
 ## What a push is judged on
 
@@ -155,7 +188,8 @@ It checks the paths that changed in a range of commits:
 | Stage | Range |
 |---|---|
 | `pr` | `git diff --name-only <merge-base of --base and HEAD> HEAD` |
-| `pre-push --base <ref>` | the same, with `<ref>` |
+| `pre-commit --base <ref>` | the merge-base of `<ref>` and the commit about to be made, to the staged files |
+| `pre-push --base <ref>` | as `pr`, with `<ref>` |
 | `pre-push` | `PRE_COMMIT_FROM_REF` to `PRE_COMMIT_TO_REF` |
 | `pre-push`, refs unset | merge-base of `@{upstream}` and `HEAD`, to `HEAD` |
 | `pre-push`, no upstream | every file of `HEAD` |
@@ -167,7 +201,7 @@ The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: 
 
 The `native` engine runs over the whole repository whatever the range, unless its command has `{files}`: then it sees the range's paths that match its `files` globs. A `diff` rule sees the range's paths.
 
-Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. A judge rule that could not run at `pr` exits 2 unless a live exception covers it on every path (`paths = ["**"]`; see [lifecycle.md](lifecycle.md#exceptions)). Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
+Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs them: an unmet need is could-not-run, exit 2. `pre-commit`, `pre-push` and `check` skip them and print one warning per rule, `<id> skipped: needs <need>`, which does not change the exit code. A judge rule that could not run at `pr` exits 2 unless a live exception covers it on every path (`paths = ["**"]`; see [lifecycle.md](lifecycle.md#exceptions)). Judge rules run only in `pr`, one model call per rule over the range's changed lines in `files` (see [rules.md](rules.md#judge)). A judge finding survives only when its quote appears on the line it cites. The gate prints `warning: judge <id>: dropped <n> ungrounded finding(s)` for each rule that lost findings this way.
 
 ## Proofs
 
@@ -275,15 +309,15 @@ With no forge, no open pull request or a forge failure, the rule fires on the di
 
 ## Exceptions
 
-`.oncebitten/exceptions.toml` lets a rule's findings through on named paths until a date; [lifecycle.md](lifecycle.md#exceptions) has the format. Both stages apply the baseline first, then drop the remaining findings a live exception covers, and print `<n> violation(s) excepted by .oncebitten/exceptions.toml` to stderr. An expired exception covers nothing; the gate prints `warning: expired exception: <rule> on <paths> until <date>: <reason>` for each one. A file that does not parse exits 2.
+`.oncebitten/exceptions.toml` lets a rule's findings through on named paths until a date; [lifecycle.md](lifecycle.md#exceptions) has the format. Every stage applies the baseline first, then drops the remaining findings a live exception covers, and prints `<n> violation(s) excepted by .oncebitten/exceptions.toml` to stderr. An expired exception covers nothing; the gate prints `warning: expired exception: <rule> on <paths> until <date>: <reason>` for each one. A file that does not parse exits 2.
 
 ## Proposals notice
 
-Both stages print `<n> rule proposal(s) waiting: oncebitten proposals list` to stderr when triage queued proposals for this repo. The notice never changes the exit code. See [proposals.md](proposals.md#gate-notice).
+Every stage prints `<n> rule proposal(s) waiting: oncebitten proposals list` to stderr when triage queued proposals for this repo. The notice never changes the exit code. See [proposals.md](proposals.md#gate-notice).
 
 ## Machine-readable output
 
-`--format json` or `--format sarif` on either stage prints one pretty-printed document on stdout and nothing else there; `--format text`, the default, prints finding lines. In both machine formats the `warning:`, `error:`, baseline, exception and proposals lines stay on stderr, while finding lines and `could not run` lines move into the document. The exit code is the same in every format.
+`--format json` or `--format sarif` on any stage prints one pretty-printed document on stdout and nothing else there; `--format text`, the default, prints finding lines. In both machine formats the `warning:`, `error:`, baseline, exception and proposals lines stay on stderr, while finding lines and `could not run` lines move into the document. The exit code is the same in every format.
 
 ### `--format json`
 

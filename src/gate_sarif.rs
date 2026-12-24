@@ -202,7 +202,7 @@ pub fn report(report: &Report, stage: Stage) -> Log {
     }));
     execution.extend(report.changes.iter().map(|change| Notification {
         level: "note",
-        message: text(&gate::change_note(change)),
+        message: text(&gate::change_note(stage, change)),
         associated_rule: None,
     }));
     let configuration = report
