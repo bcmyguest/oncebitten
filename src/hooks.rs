@@ -151,7 +151,7 @@ pub fn current_exe() -> Result<PathBuf> {
 }
 
 /// How the commands this run prints name oncebitten: `oncebitten`, or the full
-/// path of this binary in a git hook when `PATH` has none.
+/// path of this binary in a pre-push gate when `PATH` has none.
 pub fn command_name() -> &'static str {
     COMMAND_NAME.get().map_or(BIN_NAME, String::as_str)
 }

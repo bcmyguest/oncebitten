@@ -2422,6 +2422,9 @@ fn run_check(base: &str) -> Result<()> {
 
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
+    if matches!(stage, GateStage::PrePush { .. }) {
+        hooks::name_for_git_hook();
+    }
     let (stage, base, format) = match &stage {
         GateStage::PrePush {
             git_hook: Some(remote),
@@ -2438,7 +2441,6 @@ fn run_gate(stage: GateStage) -> Result<()> {
 fn run_git_hook(inputs: &Inputs, remote: &str, format: Format) -> Result<i32> {
     use std::io::Read;
 
-    hooks::name_for_git_hook();
     let mut updates = String::new();
     std::io::stdin().read_to_string(&mut updates)?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;

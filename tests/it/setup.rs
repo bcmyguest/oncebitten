@@ -512,7 +512,7 @@ mod cli {
             let last = out.lines().last().unwrap().to_owned();
             assert!(
                 last.contains("pushes from this machine are not checked; add this line to")
-                    && last.contains("oncebitten gate pre-push || exit 1"),
+                    && last.contains("\"$ob\" gate pre-push || exit 1"),
                 "{out}"
             );
         };
@@ -1424,6 +1424,64 @@ mod cli {
         assert!(sync.ends_with("/oncebitten' rules sync"), "{sync}");
         let ran = paste(&repo, sync);
         assert!(!both(&ran).contains("not found"), "{sync}: {}", both(&ran));
+    }
+
+    /// The line that setup's output asks for, which the binary at `exe` would print.
+    fn line_to_add(out: &str, hook: &Path, exe: &str) -> String {
+        let start = format!("add this line to {}: ", hook.display());
+        let built = Path::new(env!("CARGO_BIN_EXE_oncebitten"));
+        let built = built.canonicalize().unwrap().display().to_string();
+        let line = after(out, &start);
+        assert!(line.contains(&built), "{line}");
+        line.replace(&built, &exe.replace('\'', r"'\''"))
+    }
+
+    #[test]
+    fn the_line_for_a_hook_of_ones_own_works_without_oncebitten_on_path() {
+        let repo = python();
+        repo.write(
+            ".oncebitten/config.toml",
+            "[rules]\nuse_examples = [\"py-utcnow\"]\n",
+        );
+        repo.commit_all("rules");
+        done(&repo, &["--yes"]);
+        let exe = cached_copy(&repo, "bob's cache");
+        let hook = repo.project().join(".git/hooks/pre-push");
+        super::support::write_script(&hook, "set -eu\ncat >/dev/null\necho my own hook");
+        let out = done(&repo, &["--yes"]);
+        let line = line_to_add(&out, &hook, exe.to_str().unwrap());
+        fs::write(
+            &hook,
+            format!("{}\n{line}\n", text(hook.clone()).trim_end()),
+        )
+        .unwrap();
+
+        let clean = push(&repo, &["origin", "HEAD:refs/heads/main"]);
+        assert!(clean.status.success(), "{}", both(&clean));
+        assert!(both(&clean).contains("my own hook"), "{}", both(&clean));
+
+        repo.write("new.py", "now = datetime.utcnow()\n");
+        repo.commit_all("change");
+        let refused = push(&repo, &["origin", "HEAD:refs/heads/main"]);
+        assert!(!refused.status.success());
+        let said = both(&refused);
+        assert!(said.contains("new.py:1"), "{said}");
+        let except = after(&said, "a person may except it: ").replace("<why>", "a test");
+        let ran = paste(&repo, &except);
+        assert_eq!(code(&ran), 0, "{except}: {}", both(&ran));
+        let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
+        assert!(pushed.status.success(), "{}", both(&pushed));
+
+        fs::remove_file(exe).unwrap();
+        change(&repo);
+        let gone = push(&repo, &["origin", "HEAD:refs/heads/main"]);
+        assert!(!gone.status.success());
+        let said = both(&gone);
+        let told = format!(
+            "oncebitten is no longer installed: install it again, or delete this line from {}",
+            hook.display()
+        );
+        assert!(said.contains(&told), "{said}");
     }
 
     #[test]
