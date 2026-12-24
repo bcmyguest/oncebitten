@@ -210,16 +210,6 @@ repos:
 
 The templates in `templates/` install a pinned release with `install.sh`. The pre-commit hook `oncebitten-gate-system` runs the installed binary; `oncebitten-gate` builds from source instead (see [gate.md](gate.md)).
 
-## Uninstall
-
-Remove the hooks before the binary: a push hook that is left behind refuses every push once `oncebitten` is gone.
-
-1. `oncebitten hooks uninstall --host all --scope user` removes the agent hooks. A plugin goes through the agent's own plugin command.
-2. In each repository, take the `oncebitten` entry out of `.pre-commit-config.yaml` and commit. If it was the only entry, delete the file and run `prek uninstall --hook-type pre-push` (or `pre-commit uninstall --hook-type pre-push`): prek refuses a push without a configuration. A hook that setup wrote itself is `.git/hooks/pre-push`; delete it.
-3. Remove the binary the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin`.
-
-Your rules stay in `.oncebitten/` and the recorded prompts and tool outcomes in `~/.local/share/oncebitten/` (Linux and macOS) until you delete them.
-
 ## From source
 
 ```sh
