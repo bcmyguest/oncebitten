@@ -12,6 +12,7 @@ use regex::Regex;
 
 use crate::capture::PROMPT_SOURCE_ENV;
 use crate::check;
+use crate::checker;
 use crate::config::{self, Inputs};
 use crate::engine::astgrep::{self, Scanner};
 use crate::evidence;
@@ -20,7 +21,7 @@ use crate::pattern_advice::{self, Import, Setting};
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
-use crate::replay::{host, Verdict, CORPUS_DIR};
+use crate::replay::{host, CheckKind, Verdict, CORPUS_DIR};
 use crate::rule::{self, Check, Mode, Rule, Trigger};
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
 use crate::spellings::{self, Drafted, Tried};
@@ -43,11 +44,15 @@ const FAMILY: [&str; 3] = ["javascript", "typescript", "tsx"];
 const ID_WORDS: usize = 6;
 const MISSES_BAD: &str =
     "the rule does not find the bad example; correct the pattern or the example";
-/// A clause that opens like a standing rule. A miss costs nothing: the person can ask for one.
+/// A clause that opens like a standing rule, or says that one change needs another. A miss costs nothing: the person can ask for one.
 const STATED_RULE: &str = concat!(
     r"(?i)(?:",
     r"(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(?P<next>\w+)",
     r"|(?:^|[.!?;\n]\s*)(?:no,?\s+)?(?:please\s+)?(?:don['\x{2019}]?t use|do not use|stop using)\s+(?P<named>\S+)",
+    r"|(?:^|[.!?;\n]\s*)(?P<pair>changing|changes to|(?:any|every|each) change to)\b",
+    r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b",
+    r"|(?:^|[.!?;\n]\s*)(?P<when>when(?:ever)?|if|every time)\s(?:[^.!?;\n]|\.\w)*?\bchang(?:e|es|ed|ing)\b",
+    r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b(?:[^.!?;\n]|\.\w)*?\b(?:chang|updat|edit|entry|line)",
     r")"
 );
 /// Text in quotation marks or backticks: somebody else's words, or a name.
@@ -62,9 +67,10 @@ const VAGUE: [&str; 14] = [
     "my", "up",
 ];
 const HINT: &str = "oncebitten: if the user just stated a standing rule for this repository, draft it now, \
-without asking first: a draft blocks nothing. `oncebitten draft code` (a code pattern) or `oncebitten \
-draft command` (a shell command) takes their sentence, a bad and a fixed example, and tests the rule; \
-see `--help`. Show them what it prints and ask whether to turn it on.";
+without asking first: a draft blocks nothing. There are three kinds: `oncebitten draft command` (a shell \
+command the agent must not run), `oncebitten draft code` (a code pattern) and `oncebitten draft diff` (a \
+change to one file that needs a change to another, such as a changelog, tests or docs). Each takes their \
+sentence and tests the rule; see its `--help`. Show them what it prints and ask whether to turn it on.";
 
 /// What a drafted rule looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +85,11 @@ pub enum Look {
     },
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
+    /// Files whose change needs one to any of `needs`, as globs.
+    Change {
+        changed: Vec<String>,
+        needs: Vec<String>,
+    },
     /// A shell command the agent runs; without a regex, one is made from the bad example.
     Command { regex: Option<String>, forms: Forms },
 }
@@ -136,10 +147,9 @@ fn states_rule(prompt: &str) -> bool {
     let typed = regex(QUOTED).replace_all(&typed, "${before}x");
     let (end, one_off) = (regex(SENTENCE_END), regex(ONE_OFF));
     regex(STATED_RULE).captures_iter(&typed).any(|found| {
-        let (Some(first), named) = (
-            found.name("next").or(found.name("named")),
-            found.name("named"),
-        ) else {
+        let mut named = ["named", "pair", "when"].iter();
+        let named = named.find_map(|name| found.name(name));
+        let Some(first) = found.name("next").or(named) else {
             return false;
         };
         let rest = &typed[first.start()..];
@@ -158,6 +168,12 @@ fn states_rule(prompt: &str) -> bool {
 
 /// What the test of a drafted rule showed, and nothing more.
 pub fn tested(request: &Request) -> String {
+    if let (Look::Change { .. }, Some(needed)) = (&request.look, request.clean.first()) {
+        return format!(
+            "tested: blocks a push that changes {}, lets it through with {needed}",
+            request.bad
+        );
+    }
     let also = match request.clean.len() {
         0 => "example",
         _ => "and clean examples",
@@ -474,21 +490,24 @@ fn free_id(store: &Store, inputs: &Inputs, repo: &Path, draft: &Draft) -> Result
 }
 
 /// `--paths lib` means everything under the directory `lib`.
-fn scoped(repo: &Path, request: &Request) -> Request {
-    let glob = |given: &String| {
-        // Elsewhere a backslash escapes a glob character.
-        let given = match cfg!(windows) {
-            true => astgrep::slashed(given),
-            false => given.clone(),
-        };
-        let given = given.trim_start_matches("./");
-        let path = given.trim_end_matches('/');
-        match path {
-            "" | "." => "**".to_owned(),
-            _ if repo.join(path).is_dir() => format!("{path}/**"),
-            _ => given.to_owned(),
-        }
+pub(crate) fn repo_glob(repo: &Path, given: &str) -> String {
+    // Elsewhere a backslash escapes a glob character.
+    let given = match cfg!(windows) {
+        true => astgrep::slashed(given),
+        false => given.to_owned(),
     };
+    let given = given.trim_start_matches("./");
+    let path = given.trim_end_matches('/');
+    match path {
+        "" | "." => "**".to_owned(),
+        _ if repo.join(path).is_dir() => format!("{path}/**"),
+        _ => given.to_owned(),
+    }
+}
+
+/// `request` with its path filters as globs.
+fn scoped(repo: &Path, request: &Request) -> Request {
+    let glob = |given: &String| repo_glob(repo, given);
     let mut request = request.clone();
     if let Look::Pattern { paths, ignores, .. } = &mut request.look {
         *paths = paths.iter().map(glob).collect();
@@ -707,7 +726,7 @@ fn family_notes(request: &Request, files: &[String]) -> Vec<String> {
             ..
         } => (language, globs_yaml(paths, ignores).unwrap_or_default()),
         Look::CheckFile { language, .. } => (language, String::new()),
-        Look::Command { .. } => return Vec::new(),
+        Look::Command { .. } | Look::Change { .. } => return Vec::new(),
     };
     let Some(own) = family_member(language) else {
         return Vec::new();
@@ -836,6 +855,7 @@ pub fn build(request: &Request) -> Result<Draft> {
         None => id_from(sentence),
     };
     let (engine, language, check, trigger) = match &request.look {
+        Look::Change { .. } => (Engine::Diff, None, None, None),
         Look::Pattern {
             language,
             patterns,
@@ -884,9 +904,11 @@ pub fn build(request: &Request) -> Result<Draft> {
         }
     };
     let example = |stem: &str, text: &str| -> Result<DraftFile> {
-        let (extension, content) = match &language {
-            Some(language) => (extension(language)?, format!("{}\n", text.trim_end())),
-            None => ("json", shell_event(text)?),
+        let line = || format!("{}\n", text.trim_end());
+        let (extension, content) = match (&language, engine) {
+            (Some(language), _) => (extension(language)?, line()),
+            (None, Engine::Diff) => ("diff", line()),
+            (None, _) => ("json", shell_event(text)?),
         };
         Ok(DraftFile {
             name: format!("{stem}.{extension}"),
@@ -903,6 +925,10 @@ pub fn build(request: &Request) -> Result<Draft> {
         .enumerate()
         .map(|(index, text)| example(&format!("clean-{}", index + 1), text))
         .collect::<Result<_>>()?;
+    let (when_changed, require_changed) = match &request.look {
+        Look::Change { changed, needs } => (Some(changed.clone()), Some(needs.clone())),
+        _ => (None, None),
+    };
     Ok(Draft {
         mode: match engine {
             Engine::Steer => Mode::Steer,
@@ -921,8 +947,8 @@ pub fn build(request: &Request) -> Result<Draft> {
         command: None,
         fired_exit_codes: None,
         fired_output_contains: None,
-        when_changed: None,
-        require_changed: None,
+        when_changed,
+        require_changed,
         prompt: None,
         rubric: None,
         files: None,
@@ -947,8 +973,9 @@ fn test(draft: &Draft) -> Result<()> {
                 ),
             }
         }
+        Check::Diff { .. } => return test_change(&dir, &rule.file),
         Check::AstGrep { file } => file,
-        _ => bail!("only code and command rules can be drafted"),
+        _ => bail!("only code, command and diff rules can be drafted"),
     };
     let check =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -978,6 +1005,26 @@ fn test(draft: &Draft) -> Result<()> {
         if let Some(found) = scanner.scan(&shown(index + 1, file), &file.content).first() {
             let line = found.line.unwrap_or(0);
             bail!("the rule also finds {path}, which must stay clean: line {line}");
+        }
+    }
+    Ok(())
+}
+
+/// `test` for a diff rule: the checker reads the paths as the proof will.
+fn test_change(dir: &Path, rule: &Path) -> Result<()> {
+    let verdict = |file: &Path| checker::report(CheckKind::Diff, rule, file, "example");
+    let bad = verdict(&rule::fixture(dir, "bad")?);
+    if bad["status"] != "fired" {
+        bail!("{MISSES_BAD}: {bad}");
+    }
+    let mut allowed = vec![rule::fixture(dir, "fixed")?];
+    for entry in std::fs::read_dir(dir.join(CORPUS_DIR))? {
+        allowed.push(entry?.path());
+    }
+    for file in allowed {
+        let found = verdict(&file);
+        if found["status"] != "clean" {
+            bail!("the rule also blocks an example that must pass: {found}");
         }
     }
     Ok(())

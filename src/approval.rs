@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::baseline::{self, Baseline};
+use crate::checker;
 use crate::config::{self, Inputs, Platform};
 use crate::engine::astgrep::Scanner;
 use crate::exceptions::{self, Exception};
@@ -26,7 +27,7 @@ use crate::linter_setting::{self, Edit, Plan};
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
 use crate::registry::Resolved;
-use crate::replay::host;
+use crate::replay::{host, CheckKind};
 use crate::rule::{self, fixture, Check, Effect, Rule, Status, Trigger};
 use crate::rules;
 use crate::shell;
@@ -559,6 +560,7 @@ pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
         (Check::Steer(_), Effect::Reminds) if !deny => "reminds the agent, blocks nothing",
         (Check::Steer(_), _) => "blocks the agent's command",
         (_, Effect::Warns) => "warns about new hits in the agent and at git push, blocks nothing",
+        (Check::Diff { .. }, _) => "blocks the push, and tells the agent after the edit",
         _ => "blocks new hits in the agent and at git push",
     }
 }
@@ -585,6 +587,9 @@ pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<
         {
             lines.insert(2, looks_for(&rule)?);
         }
+    }
+    if let Check::Diff { .. } = &rule.check {
+        lines.insert(2, looks_for(&rule)?);
     }
     if let Some(old) = replaces {
         lines.insert(2, old.to_owned());
@@ -679,6 +684,10 @@ fn finds_bad_of(new: &Rule, old: &Rule, old_dir: &Path) -> Result<bool> {
             // The path a proof tests an example under, which a rule's `files:` admits.
             let shown = host::shown(0, &bad);
             Ok(!scanner.scan(&shown, &read(&bad)?).is_empty())
+        }
+        (Check::Diff { .. }, Check::Diff { .. }) => {
+            let found = checker::report(CheckKind::Diff, &new.file, &bad, "bad");
+            Ok(found["status"] == "fired")
         }
         _ => Ok(false),
     }

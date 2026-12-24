@@ -11,7 +11,8 @@ You write the rule; the user turns it on. Take the first row that fits.
 |---|---|
 | a code pattern in Python, Rust, JavaScript or TypeScript (a call, an import, a cast) | `oncebitten draft code` |
 | a shell command the agent runs | `oncebitten draft command` |
-| "changed A without changing B", something only a linter or test sees, a file or prompt to watch, a judgement | [Write it by hand](#write-it-by-hand) |
+| "changed A without B": a change to some files needs a change to another, such as a changelog, tests or docs | `oncebitten draft diff` (from 0.12.0) |
+| something only a linter or test sees, a file or prompt to watch, a judgement | [Write it by hand](#write-it-by-hand) |
 
 ## Draft it
 
@@ -24,6 +25,9 @@ oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
+
+oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
+  --changed 'src/api/**' --needs CHANGELOG.md
 ```
 
 - `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. Repeat `--pattern` for each form of the same mistake; when patterns are not enough, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`.
@@ -33,6 +37,7 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 - `--exact` blocks only what `--bad` says. Use it when the user wants that one form and no other.
 - `--wider` adds the known forms to a `--regex` of yours. When the output prints a command with `--wider`, run it if the user's sentence clearly means every spelling, and say so; otherwise ask.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
+- `draft diff` makes its own examples. `--changed` and `--needs` take a path, a directory or a glob from the repository root, and both repeat; any one `--needs` is enough. It sees which files changed, not what changed in them: any edit of `CHANGELOG.md` passes. Say so to the user. When it says that no tracked file matches a glob, check the path.
 
 The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft. To change a rule that is already on, draft the new version with `--replaces <rule>`: the user's yes turns it on and retires the old one.
 
@@ -60,7 +65,7 @@ fixtures/fixed.<ext>.txt   # the same thing done right
 corpus/                    # similar files that must stay clean, such as clean.py.txt
 ```
 
-- `diff`: `mode = "block"`, or `"warn"` to report a finding without failing the check, with `when_changed` and `require_changed` glob arrays. Fixtures are `bad.diff` and `fixed.diff`: changed paths, one per line. The corpus needs at least one such file.
+- `diff` (`draft diff` writes it for you): `mode = "block"`, or `"warn"` to report a finding without failing the check, with `when_changed` and `require_changed` glob arrays. Fixtures are `bad.diff` and `fixed.diff`: changed paths, one per line. The corpus needs at least one such file.
 - `native`: `mode = "block"` or `"warn"`, with `command` (array), `fired_exit_codes`, and `fired_output_contains` when the tool uses the same exit code for a crash. To lint only changed files, put `{files}` as a whole argument in `command` and add `files` globs. It has no replay.
 - `steer`: `mode = "steer"`, with a `[steer]` table: `message`, `action` (`inform`, or `deny` to refuse the tool call) and one `[steer.trigger]`: `paths` for a file the agent must leave alone, `prompt` for the user's prompt (with `at = "stop"` the message comes when the agent finishes its turn), or `tool` with `command`, `input` or `on_opaque`. Fixtures are `bad.json` and `fixed.json`, one event each, such as `{"event": "tool", "tool": "Bash", "command": "sudo apt-get install jq"}`. Tool names differ per host; write the glob `{bash,shell,run_shell_command}`.
 - `judge`: a judgement no linter can express, checked by a model on changed lines in `gate pr`. Add `rubric`, `files`, `bad_lines` and `[needs]` with `model = "claude-p"` or `"hs-decide"`. It has no replay; `oncebitten judge eval <rule dir>` must reach `judge.min_precision_percent` first. Use it only when nothing above fits.

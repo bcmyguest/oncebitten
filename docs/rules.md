@@ -269,6 +269,7 @@ Git runs through the `git` binary.
 |---|---|---|
 | `oncebitten init [--yes] [--personal] [--dry-run]` | Detect the repository's tools and enable the shipped presets that fit (see [Init](#init)) | 0 written, nothing to write, or declined; 2 not a git repository or an unreadable config |
 | `oncebitten draft code\|command "<sentence>" --bad <text> --fixed <text>` | Test one hand-written rule on its examples and queue it for your yes (see [proposals.md](proposals.md#write-a-rule-yourself)) | 0 drafted; 2 refused |
+| `oncebitten draft diff "<sentence>" --changed <glob> --needs <glob>` | Test a `diff` rule on examples it makes itself and queue it for your yes (from 0.12.0; see [proposals.md](proposals.md#changed-a-without-b)) | 0 drafted; 2 refused |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
 | `oncebitten rules list [--ci]` | Print `id  mode  status  origin  effect` per rule, where effect is `blocks`, `warns` or `reminds`, and `off` for a rule that is not active; without `--ci`, also name on stderr the `warn` rules that fired 3 times | 0; 1 on rule errors; 2 when the check cannot run |

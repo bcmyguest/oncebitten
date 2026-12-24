@@ -17,6 +17,7 @@ mod delivery;
 mod doctor;
 mod doctor_hooks;
 mod draft_cli;
+mod draft_diff;
 mod duplicates;
 mod duplicates_content;
 mod engine_astgrep;
