@@ -21,7 +21,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 | Stage | What happens, and its command |
 |---|---|
 | [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file.<br>`oncebitten evidence list` |
-| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two.<br>`oncebitten evidence show <id>` |
+| [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, a repeated mistake two. Themes from commits are recorded and draft no rule.<br>`oncebitten evidence show <id>` |
 | [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
 | [Proposals](proposals.md) | oncebitten replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
 | [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |

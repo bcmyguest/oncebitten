@@ -28,6 +28,8 @@ oncebitten setup
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
 
+<!-- one line on undoing setup goes here, with the command that does it -->
+
 ## Your first rule
 
 Say it to your agent:
@@ -70,7 +72,7 @@ The hit that was already there does not block you. To write a rule without an ag
 - A command rule stops the command before it runs. A code rule tells the agent right after the edit, except in Cursor and opencode, and the push is refused. What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
 - `git push --no-verify` skips the local check. The [CI gate](docs/gate.md) does not depend on it.
 - A new rule works on your machine only. `oncebitten proposals deliver <id>` opens a pull request to share it.
-- Recorded prompts and tool results stay in a [local file](docs/capture.md). When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, at most 10 times a day. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
+- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, at most 10 times a day. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
 
 ## More
 
