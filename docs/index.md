@@ -14,7 +14,7 @@ oncebitten doctor            # check the result; changes nothing
 
 `setup` prints its plan and asks once before it writes. [Install](install.md) covers the other install routes, agent plugins, CI and teams.
 
-A drafted pattern or diff rule needs a proof before you can accept it, and the proof needs [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation), a local sandbox. `doctor` checks for it. Running accepted rules does not need it.
+A drafted pattern or diff rule needs a proof before you can accept it. `oncebitten replay <id>` makes it on your machine; nothing else needs installing. A team can require the [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation) sandbox instead, with [`sandbox.runtime`](configuration.md).
 
 ## From mistake to rule
 
@@ -23,7 +23,7 @@ A drafted pattern or diff rule needs a proof before you can accept it, and the p
 | [Capture](capture.md) | Agent hooks record corrections, failures and reverts in a local SQLite file.<br>`oncebitten evidence list` |
 | [Evidence](evidence.md) | Similar mistakes join one cluster. A stated rule ("never do X") needs one session, any other mistake two.<br>`oncebitten evidence show <id>` |
 | [Triage](triage.md) | Claude Code, or the host you configure, reads the cluster and drafts a rule.<br>`oncebitten triage <id>` |
-| [Proposals](proposals.md) | A sandbox replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
+| [Proposals](proposals.md) | oncebitten replays the draft on the mistake and its fix. You accept or reject it.<br>`oncebitten proposals list` |
 | [Steer rules](steer.md) | The agent's own hook refuses a matching command before it runs, or adds advice.<br>`oncebitten steer` |
 | [Live rule checks](lsp.md) | The agent reads the findings right after an edit.<br>`oncebitten post-edit` |
 | [Gate](gate.md) | Accepted block rules check each push and pull request.<br>`oncebitten gate pre-push` |

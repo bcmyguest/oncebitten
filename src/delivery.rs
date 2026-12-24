@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::baseline;
-use crate::config::{self, Inputs, Platform};
+use crate::config::{self, Inputs, Platform, Runtime};
 use crate::exceptions;
 use crate::forge::{self, Forge, NewPr};
 use crate::hits;
@@ -93,7 +93,8 @@ pub fn deliver(
     let repo = PathBuf::from(&row.repo);
     let mut rule =
         rule::load_rule(&dir).with_context(|| format!("loading the rule at {}", dir.display()))?;
-    let proof = settle_proof(store, id, &mut rule, prove)?;
+    let runtime = config::runtime_at(&inputs.vars, &repo)?;
+    let proof = settle_proof(store, id, &mut rule, prove, runtime)?;
     let config = config::load(inputs)?.config;
     let chosen = choose(inputs, to, &repo, &config, forge_for)?;
     let marks = store.proposal_marks(&row.cluster)?.unwrap_or_default();
@@ -403,8 +404,9 @@ fn settle_proof(
     id: &str,
     rule: &mut Rule,
     prove: &dyn Fn(&Rule) -> Replayed,
+    runtime: Runtime,
 ) -> Result<Proof> {
-    if proof::validity(rule) == Validity::Valid {
+    if proof::validity_under(rule, None, runtime) == Validity::Valid {
         return Ok(Proof::Proven);
     }
     let replayed = prove(rule);

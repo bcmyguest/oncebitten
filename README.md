@@ -116,7 +116,7 @@ oncebitten config path            # configuration files it reads
 oncebitten check                  # run active rules against changes since HEAD
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
-oncebitten replay <rule-id>       # prove a rule in an OpenShell sandbox; writes proof.json
+oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
 oncebitten setup [--dry-run] [--yes]   # hooks for every host found, presets, pre-push gate
@@ -160,7 +160,7 @@ The gate needs [pre-commit](https://pre-commit.com) 3.2.0 or later, [prek](https
 
 ## Development
 
-Build and test with `cargo test`; CI also runs `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on Linux, macOS and Windows. The build order and open steps live in [PLAN.md](PLAN.md).
+Build and test with `cargo test`, which CI runs on Linux, macOS and Windows; CI also runs `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on Linux. The build order and open steps live in [PLAN.md](PLAN.md).
 
 This repository gates itself with the shipped `rust-no-unwrap` example, enabled in [`.oncebitten/config.toml`](.oncebitten/config.toml). It has no baseline: the gate fails on any non-test `.unwrap()` in the crate, and test code is exempt.
 

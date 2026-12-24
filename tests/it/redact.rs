@@ -49,6 +49,14 @@ fn tokens_with_a_known_format_are_hidden() {
         "gho_",
         "github_pat_",
         "glpat-",
+        "glrt-",
+        "gldt-",
+        "glptt-",
+        "glcbt-",
+        "glft-",
+        "glsoat-",
+        "glagent-",
+        "gloas-",
         "ya29.",
         "xoxb-",
         "sk-",
@@ -101,6 +109,10 @@ fn values_a_label_gives_away_are_hidden() {
     ] {
         assert_hidden(text);
     }
+    assert_eq!(
+        redact("curl -H Cookie:\\ a=hunter2 localhost && cargo test"),
+        "curl -H Cookie:[redacted]&& cargo test"
+    );
     assert_eq!(
         redact("deploy --password hunter2 --region eu"),
         "deploy --password [redacted] --region eu"

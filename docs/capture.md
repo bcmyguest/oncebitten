@@ -67,7 +67,8 @@ test_commands = ["make check", "just test"]
   - tokens of GitHub, GitLab, AWS (access key ids), Google, Slack, OpenAI, Anthropic, Stripe, Hugging Face, npm, PyPI and crates.io, JSON Web Tokens, and private key blocks;
   - the value given to a name that ends in `token`, `secret`, `password`, `passwd`, `passphrase`, `api_key`, `access_key`, `private_key` or `secret_key`, as `NAME=value`, `--name value` or `"name": "value"`;
   - `Authorization` and `Cookie` header values, `Bearer` tokens, `user:password@` in a URL and `curl -u user:password`.
-- Not removed: a secret in no listed format, such as `mysql -phunter2` or a bare password in `echo`; a value that starts with `$` or `<`, taken as a reference such as `$TOKEN`; personal data such as names, addresses and host names; and text saved before this version, which stays until its event expires (`evidence.ttl_days`, 30 days by default).
+- Not removed: a secret in no listed format, such as `mysql -phunter2` or a bare password in `echo`; a value that starts with `$` or `<`, taken as a reference such as `$TOKEN`; or personal data such as names, addresses and host names.
+- Older rows are not rewritten. A command saved before this version keeps any secret it holds until its event expires: 30 days by default (`evidence.ttl_days`), or, when a waiting proposal names the event, once you decide that proposal.
 
 ## Hosts
 

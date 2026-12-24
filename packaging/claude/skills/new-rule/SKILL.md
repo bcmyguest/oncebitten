@@ -72,7 +72,7 @@ Done when the verdict is `proven`.
 Show the user `rule.toml`, the check and both fixtures. On approval:
 
 1. Set `status = "active"`.
-2. Run `oncebitten replay <id>` to write `proof.json`. Any later edit to the directory makes the proof stale, so this runs last. `ast-grep` and `diff` proofs need an OpenShell gateway; if the verdict is `could not run`, report the reason to the user and leave the rule active and unproven. `steer` proofs need no gateway. `native` rules need no proof.
+2. Run `oncebitten replay <id>` to write `proof.json`. Any later edit to the directory makes the proof stale, so this runs last. The replay runs on this machine, or in OpenShell when the project sets `sandbox.runtime = "openshell"`; if the verdict is `could not run`, report the reason to the user and leave the rule active and unproven. `native` rules need no proof.
 3. Run `oncebitten check --base <default branch>` and report what the rule fires on in the existing code. For findings the user wants to keep, offer `oncebitten baseline update` or `oncebitten exception add`.
 
 Done when the rule directory, with `proof.json` where one was written, is staged for the user to commit.

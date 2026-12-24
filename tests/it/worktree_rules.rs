@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use oncebitten::registry::{resolve_with, Layers};
+
 use crate::support::{both, code, stdout, Repo};
 
 const BAD: &str = "import datetime\n\nx = datetime.datetime.utcnow()\n";
@@ -135,4 +137,27 @@ fn a_rule_for_the_main_checkout_keeps_the_example_it_replaces_out_of_a_worktree(
     let tree = worktree(&repo);
 
     assert_eq!(list(&repo, &tree, &[]), "");
+}
+
+#[test]
+fn a_broken_worktree_copy_leaves_the_main_checkouts_rule_running_in_hooks() {
+    let repo = Repo::new();
+    repo.add_local_rule("guard", GUARD);
+    let tree = worktree(&repo);
+    let own = tree.join(".oncebitten/rules.local");
+    fs::create_dir_all(own.join("guard")).unwrap();
+    fs::write(own.join("guard/rule.toml"), "id = \"guard\"\n").unwrap();
+    let layers = Layers {
+        local: Some(own),
+        project: None,
+        sources: Vec::new(),
+        examples: None,
+    };
+    let main = repo.project().join(".oncebitten/rules.local");
+
+    let (rules, skipped) = resolve_with(&layers, Some(&main), true).unwrap();
+
+    assert_eq!(rules.len(), 1);
+    assert!(rules[0].rule.file.starts_with(&main));
+    assert_eq!(skipped.len(), 1);
 }
