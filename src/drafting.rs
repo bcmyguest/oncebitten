@@ -5,7 +5,8 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use ast_grep_core::Language;
+use ast_grep_core::tree_sitter::{LanguageExt, StrDoc};
+use ast_grep_core::{Language, Node};
 use ast_grep_language::SupportLang;
 use regex::Regex;
 
@@ -35,6 +36,8 @@ pub const HOST: &str = "draft";
 const EXAMPLE_TOOL: &str = "Bash";
 /// One per supported language; the first the language claims names its examples.
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
+/// Languages with one syntax where a pattern reads the same.
+const FAMILY: [&str; 3] = ["javascript", "typescript", "tsx"];
 const ID_WORDS: usize = 6;
 const MISSES_BAD: &str =
     "the rule does not find the bad example; correct the pattern or the example";
@@ -64,11 +67,11 @@ see `--help`. Show them what it prints and ask whether to turn it on.";
 /// What a drafted rule looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Look {
-    /// An ast-grep pattern in files of `language`.
+    /// ast-grep patterns, any of which is the mistake, in files of `language`.
     /// `paths` and `ignores` are globs that say where the rule looks.
     Pattern {
         language: String,
-        pattern: String,
+        patterns: Vec<String>,
         paths: Vec<String>,
         ignores: Vec<String>,
     },
@@ -191,48 +194,97 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
     let missed = tried.missed.iter().chain(&tried.missed_after);
     let mut missed: Vec<String> = missed.map(|text| format!("  {text}")).collect();
     let others = tried.others.iter();
-    missed.extend(others.map(|text| format!("  {text}  (another tool: needs a rule of its own)")));
+    let program = |text: &str| text.split_whitespace().next().map(str::to_owned);
+    missed.extend(others.map(|text| {
+        let kind = match program(text) == program(after_cd(&request.bad)) {
+            true => "another command",
+            false => "another tool",
+        };
+        format!("  {text}  ({kind}: needs a rule of its own)")
+    }));
     if !missed.is_empty() {
         lines.push("also tried, NOT blocked:".to_owned());
         lines.extend(missed);
     }
+    if !tried.harmless.is_empty() {
+        lines.push("also tried, blocked although it does something else:".to_owned());
+        lines.extend(tried.harmless.iter().map(|text| format!("  {text}")));
+    }
+    if let Some((form, why)) = &tried.meant {
+        lines.push(format!(
+            "NOT blocked, on purpose: {form} ({why}); to block it too, add a --regex"
+        ));
+    }
+    if let Some(flag) = &tried.untried_flag {
+        lines.push(format!("not tried: a short or long form of `{flag}`"));
+    }
     if !tried.known {
         let words: Vec<&str> = after_cd(&request.bad).split_whitespace().take(2).collect();
         lines.push(format!(
-            "not tried: other spellings of `{}`; think of your own and add a --regex",
+            "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
+             does not know this command; think of your own and add a --regex",
             words.join(" ")
         ));
     }
-    if let Some(command) = tried.wider.as_ref().and_then(|_| wider_command(request)) {
-        lines.push(
-            "to block the same tool's other spellings too, draft the wider rule in its place:"
+    match &tried.wider {
+        Some(_) => {
+            let why = match tried.missed.is_empty() {
+                true => "to leave that alone, draft the exact rule in its place:",
+                false => {
+                    "to block the same tool's other spellings too, draft the wider rule in its place:"
+                }
+            };
+            if let Some(command) = wider_command(request) {
+                lines.push(why.to_owned());
+                lines.push(format!("  {command}"));
+            }
+        }
+        None if !tried.missed.is_empty() => lines.push(
+            "no wider rule covers those and leaves your allowed examples alone; write a --regex"
                 .to_owned(),
-        );
-        lines.push(format!("  {command}"));
+        ),
+        None => {}
     }
     lines
 }
 
 /// `None` when an argument cannot be quoted for a shell.
 fn wider_command(request: &Request) -> Option<String> {
-    let mut words = vec![
-        "oncebitten",
-        "draft",
-        "command",
-        &request.sentence,
+    let mut words = vec!["oncebitten", "draft"];
+    words.push(match request.look {
+        Look::Command { .. } => "command",
+        _ => "code",
+    });
+    words.extend([
+        request.sentence.as_str(),
         "--bad",
         &request.bad,
         "--fixed",
         &request.fixed,
-    ];
+    ]);
     for clean in &request.clean {
         words.extend(["--clean", clean]);
     }
-    if let Look::Command {
-        regex: Some(regex), ..
-    } = &request.look
-    {
-        words.extend(["--regex", regex]);
+    match &request.look {
+        Look::Command {
+            regex: Some(regex), ..
+        } => words.extend(["--regex", regex]),
+        Look::Pattern {
+            language,
+            patterns,
+            paths,
+            ignores,
+        } => {
+            words.extend(["--lang", language]);
+            for (flag, values) in [
+                ("--pattern", patterns),
+                ("--paths", paths),
+                ("--ignore", ignores),
+            ] {
+                words.extend(values.iter().flat_map(|value| [flag, value]));
+            }
+        }
+        _ => {}
     }
     if let Some(id) = &request.id {
         words.extend(["--id", id]);
@@ -240,7 +292,9 @@ fn wider_command(request: &Request) -> Option<String> {
     if let Some(rule) = &request.replaces {
         words.extend(["--replaces", rule]);
     }
-    words.push("--wider");
+    if matches!(request.look, Look::Command { .. }) {
+        words.push("--wider");
+    }
     shlex::try_join(words).ok()
 }
 
@@ -261,7 +315,7 @@ pub fn queue(
     };
     let request = &scoped(&repo, request);
     let mut draft = build(request)?;
-    explain_pattern(request, &draft)?;
+    explain_pattern(inputs, &repo, request, &draft)?;
     if replaces.is_some() && request.id.is_none() {
         let id = free_id(store, inputs, &repo, &draft)?;
         draft = build(&Request {
@@ -362,51 +416,69 @@ fn scoped(repo: &Path, request: &Request) -> Request {
 }
 
 /// Says in plain words why a pattern cannot work, with one that does when a
-/// whole statement around it finds the bad example and leaves the others alone.
-fn explain_pattern(request: &Request, draft: &Draft) -> Result<()> {
+/// whole statement around it, or its other dotted form, finds the bad example
+/// and leaves the others alone.
+fn explain_pattern(inputs: &Inputs, repo: &Path, request: &Request, draft: &Draft) -> Result<()> {
     let Look::Pattern {
-        language, pattern, ..
+        language, patterns, ..
     } = &request.look
     else {
         return Ok(());
     };
     extension(language)?;
-    let with = |pattern: &str| {
+    let with = |patterns: Vec<String>| {
         let mut other = request.clone();
         other.look = Look::Pattern {
             language: language.clone(),
-            pattern: pattern.to_owned(),
+            patterns,
             paths: Vec::new(),
             ignores: Vec::new(),
         };
         build(&other)
     };
+    let alone = |pattern: &String| with(vec![pattern.clone()]);
     let parses =
         |draft: &Draft| Scanner::new(draft.check.as_deref().unwrap_or_default(), "check.yml");
-    let whole = parses(&with(pattern)?).is_ok();
-    if whole {
+    let mut broken = None;
+    for pattern in patterns {
+        if parses(&alone(pattern)?).is_err() {
+            broken = Some(pattern);
+            break;
+        }
+    }
+    if broken.is_none() {
         parses(draft).map_err(|why| anyhow::anyhow!("--paths or --ignore: {why}"))?;
-        match test(&with(pattern)?) {
+        match test(&with(patterns.clone())?) {
             Err(why) if why.to_string() == MISSES_BAD => {}
             _ => return Ok(()),
         }
     }
     let works = |pattern: &String| {
-        with(pattern).is_ok_and(|draft| parses(&draft).is_ok() && test(&draft).is_ok())
+        alone(pattern).is_ok_and(|draft| parses(&draft).is_ok() && test(&draft).is_ok())
     };
-    if let Some(works) = pattern_advice::completed(language, pattern)
-        .into_iter()
-        .find(works)
-    {
-        bail!(
-            "`{pattern}` is only part of a statement, and a pattern must be a whole one\n\
-             this one finds your bad example and leaves the fixed one alone:\n  --pattern {}",
-            shlex::try_quote(&works)?
-        );
+    for pattern in broken.map_or(patterns.iter().collect(), |pattern| vec![pattern]) {
+        let whole = pattern_advice::completed(language, pattern);
+        if let Some(works) = whole.into_iter().find(works) {
+            bail!(
+                "`{pattern}` is only part of a statement, and a pattern must be a whole one\n\
+                 this one finds your bad example and leaves the fixed one alone:\n  --pattern {}",
+                shlex::try_quote(&works)?
+            );
+        }
+        let import = imported(inputs, repo, request, language, pattern);
+        let other = pattern_advice::other_form(language, pattern, import.as_ref());
+        if let Some((other, after)) = other.filter(|(other, _)| works(other)) {
+            bail!(
+                "{MISSES_BAD}\n`{other}`, as after `{after}`, is another text than `{pattern}`; \
+                 this finds both:\n  --pattern {} --pattern {}",
+                quoted(&other)?,
+                quoted(pattern)?
+            );
+        }
     }
-    if whole {
+    let Some(pattern) = broken else {
         return Ok(());
-    }
+    };
     bail!(
         "`{pattern}` is not one whole piece of {language} code, so it cannot be a pattern\n\
          write the whole statement or expression, with $NAME for one part that varies and \
@@ -414,48 +486,213 @@ fn explain_pattern(request: &Request, draft: &Draft) -> Result<()> {
     )
 }
 
-/// What the person should know about a code pattern: where it looks, the
-/// imports it misses, and the linter setting that covers it.
+fn quoted(text: &str) -> Result<String> {
+    Ok(shlex::try_quote(text)?.into_owned())
+}
+
+/// How this repository imports the first name of a dotted `pattern`.
+fn imported(
+    inputs: &Inputs,
+    repo: &Path,
+    request: &Request,
+    language: &str,
+    pattern: &str,
+) -> Option<Import> {
+    let root = pattern_advice::imported_name(language, pattern)?;
+    import_of(inputs, repo, request, root)
+}
+
+/// What the person should know about a code rule: where it looks, the files
+/// and the forms it misses, and the linter setting that covers it.
 pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
     let Some(repo) = config::repo_root(&inputs.cwd) else {
         return Vec::new();
     };
     let request = &scoped(&repo, request);
+    let files = check::git_names(inputs, &repo, &["ls-files", "-z"]).unwrap_or_default();
     let Look::Pattern {
         language,
-        pattern,
+        patterns,
         paths,
         ignores,
     } = &request.look
     else {
-        return Vec::new();
+        return family_notes(request, &files);
     };
-    let import = pattern_advice::imported_name(language, pattern)
-        .and_then(|root| import_of(inputs, &repo, request, root));
     let list = |label: &str, globs: &[String]| {
         (!globs.is_empty()).then(|| format!("{label}: {}", globs.join(", ")))
     };
-    let misses = pattern_advice::imported_name(language, pattern)
-        .and_then(|_| pattern_advice::misses(pattern, import.as_ref()));
-    let unused = (!paths.is_empty() && looks_nowhere(inputs, &repo, request) == Some(true))
+    let unused = (!paths.is_empty() && looks_nowhere(request, &files) == Some(true))
         .then(|| format!("no tracked {language} file is there now; check the path"));
-    [
-        list("looks only in", paths),
-        list("leaves out", ignores),
-        unused,
-        misses,
-        pattern_advice::linter(language, pattern, import.as_ref()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    let mut notes: Vec<String> = [list("looks only in", paths), list("leaves out", ignores)]
+        .into_iter()
+        .chain([unused])
+        .flatten()
+        .collect();
+    notes.extend(family_notes(request, &files));
+    let mut linters = Vec::new();
+    for (index, pattern) in patterns.iter().enumerate() {
+        let import = imported(inputs, &repo, request, language, pattern);
+        if index == 0 {
+            notes.extend(form_notes(request, language, pattern, import.as_ref()));
+            if pattern_advice::imported_name(language, pattern).is_some() {
+                notes.extend(pattern_advice::misses(pattern, import.as_ref()));
+            }
+        }
+        linters.extend(pattern_advice::linter(language, pattern, import.as_ref()));
+    }
+    linters.dedup();
+    notes.extend(linters);
+    notes
+}
+
+/// Whether the rule finds the bad example with the pattern's other dotted
+/// form in it, and the command that adds that form when it does not.
+fn form_notes(
+    request: &Request,
+    language: &str,
+    pattern: &str,
+    import: Option<&Import>,
+) -> Vec<String> {
+    let Some((other, after)) = pattern_advice::other_form(language, pattern, import) else {
+        return Vec::new();
+    };
+    let (Ok(draft), Ok(extension)) = (build(request), extension(language)) else {
+        return Vec::new();
+    };
+    let Ok(scanner) = Scanner::new(draft.check.as_deref().unwrap_or_default(), "check.yml") else {
+        return Vec::new();
+    };
+    let example = pattern_advice::in_other_form(&request.bad, pattern, &other);
+    let path = host::shown(0, Path::new(&format!("bad.{extension}")));
+    let shown = format!("`{other}`, as after `{after}`");
+    if !scanner.scan(&path, &example).is_empty() {
+        return vec![format!("also caught: {shown}")];
+    }
+    let mut notes = vec![format!("NOT caught: {shown}")];
+    let mut wider = request.clone();
+    if let Look::Pattern { patterns, .. } = &mut wider.look {
+        patterns.push(other);
+    }
+    let safe = build(&wider).is_ok_and(|draft| test(&draft).is_ok());
+    if let Some(command) = safe.then(|| wider_command(&wider)).flatten() {
+        notes.push("to catch both, draft the rule with both patterns in its place:".to_owned());
+        notes.push(format!("  {command}"));
+    }
+    notes
+}
+
+/// Which JavaScript, TypeScript and TSX files the rule reads besides those of
+/// its own language, and which it does not.
+fn family_notes(request: &Request, files: &[String]) -> Vec<String> {
+    let (language, globs) = match &request.look {
+        Look::Pattern {
+            language,
+            paths,
+            ignores,
+            ..
+        } => (language, globs_yaml(paths, ignores).unwrap_or_default()),
+        Look::CheckFile { language, .. } => (language, String::new()),
+        Look::Command { .. } => return Vec::new(),
+    };
+    let Some(own) = family_member(language) else {
+        return Vec::new();
+    };
+    let check = build(request).ok().and_then(|draft| draft.check);
+    let read: Vec<SupportLang> = astgrep::parse_rules(&check.unwrap_or_default(), "check.yml")
+        .unwrap_or_default()
+        .iter()
+        .map(|rule| rule.language)
+        .collect();
+    let (mut covered, mut missed) = (Vec::new(), Vec::new());
+    for name in FAMILY.into_iter().filter(|name| *name != own) {
+        let any = format!("id: any\nlanguage: {name}\nrule:\n  kind: program\n{globs}");
+        let Ok(scanner) = Scanner::new(&any, "check.yml") else {
+            continue;
+        };
+        let there: Vec<&String> = files.iter().filter(|file| scanner.applies(file)).collect();
+        if there.is_empty() {
+            continue;
+        }
+        let mut endings: Vec<String> = there
+            .iter()
+            .filter_map(|file| Some(format!(".{}", Path::new(file).extension()?.to_str()?)))
+            .collect();
+        endings.sort();
+        endings.dedup();
+        let plural = if there.len() == 1 { "" } else { "s" };
+        let count = there.len();
+        let line = format!("{count} {name} file{plural} ({})", endings.join(", "));
+        match read.iter().any(|lang| name.parse().ok() == Some(*lang)) {
+            true => covered.push(line),
+            false => missed.push((name, line)),
+        }
+    }
+    let mut notes = Vec::new();
+    if !covered.is_empty() {
+        notes.push(format!("also covers: {}", covered.join(", ")));
+    }
+    if let [(first, _), ..] = missed[..] {
+        let lines: Vec<&str> = missed.iter().map(|(_, line)| line.as_str()).collect();
+        notes.push(format!(
+            "NOT covered: {}: the rule does not read as the same code there; where the same mistake is possible, draft a second one with --lang {first}",
+            lines.join(", ")
+        ));
+    }
+    notes
+}
+
+/// The family's name for `language`: `ts` is `typescript`.
+fn family_member(language: &str) -> Option<&'static str> {
+    let wanted: SupportLang = language.parse().ok()?;
+    let same = |name: &&str| name.parse::<SupportLang>().is_ok_and(|lang| lang == wanted);
+    FAMILY.into_iter().find(same)
+}
+
+/// The languages beside `language` in which every pattern reads the same and
+/// the rule treats each example the same.
+fn siblings(request: &Request, language: &str, patterns: &[String]) -> Vec<&'static str> {
+    let Some(own) = family_member(language) else {
+        return Vec::new();
+    };
+    let same = |name: &&str| {
+        let (Ok(one), Ok(other)) = (own.parse(), name.parse()) else {
+            return false;
+        };
+        let reads = |lang: SupportLang, text: &str| shape(&lang.ast_grep(text).root());
+        if patterns
+            .iter()
+            .any(|text| reads(one, text) != reads(other, text))
+        {
+            return false;
+        }
+        let Some(scanner) = check_yaml("sibling", name, "m", patterns)
+            .ok()
+            .and_then(|check| Scanner::new(&check, "check.yml").ok())
+        else {
+            return false;
+        };
+        let Ok(extension) = extension(name) else {
+            return false;
+        };
+        let finds = |text: &str| !scanner.scan(&format!("x.{extension}"), text).is_empty();
+        let mut allowed = std::iter::once(&request.fixed).chain(&request.clean);
+        finds(&request.bad) && !allowed.any(|text| finds(text))
+    };
+    let others = FAMILY.into_iter().filter(|name| *name != own);
+    others.filter(same).collect()
+}
+
+/// The kinds of `node` and all below it, in order.
+fn shape(node: &Node<'_, StrDoc<SupportLang>>) -> String {
+    let below: Vec<String> = node.children().map(|child| shape(&child)).collect();
+    format!("({} {})", node.kind(), below.concat())
 }
 
 /// Whether the rule's globs admit no tracked file; `None` when that is unknown.
-fn looks_nowhere(inputs: &Inputs, repo: &Path, request: &Request) -> Option<bool> {
+fn looks_nowhere(request: &Request, files: &[String]) -> Option<bool> {
     let draft = build(request).ok()?;
     let scanner = Scanner::new(draft.check.as_deref()?, "check.yml").ok()?;
-    let files = check::git_names(inputs, repo, &["ls-files", "-z"]).ok()?;
     Some(!files.iter().any(|file| scanner.applies(file)))
 }
 
@@ -488,19 +725,23 @@ pub fn build(request: &Request) -> Result<Draft> {
     let (engine, language, check, trigger) = match &request.look {
         Look::Pattern {
             language,
-            pattern,
+            patterns,
             paths,
             ignores,
-        } => (
-            Engine::AstGrep,
-            Some(language.clone()),
-            Some(format!(
-                "{}{}",
-                check_yaml(&id, language, sentence, pattern)?,
-                globs_yaml(paths, ignores)?
-            )),
-            None,
-        ),
+        } => {
+            let globs = globs_yaml(paths, ignores)?;
+            let siblings = siblings(request, language, patterns);
+            let documents = std::iter::once(language.as_str())
+                .chain(siblings)
+                .map(|language| Ok(check_yaml(&id, language, sentence, patterns)? + &globs))
+                .collect::<Result<Vec<_>>>()?;
+            (
+                Engine::AstGrep,
+                Some(language.clone()),
+                Some(documents.join("---\n")),
+                None,
+            )
+        }
         Look::CheckFile { language, text } => (
             Engine::AstGrep,
             Some(language.clone()),
@@ -650,12 +891,24 @@ fn globs_yaml(paths: &[String], ignores: &[String]) -> Result<String> {
 }
 
 /// A JSON string is a valid YAML scalar, so quoting needs no YAML writer.
-fn check_yaml(id: &str, language: &str, message: &str, pattern: &str) -> Result<String> {
+fn check_yaml(id: &str, language: &str, message: &str, patterns: &[String]) -> Result<String> {
+    let rule = match patterns {
+        [pattern] => format!("  pattern: {}\n", serde_json::to_string(pattern)?),
+        _ => {
+            let mut any = "  any:\n".to_owned();
+            for pattern in patterns {
+                any.push_str(&format!(
+                    "    - pattern: {}\n",
+                    serde_json::to_string(pattern)?
+                ));
+            }
+            any
+        }
+    };
     Ok(format!(
-        "id: {id}\nlanguage: {}\nseverity: error\nmessage: {}\nrule:\n  pattern: {}\n",
+        "id: {id}\nlanguage: {}\nseverity: error\nmessage: {}\nrule:\n{rule}",
         serde_json::to_string(language)?,
         serde_json::to_string(message)?,
-        serde_json::to_string(pattern)?,
     ))
 }
 

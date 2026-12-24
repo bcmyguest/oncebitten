@@ -19,18 +19,18 @@ Keep the user's sentence. Say what to do instead: the agent reads it when it is 
 
 ```sh
 oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
-  --lang python --pattern 'datetime.utcnow()' \
+  --lang python --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
   --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
 ```
 
-- `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. When one pattern is too narrow, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`.
+- `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. Repeat `--pattern` for each form of the same mistake; when patterns are not enough, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`.
 - `--paths <glob>` and `--ignore <glob>` say where a code rule looks, such as `--paths 'lib/**'`.
-- The output may name imports the pattern misses and a ruff or ESLint setting that covers the rule. Show both; the user chooses.
+- When the output says `NOT caught`, run the command it prints: it drafts the rule with both forms. It may also name imports the pattern misses, `.js` or `.ts` files the rule does not cover, and a ruff or ESLint setting that covers the rule. Show these; the user chooses.
 - `--regex` sees each simple command of a line, with wrappers such as `sudo`, `env` and `bash -c` also peeled off. Without it the regex comes from `--bad`: its program, subcommand and first flag.
-- `--wider` also blocks the same tool's other spellings, such as `npm i` and `npm add`. Draft without it first: the output lists what is not blocked and prints the wider command. Run that when the user's sentence clearly means every spelling, and say so; otherwise ask.
+- `--wider` also blocks the same tool's other spellings, such as `npm i` for `npm install` and `-f` or `+ref` for `git push --force`. Draft without it first: the output lists what is not blocked and prints the wider command. Run that when the user's sentence clearly means every spelling, and say so; otherwise ask.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
 
 The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft. To change a rule that is already on, draft the new version with `--replaces <rule>`: the user's yes turns it on and retires the old one.

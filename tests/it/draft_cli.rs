@@ -838,6 +838,135 @@ fn a_scoped_rule_is_compared_with_the_old_example_where_it_looks() {
     assert_eq!(code(&accepted), 0, "{}", both(&accepted));
 }
 
+fn printed(shown: &str, start: &str) -> Vec<String> {
+    let line = shown
+        .lines()
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("no `{start}`: {shown}"));
+    shlex::split(line).unwrap()[1..].to_vec()
+}
+
+#[test]
+fn a_force_push_draft_lists_the_forms_it_misses_and_a_command_that_covers_them() {
+    let repo = Repo::new();
+    let args = [
+        "draft",
+        "command",
+        "Never git push --force",
+        "--bad",
+        "git push --force",
+        "--fixed",
+        "git pull --rebase",
+    ];
+    let shown = stdout(&repo.run(&args, &[]));
+    let (_, missed) = shown.split_once("also tried, NOT blocked:").unwrap();
+    for form in ["git push -f\n", "git push -uf\n", "git push origin +main\n"] {
+        assert!(missed.contains(form), "{form}: {shown}");
+    }
+    let lease = "NOT blocked, on purpose: git push --force-with-lease";
+    assert!(shown.contains(lease), "{shown}");
+    let wider = printed(&shown, "  oncebitten draft command");
+    let wider: Vec<&str> = wider.iter().map(String::as_str).collect();
+    let shown = stdout(&repo.run(&wider, &[]));
+    assert!(!shown.contains("also tried, NOT blocked:"), "{shown}");
+    assert!(shown.contains(lease), "{shown}");
+}
+
+const UTCNOW: [&str; 11] = [
+    "draft",
+    "code",
+    "Never use datetime.utcnow(), use datetime.now(UTC)",
+    "--lang",
+    "python",
+    "--bad",
+    "created = datetime.utcnow()",
+    "--fixed",
+    "created = datetime.now(UTC)",
+    "--pattern",
+    "datetime.utcnow()",
+];
+
+#[test]
+fn a_dotted_pattern_names_its_qualified_form_and_the_printed_command_catches_both() {
+    let repo = Repo::new();
+    let source = "import datetime\ny = datetime.datetime.utcnow()\nz = datetime.utcnow()\n";
+    repo.write("app.py", source);
+    repo.commit_all("app");
+    let shown = stdout(&repo.run(&UTCNOW, &[]));
+    assert!(shown.contains("already here: 1 hit"), "{shown}");
+    let missed = "NOT caught: `datetime.datetime.utcnow()`";
+    assert!(shown.contains(missed), "{shown}");
+    let both_forms = printed(&shown, "  oncebitten draft code");
+    let both_forms: Vec<&str> = both_forms.iter().map(String::as_str).collect();
+    let shown = stdout(&repo.run(&both_forms, &[]));
+    assert!(shown.contains("already here: 2 hits"), "{shown}");
+    let caught = "also caught: `datetime.datetime.utcnow()`";
+    assert!(shown.contains(caught), "{shown}");
+    assert!(!shown.contains(missed), "{shown}");
+}
+
+#[test]
+fn the_wrong_one_of_two_dotted_forms_is_answered_with_the_right_one() {
+    let repo = Repo::new();
+    let mut args = UTCNOW;
+    args[6] = "created = datetime.datetime.utcnow()";
+    let error = draft_error(&repo, &args);
+    assert!(
+        error.contains("--pattern 'datetime.datetime.utcnow()'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_javascript_rule_covers_typescript_when_the_pattern_reads_the_same() {
+    let repo = Repo::new();
+    for path in ["a.js", "b.ts", "c.tsx"] {
+        repo.write(path, "process.exit(1);\n");
+    }
+    repo.commit_all("feat: files");
+    let pattern = ["--pattern", "process.exit($$$)"];
+    let drafted = repo.run(&[&EXIT[..], &pattern].concat(), &[]);
+    let shown = stdout(&drafted);
+    assert!(shown.contains("already here: 3 hits"), "{shown}");
+    let covers = "also covers: 1 typescript file (.ts), 1 tsx file (.tsx)";
+    assert!(shown.contains(covers), "{shown}");
+    let (_, accepted) = accept_as(&repo, &["proposals", "accept", &proposal(&drafted)]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    repo.write("d.ts", "process.exit(2);\n");
+    let checked = repo.run(&["check"], &[]);
+    assert!(both(&checked).contains("d.ts:1"), "{}", both(&checked));
+}
+
+#[test]
+fn a_typescript_only_pattern_names_the_files_it_does_not_cover() {
+    let repo = Repo::new();
+    repo.write("a.js", "f(x);\n");
+    repo.write("lib/b.mjs", "f(x);\n");
+    repo.write("c.tsx", "f(x as any);\n");
+    repo.commit_all("feat: files");
+    let args = [
+        "draft",
+        "code",
+        "Never cast to any",
+        "--lang",
+        "typescript",
+        "--pattern",
+        "$X as any",
+        "--bad",
+        "f(x as any);",
+        "--fixed",
+        "f(x);",
+    ];
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(shown.contains("also covers: 1 tsx file"), "{shown}");
+    let missed = "NOT covered: 2 javascript files (.js, .mjs)";
+    assert!(shown.contains(missed), "{shown}");
+    let scoped = [&args[..], &["--paths", "lib/**"]].concat();
+    let shown = stdout(&repo.run(&scoped, &[]));
+    let missed = "NOT covered: 1 javascript file (.mjs)";
+    assert!(shown.contains(missed), "{shown}");
+}
+
 /// Every file a draft leaves in the repository, relative to its rule folder.
 fn files_of(repo: &Repo, id: &str) -> Vec<String> {
     let dir = repo.local_rule_dir(id);

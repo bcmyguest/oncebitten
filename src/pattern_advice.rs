@@ -13,6 +13,14 @@ const ESLINT: &[(&str, &str)] = &[
     ("alert", "no-alert"),
     ("debugger", "no-debugger"),
 ];
+/// Python classes used both as `Class.method()` and as `module.Class.method()`,
+/// each with its module.
+const CLASSES: &[(&str, &str)] = &[
+    ("datetime", "datetime"),
+    ("date", "datetime"),
+    ("Path", "pathlib"),
+    ("Decimal", "decimal"),
+];
 const OPENERS: [&str; 5] = ["if ", "for ", "while ", "with ", "def "];
 
 /// How a Python file gets the first name of a dotted one.
@@ -42,6 +50,52 @@ pub fn import_of(root: &str, source: &str) -> Option<Import> {
         Some(module) => Import::From(module.as_str().to_owned()),
         None => Import::Module,
     })
+}
+
+/// The same call under the other import: `datetime.datetime.utcnow()` for
+/// `datetime.utcnow()` and the reverse, with the import that leads to it.
+/// `None` when the name alone does not say which module it comes from.
+pub fn other_form(
+    language: &str,
+    pattern: &str,
+    import: Option<&Import>,
+) -> Option<(String, String)> {
+    let root = imported_name(language, pattern)?;
+    let dotted = name(pattern)?;
+    if let Some(short) = without_module(dotted) {
+        let class = short.split('.').next()?;
+        return Some((
+            in_other_form(pattern, dotted, short),
+            format!("from {root} import {class}"),
+        ));
+    }
+    let module = match import {
+        Some(Import::From(module)) => module.as_str(),
+        _ => CLASSES.iter().find(|(class, _)| *class == root)?.1,
+    };
+    if module.starts_with('.') {
+        return None;
+    }
+    let full = format!("{module}.{dotted}");
+    Some((
+        in_other_form(pattern, dotted, &full),
+        format!("import {module}"),
+    ))
+}
+
+/// `code` with the name of the pattern `from` replaced by that of `to`.
+pub fn in_other_form(code: &str, from: &str, to: &str) -> String {
+    let (Some(from), Some(to)) = (name(from), name(to)) else {
+        return code.to_owned();
+    };
+    code.replacen(from, to, 1)
+}
+
+/// `date.today` for `datetime.date.today`, a class called through its module.
+fn without_module(dotted: &str) -> Option<&str> {
+    let (module, rest) = dotted.split_once('.')?;
+    let (class, _) = rest.split_once('.')?;
+    CLASSES.contains(&(class, module)).then_some(rest)
 }
 
 /// Which spellings the pattern misses. A pattern matches the text of a call and
@@ -86,6 +140,7 @@ pub fn linter(language: &str, pattern: &str, import: Option<&Import>) -> Option<
         }
         let full = match import? {
             Import::Module => dotted.to_owned(),
+            _ if without_module(dotted).is_some() => dotted.to_owned(),
             Import::From(module) if module.starts_with('.') => return None,
             Import::From(module) => format!("{module}.{dotted}"),
         };
