@@ -16,7 +16,7 @@ use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::proof;
 use crate::proposals::{Kind, ProposalRow, State};
-use crate::rule::{self, is_fixture_named, Check, Mode, Trigger};
+use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Trigger};
 use crate::shell;
 use crate::steer::{Decision, SteerEvent};
 use crate::store::{self, Store};
@@ -156,6 +156,16 @@ pub fn no_person(inputs: &Inputs, terminal: bool) -> Option<String> {
     }
 }
 
+/// What `rule` does once active, with or without `--deny`; it starts with the `Effect` word.
+pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
+    match (&rule.check, rule.effect()) {
+        (Check::Steer(_), Effect::Reminds) if !deny => "reminds the agent, blocks nothing",
+        (Check::Steer(_), _) => "blocks the agent's command",
+        (_, Effect::Warns) => "warns about new hits in the agent and at git push, blocks nothing",
+        _ => "blocks new hits in the agent and at git push",
+    }
+}
+
 /// What a person needs to judge a rule: its sentence, its two examples and
 /// what it already finds here.
 pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
@@ -164,14 +174,7 @@ pub fn preview(row: &ProposalRow, deny: bool) -> Result<String> {
         .as_deref()
         .context("the proposal names no rule directory")?;
     let rule = rule::load_rule(dir)?;
-    let effect = match &rule.check {
-        Check::Steer(_) if deny => "blocks the agent's command",
-        Check::Steer(_) => "reminds the agent, blocks nothing",
-        _ if rule.mode == Mode::Warn => {
-            "warns about new hits in the agent and at git push, blocks nothing"
-        }
-        _ => "blocks new hits in the agent and at git push",
-    };
+    let effect = effect_text(&rule, deny);
     let mut lines = vec![
         format!("{}: {}", rule.id, rule.description),
         format!("effect: {effect}"),

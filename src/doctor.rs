@@ -398,7 +398,7 @@ fn lockfile_matches(inputs: &Inputs, repo: &Path) -> Line {
     let sync = "run oncebitten rules sync and commit .oncebitten/rules.lock";
     let path = lockfile::path(repo);
     if !path.exists() {
-        return warn(check, "missing; gate pr exits 2 without it", sync);
+        return warn(check, "missing; only gate pr, the CI check, needs it", sync);
     }
     let result = config::load(inputs).and_then(|loaded| {
         let lock = lockfile::read(repo)?;
@@ -407,6 +407,22 @@ fn lockfile_matches(inputs: &Inputs, repo: &Path) -> Line {
     match result {
         Ok(count) => ok(check, format!("pins all {count} configured source(s)")),
         Err(error) => fail(check, format!("{error:#}"), sync),
+    }
+}
+
+/// How many active rules block, warn and remind: `: 1 blocks, 2 reminds`.
+fn effects(active: &[&Resolved]) -> String {
+    let mut counts = std::collections::BTreeMap::new();
+    for entry in active {
+        *counts.entry(entry.rule.effect()).or_insert(0) += 1;
+    }
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|(effect, count)| format!("{count} {}", effect.as_str()))
+        .collect();
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!(": {}", parts.join(", ")),
     }
 }
 
@@ -440,9 +456,10 @@ fn rules_and_proofs(inputs: &Inputs, judge: &config::Judge, runtime: Runtime) ->
     let mut lines = vec![ok(
         "rules",
         format!(
-            "{} rule(s) validate, {} active",
+            "{} rule(s) validate, {} active{}",
             resolved.len(),
-            active.len()
+            active.len(),
+            effects(&active)
         ),
     )];
     let mut programs: Vec<(&str, &str)> = Vec::new();

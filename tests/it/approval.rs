@@ -240,3 +240,145 @@ fn a_person_at_a_terminal_accepts_directly_and_an_agent_there_does_not() {
     let as_person = in_terminal(false);
     assert!(is_active(&repo), "{as_person:?}");
 }
+
+/// `waiting`, with a rule that only reminds.
+fn waiting_reminder() -> Repo {
+    let repo = waiting();
+    let dir = repo.local_rule_dir("no-sudo");
+    let file = dir.join("rule.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("action = \"deny\""), "{text}");
+    fs::write(
+        &file,
+        text.replace("action = \"deny\"", "action = \"inform\""),
+    )
+    .unwrap();
+    proof::replay_steer(
+        &load_rule(&dir).unwrap(),
+        &PathBuf::from(env!("CARGO_BIN_EXE_oncebitten")),
+    );
+    repo
+}
+
+/// Runs `line` with `sh` in a terminal and types `answer`.
+#[cfg(unix)]
+fn at_terminal(repo: &Repo, line: &str, answer: &str) -> String {
+    use std::io::Write;
+
+    let line = line.replacen("oncebitten", env!("CARGO_BIN_EXE_oncebitten"), 1);
+    let args: Vec<&str> = if cfg!(target_os = "macos") {
+        vec!["-q", "/dev/null", "/bin/sh", "-c", &line]
+    } else {
+        vec!["-qec", &line, "/dev/null"]
+    };
+    let mut child = std::process::Command::new("script")
+        .args(&args)
+        .current_dir(repo.project())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", repo.root.path().join("home"))
+        .env("XDG_CONFIG_HOME", repo.root.path().join("xdg-config"))
+        .env("XDG_DATA_HOME", repo.root.path().join("data"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(answer.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    both(&output)
+}
+
+fn decision(repo: &Repo) -> Value {
+    hook(repo, "claude", Some("default"), "sudo true")["hookSpecificOutput"]["permissionDecision"]
+        .clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn accept_in_a_terminal_asks_whether_a_command_rule_blocks() {
+    let plain = format!("oncebitten proposals accept {ID}");
+    for (answer, says, blocks) in [
+        ("block\n", "is active and blocks the agent's command", true),
+        (
+            "\n",
+            "is active and reminds the agent, blocks nothing",
+            false,
+        ),
+        ("remind\n", "is active and reminds the agent", false),
+    ] {
+        let repo = waiting_reminder();
+        let said = at_terminal(&repo, &plain, answer);
+        assert!(said.contains("[block/REMIND]"), "{said}");
+        assert!(said.contains(says), "{answer:?} {said}");
+        assert_eq!(
+            said.contains("oncebitten rules promote local/no-sudo"),
+            !blocks,
+            "{said}"
+        );
+        assert_eq!(decision(&repo) == "deny", blocks, "{answer:?}");
+    }
+    let repo = waiting_reminder();
+    let said = at_terminal(&repo, &plain, "yes\n");
+    assert!(said.contains("neither block nor remind"), "{said}");
+    assert!(!is_active(&repo));
+}
+
+#[test]
+fn an_accepted_reminder_says_so_and_lists_the_same_word() {
+    let repo = waiting_reminder();
+    let plain = format!("oncebitten proposals accept {ID}");
+    let listed = || support::stdout(&repo.run(&["rules", "list"], &[]));
+    assert!(listed().contains("local/no-sudo  steer  proposed  local  off"));
+    let secret = approval_secret(&hook(&repo, "claude", Some("default"), &plain));
+    let accepted = repo.run(
+        &["proposals", "accept", ID],
+        &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    let said = support::stdout(&accepted);
+    assert!(!said.contains("[block/REMIND]"), "{said}");
+    assert!(said.contains("is active and reminds the agent"), "{said}");
+    assert!(
+        said.contains("oncebitten rules promote local/no-sudo"),
+        "{said}"
+    );
+    assert!(!said.contains("baselined"), "{said}");
+    assert!(listed().contains("active  local  reminds"), "{}", listed());
+    let doctor = support::stdout(&repo.run(&["doctor"], &[]));
+    assert!(doctor.contains("1 active: 1 reminds"), "{doctor}");
+    assert_ne!(decision(&repo), "deny");
+
+    let refused = repo.run(&["rules", "promote", "local/no-sudo"], &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert_ne!(decision(&repo), "deny");
+
+    #[cfg(unix)]
+    {
+        let said = at_terminal(&repo, "oncebitten rules promote local/no-sudo", "");
+        assert!(said.contains("local/no-sudo now blocks"), "{said}");
+        assert!(listed().contains("active  local  blocks"), "{}", listed());
+        let doctor = support::stdout(&repo.run(&["doctor"], &[]));
+        assert!(doctor.contains("1 active: 1 blocks"), "{doctor}");
+        assert_eq!(decision(&repo), "deny");
+    }
+}
+
+#[test]
+fn a_reminder_that_does_not_prove_as_a_block_stays_as_it_was() {
+    let repo = waiting_reminder();
+    let dir = repo.local_rule_dir("no-sudo");
+    let files = || {
+        (
+            fs::read(dir.join("rule.toml")),
+            fs::read(dir.join("proof.json")),
+        )
+    };
+    let (rule, proof) = files();
+    let failed = |_: &oncebitten::rule::Rule| anyhow::bail!("no matcher");
+    let error = oncebitten::lifecycle::deny(&load_rule(&dir).unwrap(), failed).unwrap_err();
+    assert!(error.to_string().contains("no matcher"), "{error}");
+    assert_eq!(files().0.unwrap(), rule.unwrap());
+    assert_eq!(files().1.unwrap(), proof.unwrap());
+}

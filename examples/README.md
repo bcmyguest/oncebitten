@@ -29,7 +29,7 @@ use_examples = ["py-utcnow", "ui-screenshot"]
 A listed example runs as active under the id `examples/<id>`. Check your changes against it:
 
 ```sh
-oncebitten rules list     # shows examples/py-utcnow  block  active  examples
+oncebitten rules list     # shows examples/py-utcnow  block  active  examples  blocks
 oncebitten check          # changes since HEAD
 ```
 
