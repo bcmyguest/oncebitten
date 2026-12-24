@@ -122,6 +122,16 @@ pub struct ClosedPr {
     pub closed_ms: i64,
 }
 
+/// A merged pull request. `commit` is what the merge put on the base branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergedPr {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub merged_ms: i64,
+    pub commit: Option<String>,
+}
+
 pub trait Forge {
     /// The open pull request whose source branch is `branch`, if any.
     fn find_open(&self, branch: &str) -> Result<Option<Pr>>;
@@ -142,6 +152,16 @@ pub trait Forge {
     fn closed_prs(&self, since: &str) -> Result<Vec<ClosedPr>> {
         let _ = since;
         bail!("listing closed pull requests is implemented for GitHub (`gh`) only")
+    }
+    /// Every pull request merged at or after `since`, as `closed_prs` takes it.
+    fn merged_prs(&self, since: &str) -> Result<Vec<MergedPr>> {
+        let _ = since;
+        bail!("listing merged pull requests is implemented for GitHub (`gh`) only")
+    }
+    /// The unified diff of pull request `number`.
+    fn diff(&self, number: u64) -> Result<String> {
+        let _ = number;
+        bail!("reading a pull request's diff is implemented for GitHub (`gh`) only")
     }
 }
 
@@ -291,6 +311,22 @@ struct GhClosed {
 }
 
 #[derive(Deserialize)]
+struct GhMerged {
+    number: u64,
+    title: String,
+    body: String,
+    #[serde(rename = "mergedAt")]
+    merged_at: String,
+    #[serde(rename = "mergeCommit")]
+    merge_commit: Option<GhCommit>,
+}
+
+#[derive(Deserialize)]
+struct GhCommit {
+    oid: String,
+}
+
+#[derive(Deserialize)]
 struct GhView {
     body: String,
     comments: Vec<GhComment>,
@@ -309,6 +345,13 @@ fn gh_comments(text: &str, endpoint: &str) -> Result<Vec<ReviewComment>> {
             serde_json::from_str(line).with_context(|| format!("parsing gh api {endpoint}"))
         })
         .collect()
+}
+
+fn gh_time(number: u64, text: &str) -> Result<i64> {
+    let time: jiff::Timestamp = text
+        .parse()
+        .with_context(|| format!("PR #{number}: `{text}` is not a timestamp"))?;
+    Ok(time.as_millisecond())
 }
 
 impl Forge for GitHub {
@@ -406,18 +449,49 @@ impl Forge for GitHub {
         }
         prs.into_iter()
             .map(|pr| {
-                let closed: jiff::Timestamp = pr.closed_at.parse().with_context(|| {
-                    format!(
-                        "PR #{}: closedAt `{}` is not a timestamp",
-                        pr.number, pr.closed_at
-                    )
-                })?;
                 Ok(ClosedPr {
                     number: pr.number,
-                    closed_ms: closed.as_millisecond(),
+                    closed_ms: gh_time(pr.number, &pr.closed_at)?,
                 })
             })
             .collect()
+    }
+
+    fn merged_prs(&self, since: &str) -> Result<Vec<MergedPr>> {
+        let search = format!("merged:>={since}");
+        let cap = CLOSED_FETCH_CAP.to_string();
+        let text = self.0.run(&[
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--search",
+            &search,
+            "--json",
+            "number,title,body,mergedAt,mergeCommit",
+            "--limit",
+            &cap,
+        ])?;
+        let prs: Vec<GhMerged> = serde_json::from_str(&text).context("parsing gh pr list")?;
+        if prs.len() >= CLOSED_FETCH_CAP {
+            bail!("{CLOSED_FETCH_CAP} or more pull requests merged since {since}");
+        }
+        prs.into_iter()
+            .map(|pr| {
+                Ok(MergedPr {
+                    number: pr.number,
+                    merged_ms: gh_time(pr.number, &pr.merged_at)?,
+                    title: pr.title,
+                    body: pr.body,
+                    commit: pr.merge_commit.map(|commit| commit.oid),
+                })
+            })
+            .collect()
+    }
+
+    fn diff(&self, number: u64) -> Result<String> {
+        self.0
+            .run(&["pr", "diff", &number.to_string(), "--color", "never"])
     }
 }
 

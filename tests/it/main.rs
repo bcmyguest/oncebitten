@@ -88,6 +88,7 @@ mod steer_shell;
 mod store;
 mod store_commands;
 mod suggest_cli;
+mod suggest_fixes;
 mod triage_classes;
 mod triage_cli_host;
 mod triage_code;

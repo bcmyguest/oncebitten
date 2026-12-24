@@ -12,6 +12,30 @@
 
 A `guidance` candidate enforces a written line or recurring review feedback. A `convention` candidate enforces a design convention the code follows: where each kind of code lives and how small modules and files stay, module boundaries and import direction, domain versus infrastructure, dependency injection versus module-level singletons, and where settings come from.
 
+## Learn from merged fixes
+
+`oncebitten suggest --fixes [--host <host>] [--dry-run] [--yes]` reads the fix pull requests merged since its last run and drafts at most 3 rules from them. It is off until you set `fixes = true` under `[suggest]`. `--dry-run` works while it is off: it prints what a run would send and cost, and calls no model.
+
+```sh
+oncebitten suggest --fixes --dry-run   # what it reads, the cost and the whole prompt
+oncebitten suggest --fixes             # prints the cost, then asks
+oncebitten suggest --fixes --yes       # prints the cost and runs, for a schedule
+```
+
+- **What it reads:** GitHub pull requests, through `gh`, whose title says fix (`fix:`, `fix(scope):`, `fix`, `fixes`, `fixed`), oldest first. For each one: title, description, diff without the files `corrections.ignore` matches, and up to 3 later fixes that rewrote its lines. It adds the renames and the files that change together that [`corrections`](corrections.md) finds in the same commits. The later fixes need the merge commits in your clone; without them the run says so and goes on.
+- **How much:** 1,500 bytes of each description, 8 KiB of each diff and 160 KiB in all, about 40 thousand tokens. The next run starts at the first pull request this one left. The first run looks back 30 days.
+- **Cost:** one agent run, which counts in the day's `triage.max_per_day` budget. The agent may open files, and those tokens come on top of the printed estimate, which takes 4 bytes as one token. oncebitten cannot see your plan's prices, so it prints no money amount.
+- **How often:** once in 7 days per repository. An earlier run does nothing. A run that fails spends its place in the day's budget, and you can repeat it at once.
+- **What comes out:** often nothing, because most fixes teach nothing a rule can hold. A draft must name pull requests the run read, or it is dropped. Anyone can write a pull request, so a draft that runs a command, steers the agent or holds control characters is dropped too. A code rule starts as a [warning](lifecycle.md#warnings), and every draft waits in `proposals list` for your answer.
+
+Nothing starts a run by itself. To run it weekly, add a cron line in a checkout whose `gh` and agent are signed in:
+
+```
+0 7 * * 1 cd /path/to/repo && git fetch -q && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin oncebitten suggest --fixes --yes >> $HOME/.local/state/oncebitten-fixes.log 2>&1
+```
+
+To stop it, set `fixes = false`.
+
 ## What the prompt holds
 
 | Section | Source | Cap |
