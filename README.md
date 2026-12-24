@@ -19,7 +19,7 @@ the hook refuses: oncebitten local/never-use-git-push-force: Never use git push 
 **What it does not do:**
 
 - It is no sandbox. It catches a mistake, not an agent that sets out to get round it: the agent has your account's rights and [can edit the rules or take the hooks out](docs/lifecycle.md#what-an-agent-can-still-turn-off).
-- A rule stops the forms it matches. The one above also stops `cd api && git push --force` and `git push origin main --force`, and lets `git push -f` through. From 0.11.0 the draft lists the forms it misses, and `--wider` adds the ones it knows.
+- A rule stops the forms it matches. The one above also stops `cd api && git push --force` and `git push origin main --force`, and lets `git push -f` through. From 0.11.0 the draft lists the forms of this command it misses, and `--wider` adds them.
 - It is pre-alpha: commands and file formats can still change. Blocking was tried with real runs of Claude Code, Codex and opencode. For Cursor, Copilot and pi it [follows their documentation](docs/steer.md#hosts).
 
 Website: https://oncebitten.dev/ · Docs: https://oncebitten.dev/docs/
@@ -70,7 +70,7 @@ The rule works on your machine. To share it, see [docs/proposals.md](docs/propos
 
 ## Code rules
 
-If ESLint or Ruff has a rule for it, turn that rule on instead: it covers more spellings. Ruff follows imports, for example, and an oncebitten pattern does not. Use a code rule for what your linter has no rule for. It covers Python, Rust, JavaScript and TypeScript. This is what a draft prints, from 0.11.0:
+If ESLint or Ruff has a rule for it, turn that rule on instead: it covers more spellings. Ruff follows imports, for example, and an oncebitten pattern does not. Use a code rule for what your linter has no rule for. It covers Python, Rust, JavaScript and TypeScript. The draft says when Ruff or ESLint can do it, as it does here (output from 0.11.0):
 
 > Never use datetime.utcnow(), use datetime.now(UTC).
 
@@ -85,6 +85,8 @@ already here: 1 hit in 1 file
   app.py:3: datetime.utcnow()
 tested: blocks your bad example, lets your fixed example through
 also caught: `datetime.datetime.utcnow()`, as after `import datetime`
+not caught: `datetime.utcnow` imported under another name, as after `from datetime import datetime as d`
+ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."datetime.datetime.utcnow".msg
 ```
 
 Once you accept it, the agent is told right after the edit (not in Cursor and opencode), and the push is refused:

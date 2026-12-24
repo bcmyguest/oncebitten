@@ -335,7 +335,7 @@ oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]
 
 ### What a replay can run
 
-A rule may come from a stranger's branch, so a replay on your machine runs only `oncebitten-checker`. The checker parses `check.yml` or `rule.toml` and one fixture, matches the pattern or the paths, and prints the result. Neither engine can name a program, open the network or write a file.
+A rule may come from a stranger's branch, so a replay on your machine runs only `oncebitten-checker`; it needs no Docker. The checker parses `check.yml` or `rule.toml` and one fixture, matches the pattern or the paths, and prints the result. Neither engine can name a program, open the network or write a file.
 
 | A rule that | On replay |
 |---|---|
