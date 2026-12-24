@@ -77,6 +77,10 @@ An ast-grep or native draft's `bad` fixture must contain a run of consecutive li
 
 Code hunks go to the configured triage host. The user is responsible for that host's data handling. To keep code hunks out of the prompt, set `send_code = false` under `[triage]`; triage then runs as before with no hunks and no quote check. The prompt still holds short tool-call summaries, which can include commands. No hunks found (no `git_head`, no edits, or a git failure) also runs as before.
 
+## Failed calls
+
+For a `failure` cluster, the prompt also shows the newest 3 failed calls of its last 10 occurrences: the last 700 bytes of the error output ([capture.md](capture.md#privacy)) and the next similar command that succeeded in the same session. Similar means the same program and first subcommand, so `cargo test --lib` follows a failed `cargo test --libs`. The block comes on top of the 12,000-byte prompt limit. Set `capture.error_output = false` to store and send no error output.
+
 ## Exit codes
 
 | Code | Meaning |

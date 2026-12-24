@@ -252,12 +252,24 @@ pub fn run_from_process(host: &str) -> Result<()> {
         ttl_days,
         &provenance,
     )?;
+    if let (Some(event_id), true) = (recorded, loaded.config.capture.error_output) {
+        keep_error_output(&db, event_id, host, &payload)?;
+    }
     if let (Some(event_id), true) = (recorded, loaded.config.triage.background) {
         if let Err(error) =
             start_background_triage(&db, event_id, &loaded.config.triggers, &inputs.vars, ts)
         {
             eprintln!("oncebitten capture: background triage not started: {error:#}");
         }
+    }
+    Ok(())
+}
+
+/// Stores the error text `payload` carries with the event it was recorded as.
+/// A payload without one, such as a successful call, changes nothing.
+pub fn keep_error_output(db: &Path, event_id: i64, host: &str, payload: &str) -> Result<()> {
+    if let Some(output) = host::error_output(Host::parse(host)?, payload)? {
+        Store::open(db)?.set_error_output(event_id, &output)?;
     }
     Ok(())
 }

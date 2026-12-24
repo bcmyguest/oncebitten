@@ -4,20 +4,23 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::config::{Host, Triage};
-use crate::evidence::Cluster;
+use crate::evidence::{Cluster, CLASS_FAILURE};
+use crate::host::is_command_tool;
 use crate::signal;
 use crate::store::Store;
 use crate::triage::code::{self, Code};
-use crate::triage::draft::Engine;
+use crate::triage::draft::{similar_commands, Engine};
 use crate::triage::host::{answer_from, control_invocation, invocation};
 use crate::triage::prompt::{
-    build_prompt_turns, turns_block, Occurrence, PromptInput, Turn, MAX_OCCURRENCES,
-    MAX_TURN_ACTIONS,
+    build_prompt_failures, failures_block, turns_block, Failure, Occurrence, PromptInput, Turn,
+    MAX_OCCURRENCES, MAX_TURN_ACTIONS,
 };
 use crate::triage::proof::{prove, requires_proof, workdir_sentinels};
 use crate::triage::run::Runner;
 use crate::triage::verdict::{Answer, Verdict};
 
+/// Successful calls searched after a failure for a similar command.
+const LATER_SUCCESSES: usize = 50;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The host and agent a triage call uses. `host` picks the host; without it
@@ -89,6 +92,35 @@ pub fn corrected_turns(store: &Store, cluster: &Cluster) -> Result<Vec<Turn>> {
         .collect()
 }
 
+/// The error output of a failure cluster's calls, and the next similar command
+/// that succeeded after each. Other classes have none.
+pub fn failed_calls(store: &Store, cluster: &Cluster) -> Result<Vec<Failure>> {
+    if cluster.class != CLASS_FAILURE {
+        return Ok(Vec::new());
+    }
+    let skipped = cluster.occurrences.len().saturating_sub(MAX_OCCURRENCES);
+    cluster.occurrences[skipped..]
+        .iter()
+        .map(|occurrence| {
+            let event = &occurrence.event;
+            let runs_commands = event.tool.as_deref().is_some_and(is_command_tool);
+            let next_success = if runs_commands {
+                store
+                    .later_successes(event, LATER_SUCCESSES)?
+                    .into_iter()
+                    .find(|command| similar_commands(&event.summary, command))
+            } else {
+                None
+            };
+            Ok(Failure {
+                ts: event.ts,
+                error: store.error_output(event.id)?,
+                next_success,
+            })
+        })
+        .collect()
+}
+
 /// A fresh empty directory, unique per call, removed when dropped.
 struct Workdir(tempfile::TempDir);
 
@@ -152,6 +184,7 @@ pub fn ask_cluster_with_context(
         Code::default()
     };
     let turns = turns_block(&corrected_turns(store, cluster)?);
+    let failures = failures_block(&failed_calls(store, cluster)?);
     let answer = run_answer_full(
         runner,
         host,
@@ -159,6 +192,7 @@ pub fn ask_cluster_with_context(
         &prompt_input(cluster),
         context,
         &turns,
+        &failures,
         &code,
         timeout,
     )?;
@@ -194,7 +228,7 @@ pub fn run_answer_with_code(
     code: &Code,
     timeout: Duration,
 ) -> Result<Answer> {
-    run_answer_full(runner, host, agent, input, "", "", code, timeout)
+    run_answer_full(runner, host, agent, input, "", "", "", code, timeout)
 }
 
 /// `run_answer` with a context block (existing rules, past rejections) placed
@@ -214,12 +248,13 @@ pub fn run_answer_with_context(
         input,
         context,
         "",
+        "",
         &Code::default(),
         timeout,
     )
 }
 
-/// `run_answer` with a context block, the corrected turns and the changed code.
+/// `run_answer` with a context block, the corrected turns, the failed calls and the changed code.
 #[allow(clippy::too_many_arguments)]
 fn run_answer_full(
     runner: &dyn Runner,
@@ -228,12 +263,13 @@ fn run_answer_full(
     input: &PromptInput,
     context: &str,
     turns: &str,
+    failures: &str,
     code: &Code,
     timeout: Duration,
 ) -> Result<Answer> {
     let workdir = Workdir::create()?;
     let dir = workdir.path();
-    let prompt = build_prompt_turns(input, context, turns, &code.diff);
+    let prompt = build_prompt_failures(input, context, turns, failures, &code.diff);
     let triage = invocation(host, agent, &prompt, dir)?;
     let captured = if requires_proof(host) {
         let sentinels = workdir_sentinels(host, dir, &dir.join("markers"));

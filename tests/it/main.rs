@@ -21,6 +21,7 @@ mod duplicates_content;
 mod engine_astgrep;
 mod engine_diff;
 mod engine_native;
+mod error_output;
 mod evidence;
 mod evidence_decisions;
 mod evidence_expiry;
