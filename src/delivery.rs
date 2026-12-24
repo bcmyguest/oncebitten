@@ -190,7 +190,7 @@ pub fn deliver(
         delivered.pr_url = opened.or(delivered.pr_url);
         record(store, id, &delivered)?;
     } else if request.is_some() {
-        drop_branch(inputs, &committed)?;
+        drop_branch(inputs, &committed.workdir, &committed.branch)?;
         delivered.branch = None;
     } else if committed.target == Target::RulesRepo || push.is_some() {
         delivered.push_hint = committed.push_to.as_ref().map(|to| {
@@ -201,17 +201,29 @@ pub fn deliver(
     Ok(delivered)
 }
 
-/// Takes back a `rules-repo` commit the person did not send, so the rule can be
-/// delivered again: the clone returns to its earlier checkout without the branch.
-fn drop_branch(inputs: &Inputs, committed: &Committed) -> Result<()> {
-    for args in [
-        ["checkout", "--quiet", "-"].as_slice(),
-        ["branch", "--quiet", "-D", &committed.branch].as_slice(),
-    ] {
-        sources::git(&inputs.vars, &committed.workdir, args)
-            .with_context(|| format!("nothing was sent; removing `{}`", committed.branch))?;
+/// Takes back a `rules-repo` commit nobody sent, so the rule can be delivered
+/// again: the clone leaves the branch when it is on it, and the branch goes.
+fn drop_branch(inputs: &Inputs, clone: &Path, branch: &str) -> Result<()> {
+    let git = |args: &[&str]| {
+        sources::git(&inputs.vars, clone, args)
+            .with_context(|| format!("nothing was sent; removing `{branch}`"))
+    };
+    if git(&["rev-parse", "--abbrev-ref", "HEAD"])? == branch {
+        git(&["checkout", "--quiet", "-"])?;
     }
+    git(&["branch", "--quiet", "-D", branch])?;
     Ok(())
+}
+
+/// Whether `branch` holds only the commit an earlier `deliver` made: one commit
+/// no remote has, with this subject, not amended since.
+fn is_leftover(inputs: &Inputs, clone: &Path, branch: &str, subject: &str) -> bool {
+    let full = format!("refs/heads/{branch}");
+    let args = ["log", "--format=%at %ct %s", &full, "--not", "--remotes"];
+    let unsent = sources::git(&inputs.vars, clone, &args).unwrap_or_default();
+    let mut fields = unsent.splitn(3, ' ');
+    let (authored, committed) = (fields.next(), fields.next());
+    authored == committed && fields.next() == Some(subject)
 }
 
 /// Fails when a file of the rule may hold a secret. The proof covers these
@@ -683,6 +695,9 @@ fn commit_to_rules_repo(
         );
     }
     let branch = format!("{BRANCH_PREFIX}{}", message.rule);
+    if is_leftover(inputs, &clone, &branch, &message.subject()) {
+        drop_branch(inputs, &clone, &branch)?;
+    }
     sources::git(
         &inputs.vars,
         &clone,

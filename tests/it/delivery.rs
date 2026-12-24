@@ -1088,6 +1088,33 @@ fn a_push_names_an_upstream_branch_with_another_name() {
 }
 
 #[test]
+fn an_interrupted_rules_repo_delivery_can_run_again_unless_its_commit_was_changed() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let fake = FakeForge::new("gh");
+    let interrupt: delivery::Ask = &|_| anyhow::bail!("interrupted");
+    let deliver = |ask| {
+        let to = Some(Target::RulesRepo);
+        world.deliver_asking(&cluster.id, to, ask, &never, &fake)
+    };
+    deliver(Some(interrupt)).unwrap_err();
+
+    let done = deliver(None).unwrap();
+
+    let branch = done.branch.unwrap();
+    let count = ["rev-list", "--count", &branch, "--not", "--remotes"];
+    assert_eq!(world.git(&world.clone_dir(), &count), "1");
+
+    fs::write(world.clone_dir().join("note.md"), "mine\n").unwrap();
+    world.git(&world.clone_dir(), &["add", "."]);
+    world.git(&world.clone_dir(), &["commit", "-qm", "docs: my note"]);
+    let error = deliver(None).unwrap_err();
+    assert!(format!("{error:#}").contains("already exists"), "{error:#}");
+    let subjects = world.git(&world.clone_dir(), &["log", "--format=%s", &branch]);
+    assert!(subjects.starts_with("docs: my note"), "{subjects}");
+}
+
+#[test]
 fn a_push_without_an_upstream_goes_where_push_default_current_says() {
     let world = World::new(true);
     let cluster = world.propose();
