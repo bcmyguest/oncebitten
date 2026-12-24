@@ -102,6 +102,40 @@ fn a_usage_limit_leaves_one_run_an_hour_until_an_answer_returns() {
 }
 
 #[test]
+fn the_first_run_after_a_limit_lifts_it_when_the_host_replied() {
+    let replied = [
+        "could not run: claude reported an error: the request was too large",
+        "could not run: host output is not a verdict: verdict root_cause is empty",
+        "the answer was not queued: disk full",
+    ];
+    let silent = [
+        "could not run: host call timed out",
+        "could not run: host program `claude` was not found",
+        "could not run: codex said: you've hit your weekly limit",
+        "database is locked",
+    ];
+    for (error, paused) in replied
+        .map(|error| (error, false))
+        .into_iter()
+        .chain(silent.map(|error| (error, true)))
+    {
+        let store = Store::open_in_memory().unwrap();
+        fail(&store, "c1", 100, REFUSED);
+        let probe = 100 + HOUR;
+        fail(&store, "c2", probe, error);
+        let now = probe + 1;
+        assert_eq!(
+            store.usage_paused("claude", now).unwrap(),
+            paused,
+            "{error}"
+        );
+        assert_eq!(store.usage_limits().unwrap().is_empty(), !paused, "{error}");
+        fail(&store, "c3", now, REFUSED);
+        assert!(store.usage_paused("claude", now + 1).unwrap(), "{error}");
+    }
+}
+
+#[test]
 fn a_cluster_refused_for_more_than_eight_days_counts_as_failed() {
     let store = Store::open_in_memory().unwrap();
     fail(&store, "c1", 0, REFUSED);

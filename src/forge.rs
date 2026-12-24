@@ -30,7 +30,13 @@ pub const CLOSED_FETCH_CAP: usize = 1000;
 /// per line, so the rest of the payload never reaches oncebitten.
 const GH_REVIEW_JQ: &str = ".[] | {id: (.id | tostring), body: (.body // \"\"), \
      path: .path, line: (.line // .original_line), hunk: .diff_hunk, \
-     author: (.user.login // \"\"), bot: (.user.type == \"Bot\")}";
+     author: (.user.login // \"\"), bot: (.user.type == \"Bot\"), \
+     author_id: .user.id, reply: (.in_reply_to_id != null), \
+     pr: (.pull_request_url // \"0\" | split(\"/\") | last | tonumber? // 0), \
+     created: (.created_at // \"\")}";
+/// `recent_inline_comments` reads at most this many pages of 100.
+const GH_RECENT_PAGES: usize = 3;
+const GH_PAGE: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,6 +101,18 @@ pub struct ReviewComment {
     pub author: String,
     #[serde(default)]
     pub bot: bool,
+    /// The account's numeric id: a login can be shared.
+    #[serde(default)]
+    pub author_id: Option<u64>,
+    /// Whether it answers another inline comment.
+    #[serde(default)]
+    pub reply: bool,
+    /// Its pull request, or 0 when the forge does not say.
+    #[serde(default)]
+    pub pr: u64,
+    /// RFC 3339, or empty.
+    #[serde(default)]
+    pub created: String,
 }
 
 /// A merged or closed pull request and when it closed, as unix ms.
@@ -113,6 +131,10 @@ pub trait Forge {
     /// request `number`.
     fn review_comments(&self, number: u64) -> Result<Vec<ReviewComment>> {
         let _ = number;
+        bail!("reading review comments is implemented for GitHub (`gh`) only")
+    }
+    /// The newest inline review comments of the whole repository, newest first.
+    fn recent_inline_comments(&self) -> Result<Vec<ReviewComment>> {
         bail!("reading review comments is implemented for GitHub (`gh`) only")
     }
     /// Every merged or closed pull request that closed at or after `since`,
@@ -279,6 +301,16 @@ struct GhComment {
     body: String,
 }
 
+/// The comments `gh api --jq` printed, one JSON object per line.
+fn gh_comments(text: &str, endpoint: &str) -> Result<Vec<ReviewComment>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).with_context(|| format!("parsing gh api {endpoint}"))
+        })
+        .collect()
+}
+
 impl Forge for GitHub {
     fn find_open(&self, branch: &str) -> Result<Option<Pr>> {
         let text = self.0.run(&[
@@ -329,11 +361,23 @@ impl Forge for GitHub {
             let text = self
                 .0
                 .run(&["api", "--paginate", &endpoint, "--jq", GH_REVIEW_JQ])?;
-            for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                out.push(
-                    serde_json::from_str(line)
-                        .with_context(|| format!("parsing gh api {endpoint}"))?,
-                );
+            out.extend(gh_comments(&text, &endpoint)?);
+        }
+        Ok(out)
+    }
+
+    fn recent_inline_comments(&self) -> Result<Vec<ReviewComment>> {
+        let mut out = Vec::new();
+        for page in 1..=GH_RECENT_PAGES {
+            let endpoint = format!(
+                "repos/{{owner}}/{{repo}}/pulls/comments?sort=created&direction=desc&per_page={GH_PAGE}&page={page}"
+            );
+            let text = self.0.run(&["api", &endpoint, "--jq", GH_REVIEW_JQ])?;
+            let comments = gh_comments(&text, &endpoint)?;
+            let last = comments.len() < GH_PAGE;
+            out.extend(comments);
+            if last {
+                break;
             }
         }
         Ok(out)

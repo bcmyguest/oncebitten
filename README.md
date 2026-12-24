@@ -4,7 +4,7 @@
 
 Tell your coding agent "never use X, use Y" once. oncebitten turns the sentence into a tested rule and shows it to you. When you say yes, the next violation is caught in the agent and refused at `git push`.
 
-It also reads your sessions: when the same mistake shows up in two of them, it can draft a rule for it, and you decide.
+It also reads your sessions: when the same mistake shows up in two of them, it can draft a rule for it, and you decide. If a review agent such as CodeRabbit comments on your pull requests, oncebitten can also learn from [what it repeats](docs/review-comments.md#your-review-agent).
 
 <p align="center">
 <picture>

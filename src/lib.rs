@@ -38,6 +38,7 @@ pub mod proposals;
 pub mod redact;
 pub mod registry;
 pub mod replay;
+pub mod review_agent;
 pub mod reviews;
 pub mod rule;
 pub mod rules;

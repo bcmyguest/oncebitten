@@ -232,13 +232,18 @@ fn accepted_counts_only_queue_drafts_and_says_so() {
 /// Captures `command` failing in two sessions, so its cluster reaches the
 /// threshold. Returns the cluster id.
 fn failing_cluster(repo: &Repo, store: &Store, command: &str) -> String {
+    let root = repo.project().to_string_lossy().into_owned();
+    failing_cluster_in(Some(root), store, command)
+}
+
+fn failing_cluster_in(root: Option<String>, store: &Store, command: &str) -> String {
     let mut last = 0;
     for session in ["s1", "s2"] {
         let event = NewEvent {
             ts: 1,
             host: "claude".into(),
             session_id: format!("{session} {command}"),
-            repo: Some(repo.project().to_string_lossy().into_owned()),
+            repo: root.clone(),
             kind: signal::KIND_TOOL_ERROR.into(),
             tool: Some("Bash".into()),
             summary: command.into(),
@@ -262,6 +267,11 @@ fn stats_shows_triage_runs_and_where_undrafted_clusters_stopped() {
     let host = Some("claude");
 
     cluster("cargo doc");
+    failing_cluster_in(None, &store, "deno check");
+    let noise = cluster("uv lock");
+    store
+        .record_not_corrections(&[(&noise, "claude")], 5)
+        .unwrap();
     let budget = cluster("npm publish");
     store
         .record_triage(&budget, host, 5, TriageOutcome::SkippedBudget)
@@ -294,16 +304,16 @@ fn stats_shows_triage_runs_and_where_undrafted_clusters_stopped() {
 
     let report = stats_json(&repo, &[]);
     let failure = row(&report, "failure");
-    assert_eq!(failure["clusters_at_threshold"], 6, "{report}");
+    assert_eq!(failure["clusters_at_threshold"], 8, "{report}");
     assert_eq!(failure["triage_runs"], 4, "{report}");
     let stopped = serde_json::json!({
-        "never_run": 1, "budget": 1, "usage_limit": 1,
+        "never_run": 1, "no_repo": 1, "not_correction": 1, "budget": 1, "usage_limit": 1,
         "error": 1, "no_answer": 1, "no_draft": 1,
     });
     assert_eq!(failure["not_drafted"], stopped, "{report}");
 
     let text = stdout(&repo.run(&["stats"], &[]));
-    let line = "not drafted           1 never run, 1 budget, 1 usage limit, 1 error, 1 no answer yet, 1 no rule";
+    let line = "not drafted           1 never run, 1 no repo recorded, 1 not a correction, 1 budget, 1 usage limit, 1 error, 1 no answer yet, 1 no rule";
     assert!(text.contains(line), "{text}");
 }
 
