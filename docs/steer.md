@@ -179,7 +179,7 @@ The hook reads the host's payload from stdin, maps a pre-tool or prompt event to
 
 ## Stated rules
 
-When a prompt has a sentence that starts with "never", "always", "from now on" or "going forward", the hook tells the agent to offer `oncebitten draft`. See [Write a rule yourself](proposals.md#write-a-rule-yourself).
+When a prompt has a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the hook tells the agent to offer `oncebitten draft`. See [Write a rule yourself](proposals.md#write-a-rule-yourself).
 
 ## Accepting a proposal
 

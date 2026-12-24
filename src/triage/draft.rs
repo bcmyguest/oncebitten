@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{astgrep, diff};
 use crate::replay::Verdict;
 use crate::rule::{self, is_fixture_named, is_kebab_case, Check, Mode, Status};
+use crate::spellings;
 use crate::steer::{self, SteerEvent};
 
 pub const MAX_ID_CHARS: usize = 64;
@@ -197,7 +198,8 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
 }
 
 /// A regex for `command`'s program, its first subcommand (a word before any
-/// flag) and its first flag, in that order with anything between. Leading
+/// flag) and its first flag. Only options may stand between the program and the
+/// subcommand, so `npm install` leaves `npm run install` alone. Leading
 /// `NAME=value` assignments are skipped and the program may carry a path, so
 /// `git push --force origin main` becomes a trigger that also matches
 /// `git -C repo push origin dev --force` but not `git push origin main`.
@@ -205,23 +207,33 @@ pub fn command_trigger(command: &str) -> String {
     let Some((program, subcommand, flag)) = command_head(command) else {
         return format!("^{}$", regex::escape(command));
     };
-    let mut pattern = format!(r"^\s*(?:\S*/)?{}", regex::escape(program));
-    for word in subcommand.into_iter().chain(flag) {
-        pattern.push_str(&format!(r"(?:\s.*)?\s{}", regex::escape(word)));
+    let words: Vec<String> = program.split(' ').map(regex::escape).collect();
+    let mut pattern = format!(r"^\s*(?:\S*/)?{}", words.join(r"\s+"));
+    if let Some(word) = subcommand {
+        let options = spellings::options(&program);
+        pattern.push_str(&format!(r"{options}\s+{}", regex::escape(word)));
     }
-    pattern.push_str(r"(?:\s.*)?$");
+    if let Some(flag) = flag {
+        pattern.push_str(&format!(r"(?s:\s.*)?\s{}", regex::escape(flag)));
+    }
+    pattern.push_str(r"(?:\s|$)");
     pattern
 }
 
-/// `command`'s program without its path, its first word before any flag, and
-/// its first flag. Leading `NAME=value` assignments are skipped.
-fn command_head(command: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+/// `command`'s program without its path (`python -m pip` is one program), its
+/// first word before any flag, and its first flag. Leading `NAME=value`
+/// assignments are skipped.
+fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
     let mut words = command
         .split_whitespace()
         .skip_while(|word| is_assignment(word));
     let program = words.next()?;
-    let program = program.rsplit('/').next().unwrap_or(program);
-    let rest: Vec<&str> = words.collect();
+    let mut program = program.rsplit('/').next().unwrap_or(program).to_owned();
+    let mut rest: Vec<&str> = words.collect();
+    if program.starts_with("python") && rest.len() > 1 && rest[0] == "-m" {
+        program = format!("{program} -m {}", rest[1]);
+        rest.drain(..2);
+    }
     let flag = rest.iter().position(|word| word.starts_with('-'));
     let subcommand = rest[..flag.unwrap_or(rest.len())].first().copied();
     Some((program, subcommand, flag.map(|index| rest[index])))
@@ -231,13 +243,17 @@ fn command_head(command: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
 /// leading `cd <dir> &&`.
 pub fn similar_commands(one: &str, other: &str) -> bool {
     let head = |command: &str| {
-        let command = match command.split_once("&&") {
-            Some((first, rest)) if first.trim_start().starts_with("cd ") => rest.to_owned(),
-            _ => command.to_owned(),
-        };
-        command_head(&command).map(|(program, sub, _)| (program.to_owned(), sub.map(str::to_owned)))
+        command_head(after_cd(command)).map(|(program, sub, _)| (program, sub.map(str::to_owned)))
     };
     head(one).is_some_and(|found| Some(found) == head(other))
+}
+
+/// `command` without a leading `cd <dir> &&`.
+pub fn after_cd(command: &str) -> &str {
+    match command.split_once("&&") {
+        Some((first, rest)) if first.trim_start().starts_with("cd ") => rest.trim_start(),
+        _ => command,
+    }
 }
 
 fn is_assignment(word: &str) -> bool {

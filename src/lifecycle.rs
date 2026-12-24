@@ -155,11 +155,7 @@ where
 /// `action` reads as an instruction, such as "retire it".
 fn editable_rule(inputs: &Inputs, id: &str, action: &str) -> Result<Resolved, Failure> {
     let resolved = rules::load(inputs, false)?;
-    let Some(found) = resolved.into_iter().find(|entry| entry.id == id) else {
-        return Err(Failure::CouldNotRun(anyhow!(
-            "no rule named `{id}`; see oncebitten rules list"
-        )));
-    };
+    let found = rules::named(&resolved, id)?.clone();
     match &found.layer {
         Layer::Local | Layer::Project => Ok(found),
         Layer::Source(name) => Err(Failure::CouldNotRun(anyhow!(

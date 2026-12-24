@@ -16,12 +16,13 @@ use crate::evidence;
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::replay::Verdict;
-use crate::rule::{self, Check, Mode, Rule};
+use crate::rule::{self, Check, Mode, Rule, Trigger};
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
+use crate::spellings::{self, Drafted, Tried};
 use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
-use crate::triage::draft::{command_trigger, CommandTrigger, Draft, DraftFile, Engine};
+use crate::triage::draft::{after_cd, command_trigger, CommandTrigger, Draft, DraftFile, Engine};
 
 /// Every host's shell tool, as the shipped steer rules name it.
 const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
@@ -32,8 +33,22 @@ const EXAMPLE_TOOL: &str = "Bash";
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
 const ID_WORDS: usize = 6;
 /// A clause that opens like a standing rule. A miss costs nothing: the person can ask for one.
-const STATED_RULE: &str =
-    r"(?i)(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(\w+)";
+const STATED_RULE: &str = concat!(
+    r"(?i)(?:",
+    r"(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(?P<next>\w+)",
+    r"|(?:^|[.!?;\n]\s*)(?:no,?\s+)?(?:please\s+)?(?:don['\x{2019}]?t use|do not use|stop using)\s+(?P<named>\S+)",
+    r")"
+);
+/// Text in quotation marks or backticks: somebody else's words, or a name.
+const QUOTED: &str =
+    r#""[^"]*"|\x{201c}[^\x{201d}]*\x{201d}|`[^`]*`|(?P<before>^|[\s(])'(?:[^'\n]|'\w)*'"#;
+const SENTENCE_END: &str = r"[.!?](?:\s|$)|\n|$";
+/// A wish for this one task.
+const ONE_OFF: &str = r"(?i)\b(?:for now|right now|this time|yet|today|here)\b";
+/// "Don't use that" names nothing a rule could look for.
+const VAGUE: [&str; 13] = [
+    "it", "that", "this", "them", "those", "these", "any", "more", "so", "too", "your", "my", "up",
+];
 const HINT: &str = "oncebitten: if the user just stated a standing rule for this repository, draft it now, \
 without asking first: a draft blocks nothing. `oncebitten draft code` (a code pattern) or `oncebitten \
 draft command` (a shell command) takes their sentence, a bad and a fixed example, and tests the rule; \
@@ -47,7 +62,8 @@ pub enum Look {
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
     /// A shell command the agent runs; without a regex, one is made from the bad example.
-    Command { regex: Option<String> },
+    /// `wider` also covers the same tool's other spellings.
+    Command { regex: Option<String>, wider: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,11 +88,7 @@ pub struct Queued {
 /// What the agent is told when a person's prompt reads like a standing rule.
 /// Prompts another agent or tool relayed say nothing about what the person wants.
 pub fn hint(prompt: &str, inputs: &Inputs) -> Option<&'static str> {
-    let stated = Regex::new(STATED_RULE).expect("the pattern is a constant");
-    let states = stated
-        .captures_iter(&typed_words(prompt))
-        .any(|found| !found[1].eq_ignore_ascii_case("mind"));
-    if inputs.vars.contains_key(PROMPT_SOURCE_ENV) || !states {
+    if inputs.vars.contains_key(PROMPT_SOURCE_ENV) || !states_rule(prompt) {
         return None;
     }
     config::repo_root(&inputs.cwd)?;
@@ -86,6 +98,132 @@ pub fn hint(prompt: &str, inputs: &Inputs) -> Option<&'static str> {
         .capture
         .relayed_prompt_markers;
     (!is_relayed(prompt, &markers)).then_some(HINT)
+}
+
+fn states_rule(prompt: &str) -> bool {
+    let regex = |pattern: &str| Regex::new(pattern).expect("the pattern is a constant");
+    let typed = typed_words(prompt);
+    let typed = regex(QUOTED).replace_all(&typed, "${before}x");
+    let (end, one_off) = (regex(SENTENCE_END), regex(ONE_OFF));
+    regex(STATED_RULE).captures_iter(&typed).any(|found| {
+        let (Some(first), named) = (
+            found.name("next").or(found.name("named")),
+            found.name("named"),
+        ) else {
+            return false;
+        };
+        let rest = &typed[first.start()..];
+        let stop = end.find(rest).expect("the pattern matches the end");
+        if stop.as_str().starts_with('?') {
+            return false;
+        }
+        let word = first.as_str().to_lowercase();
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        match named {
+            None => word != "mind",
+            Some(_) => !VAGUE.contains(&word) && !one_off.is_match(&rest[..stop.start()]),
+        }
+    })
+}
+
+/// What the test of a drafted rule showed, and nothing more.
+pub fn tested(request: &Request) -> String {
+    let also = match request.clean.len() {
+        0 => "example",
+        _ => "and clean examples",
+    };
+    format!("tested: blocks your bad example, lets your fixed {also} through")
+}
+
+/// What a drafted command rule does with other spellings of its bad example,
+/// and the command that drafts the wider rule. Nothing widens by itself.
+pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
+    let Check::Steer(steer) = &rule.check else {
+        return Vec::new();
+    };
+    let Trigger::Tool {
+        command: Some(regex),
+        ..
+    } = &steer.trigger
+    else {
+        return Vec::new();
+    };
+    report(&spellings::try_on(&drafted(request, regex)), request)
+}
+
+fn drafted<'a>(request: &'a Request, regex: &'a str) -> Drafted<'a> {
+    let allowed = std::iter::once(&request.fixed).chain(&request.clean);
+    Drafted {
+        regex,
+        written: matches!(&request.look, Look::Command { regex: Some(_), .. }),
+        bad: after_cd(request.bad.trim()),
+        allowed: allowed.map(String::as_str).collect(),
+    }
+}
+
+fn report(tried: &Tried, request: &Request) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !tried.blocked_after.is_empty() || !tried.blocked.is_empty() {
+        lines.push("also tried, blocked:".to_owned());
+        if !tried.blocked_after.is_empty() {
+            lines.push(format!(
+                "  the same after {}",
+                tried.blocked_after.join(", ")
+            ));
+        }
+        lines.extend(tried.blocked.iter().map(|text| format!("  {text}")));
+    }
+    let missed = tried.missed.iter().chain(&tried.missed_after);
+    let mut missed: Vec<String> = missed.map(|text| format!("  {text}")).collect();
+    let others = tried.others.iter();
+    missed.extend(others.map(|text| format!("  {text}  (another tool: needs a rule of its own)")));
+    if !missed.is_empty() {
+        lines.push("also tried, NOT blocked:".to_owned());
+        lines.extend(missed);
+    }
+    if !tried.known {
+        let words: Vec<&str> = after_cd(&request.bad).split_whitespace().take(2).collect();
+        lines.push(format!(
+            "not tried: other spellings of `{}`; think of your own and add a --regex",
+            words.join(" ")
+        ));
+    }
+    if let Some(command) = tried.wider.as_ref().and_then(|_| wider_command(request)) {
+        lines.push(
+            "to block the same tool's other spellings too, draft the wider rule in its place:"
+                .to_owned(),
+        );
+        lines.push(format!("  {command}"));
+    }
+    lines
+}
+
+/// `None` when an argument cannot be quoted for a shell.
+fn wider_command(request: &Request) -> Option<String> {
+    let mut words = vec![
+        "oncebitten",
+        "draft",
+        "command",
+        &request.sentence,
+        "--bad",
+        &request.bad,
+        "--fixed",
+        &request.fixed,
+    ];
+    for clean in &request.clean {
+        words.extend(["--clean", clean]);
+    }
+    if let Look::Command {
+        regex: Some(regex), ..
+    } = &request.look
+    {
+        words.extend(["--regex", regex]);
+    }
+    if let Some(id) = &request.id {
+        words.extend(["--id", id]);
+    }
+    words.push("--wider");
+    shlex::try_join(words).ok()
 }
 
 /// Builds the rule, tests it on its own examples and queues it. A rule that
@@ -158,10 +296,17 @@ pub fn build(request: &Request) -> Result<Draft> {
             Some(text.clone()),
             None,
         ),
-        Look::Command { regex } => {
-            let command = regex
-                .clone()
-                .unwrap_or_else(|| command_trigger(&request.bad));
+        Look::Command { regex, wider } => {
+            let bad = after_cd(request.bad.trim());
+            let mut command = regex.clone().unwrap_or_else(|| command_trigger(bad));
+            if *wider {
+                let tried = spellings::try_on(&drafted(request, &command));
+                match tried.wider {
+                    Some(regex) => command = regex,
+                    None if tried.known && tried.missed.is_empty() => {}
+                    None => bail!("--wider knows no wider form of `{bad}`; write one with --regex"),
+                }
+            }
             let trigger = CommandTrigger {
                 tool: SHELL_TOOLS.to_owned(),
                 command,

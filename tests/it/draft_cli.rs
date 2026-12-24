@@ -74,6 +74,9 @@ fn a_sentence_becomes_a_command_rule_that_blocks_after_a_yes() {
         "matches: ",
         "npm install left-pad",
         "pnpm add left-pad",
+        "tested: blocks your bad example, lets your fixed example through",
+        "the same after sudo, env, cd … &&, bash -c, a path",
+        "NOT blocked:\n  npm i left-pad\n  npm add left-pad\n  yarn add left-pad  (another tool",
         "not active yet",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
@@ -170,6 +173,92 @@ fn a_corrected_draft_replaces_the_waiting_one() {
     assert_eq!(code(&second), 0, "{}", both(&second));
     assert_eq!(proposal(&first), proposal(&second));
     assert!(stdout(&second).contains("matches: ^npm\\b"));
+}
+
+#[test]
+fn the_printed_wider_command_drafts_a_rule_that_blocks_the_other_spellings() {
+    let repo = Repo::new();
+    let mut args = COMMAND.to_vec();
+    args[2] = "Don't run npm install, use pnpm add";
+    args.extend(["--clean", "npm ci", "--id", "no-npm"]);
+    let narrow = stdout(&repo.run(&args, &[]));
+    let printed = narrow
+        .lines()
+        .find(|line| line.starts_with("  oncebitten draft command"))
+        .unwrap_or_else(|| panic!("no wider command: {narrow}"));
+    let words = shlex::split(printed).unwrap();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    args.push("--wider");
+    assert_eq!(words[1..], args[..]);
+
+    let wide = repo.run(&words[1..], &[]);
+    assert_eq!(code(&wide), 0, "{}", both(&wide));
+    assert!(!stdout(&wide).contains("draft the wider rule"));
+    let id = proposal(&wide);
+    let accept = format!("oncebitten proposals accept {id} --deny");
+    let run = |command: &str| {
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        hook(&repo, "PreToolUse", input)
+    };
+    let secret = support::approval_secret(&run(&accept));
+    let accepted = repo.run(
+        &["proposals", "accept", &id, "--deny"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    for command in ["npm install x", "npm i x", "bash -c 'npm add x'"] {
+        let decision = &run(command)["hookSpecificOutput"]["permissionDecision"];
+        assert_eq!(decision, "deny", "{command}");
+    }
+    for command in ["npm run install", "npm ci", "yarn add x"] {
+        assert_eq!(run(command), Value::Null, "{command}");
+    }
+}
+
+#[test]
+fn a_command_with_no_known_spelling_says_so() {
+    let repo = Repo::new();
+    let mut args = COMMAND.to_vec();
+    args[4] = "terraform apply -auto-approve";
+    let drafted = repo.run(&args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    assert!(
+        shown.contains("not tried: other spellings of `terraform apply`"),
+        "{shown}"
+    );
+    args.push("--wider");
+    let refused = repo.run(&args, &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert!(stderr(&refused).contains("--regex"), "{}", both(&refused));
+}
+
+#[test]
+fn a_leading_cd_is_not_the_banned_command() {
+    let repo = Repo::new();
+    let mut args = COMMAND;
+    args[4] = "cd web && npm install left-pad";
+    args[6] = "cd web && pnpm add left-pad";
+    let drafted = repo.run(&args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    assert!(stdout(&drafted).contains("npm i left-pad"));
+}
+
+#[test]
+fn commands_that_take_a_rule_accept_the_name_draft_printed() {
+    let name = "never-run-npm-install";
+    for given in [name.to_owned(), format!("local/{name}")] {
+        let repo = Repo::new();
+        let drafted = repo.run(&COMMAND, &[]);
+        assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+        let replayed = repo.run(&["replay", &given], &[]);
+        assert_eq!(code(&replayed), 0, "{}", both(&replayed));
+        let rolled = repo.run(&["rules", "rollback", &given], &[]);
+        assert!(stderr(&rolled).contains("only an active rule rolls back"));
+        let retired = repo.run(&["rules", "retire", &given, "--reason", "r"], &[]);
+        assert_eq!(code(&retired), 0, "{}", both(&retired));
+        assert_eq!(status(&repo, name), "status = \"retired\"");
+    }
 }
 
 #[test]
@@ -272,6 +361,13 @@ fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
     for prompt in [
         "Never use eval, use ast.literal_eval",
         "Fix the test. From now on always run it first.",
+        "Don't use pip install, use uv add",
+        "Don\u{2019}t use `pip install`, use uv add",
+        "dont use pip",
+        "No, do not use node.js",
+        "please stop using moment",
+        "The build is slow. Do not use moment in new code.",
+        "Don't use eval. Why was it there?",
     ] {
         assert!(context(prompt).contains("oncebitten draft"), "{prompt}");
     }
@@ -281,6 +377,24 @@ fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
         "Never mind, leave it",
         "Always-on mode is broken",
         "<system-reminder>\nNever do this\n</system-reminder>",
+        "Never use eval?",
+        "Don't use eval?",
+        "Do not use eval, is that the rule?",
+        "Why don't you use uv?",
+        "Users who don't use the CLI see an error",
+        "If it fails, stop using the cache",
+        "The log says: do not use this flag",
+        "warning: do not use pickle",
+        "The docs say \"Be careful. Don't use eval.\" What do they mean",
+        "The docs say 'Be careful. Don't use eval.' Explain that",
+        "Explain `x; do not use eval`",
+        "> don't use eval\nis this right",
+        "```\nDon't use eval\n```\nexplain this",
+        "Don't use that",
+        "Stop using it.",
+        "Don't use any tools, just answer",
+        "Don't use the cache this time",
+        "Don't use mocks for now",
     ] {
         assert_eq!(context(prompt), "", "{prompt}");
     }
