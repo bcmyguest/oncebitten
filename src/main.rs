@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use oncebitten::approval::{self, Change, Off};
+use oncebitten::approval::{self, Change, Off, Wish};
 use oncebitten::baseline::{self, Baseline};
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -41,10 +41,11 @@ use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
 use oncebitten::review_draft;
 use oncebitten::reviews;
-use oncebitten::rule::{self, Check, Effect, Rule, Status};
+use oncebitten::rule::{self, Check, Effect, Rule, Status, Trigger};
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
+use oncebitten::stated;
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
@@ -53,6 +54,8 @@ use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
+/// Set in every shell that Claude Code runs.
+const CLAUDE_SHELL_VAR: &str = "CLAUDECODE";
 /// This preset checks the whole crate, so one old hit would refuse every push.
 /// How long the exception a refused push suggests lasts.
 const EXCEPTION_DAYS: i64 = 30;
@@ -438,16 +441,21 @@ enum ProposalsAction {
     /// Print one proposal: its rule, rationale, verdict, proof note and evidence
     Show { id: String },
     /// Make a proposed rule active; exit 2 unless it has a valid proof.
-    /// `--deny` sets a steer rule's action to deny and re-proves it.
+    /// The rule then does what `proposals show` prints as its effect.
     Accept {
         id: String,
-        /// Make a command rule block the command; without it a terminal asks, and elsewhere a drafted reminder stays one
+        /// Block the command, for a command rule drafted as a reminder
         #[arg(long)]
         deny: bool,
+        /// Block nothing: a command rule reminds the agent, a code rule warns
+        #[arg(long, conflicts_with = "deny")]
+        remind: bool,
     },
     /// Write a code rule as a setting of the project's own linter: shows the change, asks,
     /// then tests it with the linter and puts the file back if it fails
     Linter { id: String },
+    /// Leave a waiting proposal for later: it stays in the list, and no agent or push mentions it
+    Snooze { id: String },
     /// Reject a proposal; its cluster is never proposed again
     Reject {
         id: String,
@@ -1030,23 +1038,10 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
     let clusters = evidence::load(&setup.store)?;
     let cluster = evidence::find(&clusters, id)?;
-    let now = now_millis()?;
-    let day = store::local_day_start_ms(now)?;
-    let spent = setup.store.triage_runs_since(day)?;
-    if !store::within_budget(spent, setup.max_per_day) {
-        eprintln!(
-            "warning: triage budget spent: {spent} of {} runs today; running anyway",
-            setup.max_per_day
-        );
-    }
-    setup.store.record_triage(
-        id,
-        Some(setup.host.as_str()),
-        now,
-        store::TriageOutcome::Started,
-    )?;
-    let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
-    let answer = ask(&setup, cluster, &context)?;
+    let answer = match stated::answer(&setup.store, &setup.inputs, cluster)? {
+        Some(stated) => stated,
+        None => ask_by_hand(&setup, cluster, id)?,
+    };
     println!("{}", serde_json::to_string_pretty(&answer.verdict)?);
     let checker = default_checker()?;
     let prove = |rule: &Rule| prove_rule(&setup.inputs, &checker, rule);
@@ -1083,6 +1078,27 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
         Err(error) => eprintln!("warning: not queued: {error:#}"),
     }
     Ok(())
+}
+
+/// Asks the model, also past the daily budget, which it warns about.
+fn ask_by_hand(setup: &TriageSetup, cluster: &Cluster, id: &str) -> Result<Answer> {
+    let now = now_millis()?;
+    let day = store::local_day_start_ms(now)?;
+    let spent = setup.store.triage_runs_since(day)?;
+    if !store::within_budget(spent, setup.max_per_day) {
+        eprintln!(
+            "warning: triage budget spent: {spent} of {} runs today; running anyway",
+            setup.max_per_day
+        );
+    }
+    setup.store.record_triage(
+        id,
+        Some(setup.host.as_str()),
+        now,
+        store::TriageOutcome::Started,
+    )?;
+    let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
+    ask(setup, cluster, &context)
 }
 
 fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
@@ -1144,7 +1160,6 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             (examples, Look::Command { regex, forms })
         }
     };
-    let blocks_command = matches!(look, Look::Command { .. });
     let request = drafting::Request {
         sentence: examples.sentence,
         look,
@@ -1160,12 +1175,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
+    let replaces = approval::replaced(&store, &inputs, &row, Wish::AsDrafted)?;
     println!(
         "{}",
-        approval::preview(&row, blocks_command, replaces.as_deref())?
+        approval::preview(&row, Wish::AsDrafted, replaces.as_deref())?
     );
-    let flag = if blocks_command { " --deny" } else { "" };
     let mut tried = drafting::code_notes(&inputs, &request);
     if let Some(dir) = &row.dir {
         tried.extend(drafting::tried(&rule::load_rule(dir)?, &request));
@@ -1188,7 +1202,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         println!("then show it to the user, and when they agree run:");
     }
     let name = hooks::command_name();
-    println!("  {name} proposals accept {}{flag}", queued.proposal);
+    println!("  {name} proposals accept {}", queued.proposal);
+    println!("or, to block nothing and only be told:");
+    println!("  {name} proposals accept {} --remind", queued.proposal);
+    println!("to leave it for now, without another mention:");
+    println!("  {name} proposals snooze {}", queued.proposal);
     // A rule without a setting is an error there and no news here.
     if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
         println!(
@@ -1801,11 +1819,11 @@ fn open_store(inputs: &Inputs) -> Result<Store> {
     )?)
 }
 
-/// Accepts a proposal (with `deny`, a steer rule is re-proved with this
-/// binary as its matcher), then baselines the rule's existing hits in the
+/// Accepts a proposal (with another effect than the drafted one, a steer rule is
+/// re-proved with this binary as its matcher), then baselines the rule's existing hits in the
 /// proposal's own repo, whatever the cwd. The rule is active once `accept`
 /// returns, so a failed baseline leaves it active.
-fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()> {
+fn run_accept(store: &Store, inputs: &Inputs, id: &str, wish: Wish) -> Result<()> {
     use std::io::IsTerminal;
 
     let row = proposals::find(store, id)?;
@@ -1814,15 +1832,18 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     approval::require(
         inputs,
         &row,
-        deny,
-        approval::replaced(store, inputs, &row, deny)?.as_deref(),
+        wish,
+        approval::replaced(store, inputs, &row, wish)?.as_deref(),
         terminal,
         now_millis()?,
     )?;
     let typed = approval::no_person(inputs, terminal).is_none();
-    let deny = deny || (typed && asks_to_block(&row)?);
+    let wish = match wish {
+        Wish::AsDrafted if typed => asked_wish(&row)?,
+        given => given,
+    };
     if typed && row.state == State::Waiting {
-        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+        if let Some(text) = approval::replaced(store, inputs, &row, wish)? {
             println!("{text}");
             if !confirm("Turn the new rule on in its place?")? {
                 anyhow::bail!("nothing changed: {id} still waits");
@@ -1830,12 +1851,14 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         }
     }
     let repo = PathBuf::from(row.repo);
-    let dir = if deny {
-        let exe = std::env::current_exe().context("locating the oncebitten binary")?;
-        proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?
-    } else {
-        let runtime = config::runtime_at(&inputs.vars, &repo)?;
-        proposals::accept_under(store, id, runtime)?
+    let runtime = config::runtime_at(&inputs.vars, &repo)?;
+    let exe = std::env::current_exe().context("locating the oncebitten binary")?;
+    let dir = match wish {
+        Wish::AsDrafted => proposals::accept_under(store, id, runtime)?,
+        Wish::Block => proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?,
+        Wish::Remind => {
+            proposals::accept_remind(store, id, runtime, |rule| proof::replay_steer(rule, &exe))?
+        }
     };
     let in_repo = Inputs {
         cwd: repo,
@@ -1846,7 +1869,7 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     match gate::baseline_rule(&in_repo, &qualified) {
         Ok(path) => {
             let rule = rule::load_rule(&dir)?;
-            let effect = approval::effect_text(&rule, false);
+            let effect = approval::effect_text(&rule, Wish::AsDrafted);
             print!("accepted {id}: {} is active and {effect}", dir.display());
             match rule.check {
                 Check::Steer(_) => println!(),
@@ -1896,8 +1919,9 @@ fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Resul
     Ok(())
 }
 
-/// Asks whether a waiting rule that can refuse a command should; no question for any other rule.
-fn asks_to_block(row: &ProposalRow) -> Result<bool> {
+/// Asks whether a waiting command rule should block or remind; Enter keeps what it was
+/// drafted as. No question for any other rule.
+fn asked_wish(row: &ProposalRow) -> Result<Wish> {
     use std::io::Write;
 
     let Some(dir) = row
@@ -1905,22 +1929,33 @@ fn asks_to_block(row: &ProposalRow) -> Result<bool> {
         .as_deref()
         .filter(|_| row.state == State::Waiting && row.kind == Kind::Proposal)
     else {
-        return Ok(false);
+        return Ok(Wish::AsDrafted);
     };
     let rule = rule::load_rule(dir)?;
-    if !rule.may_block() {
-        return Ok(false);
+    let Check::Steer(steer) = &rule.check else {
+        return Ok(Wish::AsDrafted);
+    };
+    if !matches!(steer.trigger, Trigger::Tool { .. }) {
+        return Ok(Wish::AsDrafted);
     }
+    let choice = match rule.may_block() {
+        true => "block/REMIND",
+        false => "BLOCK/remind",
+    };
     println!("{}: {}", rule.id, rule.description);
-    print!("Block the command, or only remind the agent? [block/REMIND] ");
+    println!("effect: {}", approval::effect_text(&rule, Wish::AsDrafted));
+    print!("Block the command, or only remind the agent? [{choice}] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin()
         .read_line(&mut answer)
         .context("reading the answer")?;
     match answer.trim().to_lowercase().as_str() {
-        "block" | "b" => Ok(true),
-        "remind" | "r" | "" => Ok(false),
+        "" => Ok(Wish::AsDrafted),
+        "block" | "b" if rule.may_block() => Ok(Wish::Block),
+        "block" | "b" => Ok(Wish::AsDrafted),
+        "remind" | "r" if rule.may_block() => Ok(Wish::AsDrafted),
+        "remind" | "r" => Ok(Wish::Remind),
         other => anyhow::bail!("`{other}` is neither block nor remind; the rule is not active"),
     }
 }
@@ -1952,7 +1987,16 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let result = match action {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
         ProposalsAction::Show { id } => show_proposal(&store, &inputs, &id),
-        ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
+        ProposalsAction::Accept { id, deny, remind } => {
+            let wish = match (deny, remind) {
+                (true, _) => Wish::Block,
+                (_, true) => Wish::Remind,
+                _ => Wish::AsDrafted,
+            };
+            run_accept(&store, &inputs, &id, wish)
+        }
+        ProposalsAction::Snooze { id } => proposals::snooze(&store, &id)
+            .map(|()| println!("{id} stays in the list; nothing mentions it any more")),
         ProposalsAction::Linter { id } => run_linter_setting(&store, &inputs, &id),
         ProposalsAction::Deliver { id, to, push, yes } => {
             run_deliver(&store, &inputs, &id, to, push, yes)
@@ -2170,9 +2214,11 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     };
     println!("{}", proposal_line(&row));
     if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
-        // As `draft` proposes it: with `--deny` where the rule can block.
-        let deny = rule::load_rule(dir).is_ok_and(|rule| rule.may_block());
-        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+        if let Ok(rule) = rule::load_rule(dir) {
+            let effect = approval::effect_text(&rule, Wish::AsDrafted);
+            println!("effect once accepted: {effect}");
+        }
+        if let Some(text) = approval::replaced(store, inputs, &row, Wish::AsDrafted)? {
             println!("{text}");
         }
     }
@@ -2297,9 +2343,12 @@ fn decided_line(decision: &Decision) -> String {
 }
 
 /// The proposals notice for the gate. It never fails the gate and never
-/// creates a store that does not exist yet.
+/// creates a store that does not exist yet. Claude Code heard of them at session start.
 fn proposals_notice(inputs: &Inputs) -> Option<String> {
-    proposals::notice_line(proposals::waiting_here(inputs).ok()?.len())
+    if inputs.vars.contains_key(CLAUDE_SHELL_VAR) {
+        return None;
+    }
+    proposals::notice_line(proposals::unsnoozed_here(inputs).ok()?.len())
 }
 
 fn run_evidence(action: EvidenceAction) -> Result<()> {

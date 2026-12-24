@@ -87,6 +87,7 @@ mod signal;
 mod signal_harness;
 mod sources;
 mod spellings;
+mod stated_rules;
 mod stats_cli;
 mod steer;
 mod steer_checkout;

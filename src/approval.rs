@@ -67,12 +67,36 @@ const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
 /// Files named in the question about a baseline.
 const BASELINE_FILES: usize = 20;
 
-/// What the hook showed the person: this rule, in these bytes, with or without
-/// `--deny`. Only the hash of the secret is stored.
+/// The effect a person asks for as they accept a rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Wish {
+    /// What the rule file says.
+    #[default]
+    AsDrafted,
+    /// `--deny`
+    Block,
+    /// `--remind`
+    Remind,
+}
+
+impl Wish {
+    /// Its flag of `proposals accept`, with a space before it.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Wish::AsDrafted => "",
+            Wish::Block => " --deny",
+            Wish::Remind => " --remind",
+        }
+    }
+}
+
+/// What the hook showed the person: this rule, in these bytes, with the effect
+/// they were told. Only the hash of the secret is stored.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Grant {
     dir_sha256: String,
-    deny: bool,
+    wish: Wish,
     ts: i64,
     secret_sha256: String,
     /// What the question said about the rule that a yes turns off or excepts.
@@ -159,7 +183,7 @@ pub fn review(
             .is_some_and(|mode| ASKING_MODES.contains(&mode));
     let secret = store.random_hex()?;
     let mut asked = false;
-    for (id, deny) in wanted {
+    for (id, wish) in wanted {
         let Some(row) = store.proposal(&id)? else {
             continue;
         };
@@ -167,17 +191,17 @@ pub fn review(
             continue;
         }
         if !asks {
-            decision.deny.push(refusal(&id, deny));
+            decision.deny.push(refusal(&id, wish));
             continue;
         }
         let Some(dir) = row.dir.as_deref() else {
             continue;
         };
-        let replaces = replaced(&store, inputs, &row, deny)?;
-        let shown = preview(&row, deny, replaces.as_deref())?;
+        let replaces = replaced(&store, inputs, &row, wish)?;
+        let shown = preview(&row, wish, replaces.as_deref())?;
         let grant = Grant {
             dir_sha256: proof::dir_hash(dir)?,
-            deny,
+            wish,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
             replaces,
@@ -193,7 +217,7 @@ pub fn review(
         }
         let grant = Grant {
             dir_sha256: bytes_of(change.dir.as_deref())?,
-            deny: false,
+            wish: Wish::AsDrafted,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
             replaces: Some(change.shown.clone()),
@@ -215,7 +239,7 @@ pub fn review(
 pub fn require(
     inputs: &Inputs,
     row: &ProposalRow,
-    deny: bool,
+    wish: Wish,
     replaces: Option<&str>,
     terminal: bool,
     now: i64,
@@ -224,11 +248,11 @@ pub fn require(
         return Ok(());
     };
     if let Some(dir) = row.dir.as_deref() {
-        if granted(inputs, &row.cluster, Some(dir), deny, replaces, now)? {
+        if granted(inputs, &row.cluster, Some(dir), wish, replaces, now)? {
             return Ok(());
         }
     }
-    bail!("{why}. {}", refusal(&row.cluster, deny))
+    bail!("{why}. {}", refusal(&row.cluster, wish))
 }
 
 /// [`require`] for a [`Change`].
@@ -241,7 +265,7 @@ pub fn require_change(inputs: &Inputs, change: &Change, terminal: bool, now: i64
         inputs,
         &change.key,
         change.dir.as_deref(),
-        false,
+        Wish::AsDrafted,
         shown,
         now,
     )? {
@@ -255,7 +279,7 @@ fn granted(
     inputs: &Inputs,
     key: &str,
     dir: Option<&Path>,
-    deny: bool,
+    wish: Wish,
     replaces: Option<&str>,
     now: i64,
 ) -> Result<bool> {
@@ -271,7 +295,7 @@ fn granted(
     let file = grant_path(&path, key);
     std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
     let fresh = (0..=GRANT_TTL_MS).contains(&(now - grant.ts));
-    let same = grant.deny == deny && grant.replaces.as_deref() == replaces;
+    let same = grant.wish == wish && grant.replaces.as_deref() == replaces;
     Ok(fresh && same && grant.dir_sha256 == bytes_of(dir)?)
 }
 
@@ -285,7 +309,7 @@ impl Change {
         let mut lines = vec![
             format!("Turn this rule off ({})?", off.verb()),
             format!("{}: {}", rule.id, one_line(&rule.rule.description)),
-            format!("it now {}", effect_text(&rule.rule, false)),
+            format!("it now {}", effect_text(&rule.rule, Wish::AsDrafted)),
             looks_for(&rule.rule)?,
         ];
         lines.extend(no_longer_caught(&rule.rule)?);
@@ -320,7 +344,7 @@ impl Change {
     pub fn exempt(repo: &Path, rule: &Resolved, exception: &Exception) -> Result<Change> {
         // The yes covers the shown text, so hook and command must spell the path alike.
         let repo = canonical(repo)?;
-        let effect = effect_text(&rule.rule, false);
+        let effect = effect_text(&rule.rule, Wish::AsDrafted);
         let mut lines = vec![
             "Let this rule's findings through (exception)?".to_owned(),
             format!("{}: {}", rule.id, one_line(&rule.rule.description)),
@@ -553,25 +577,34 @@ pub fn no_person(inputs: &Inputs, terminal: bool) -> Option<String> {
     }
 }
 
-/// What `rule` does once active, with or without `--deny`; it starts with the `Effect` word.
-pub fn effect_text(rule: &Rule, deny: bool) -> &'static str {
-    match (&rule.check, rule.effect()) {
-        (Check::Steer(_), Effect::Reminds) if !deny => "reminds the agent, blocks nothing",
-        (Check::Steer(_), _) => "blocks the agent's command",
-        (_, Effect::Warns) => "warns about new hits in the agent and at git push, blocks nothing",
-        _ => "blocks new hits in the agent and at git push",
+/// What `rule` does once a person accepts it with `wish`; it starts with the `Effect` word.
+pub fn effect_text(rule: &Rule, wish: Wish) -> &'static str {
+    let steer = matches!(rule.check, Check::Steer(_));
+    let effect = match wish {
+        Wish::AsDrafted => rule.effect(),
+        Wish::Block => Effect::Blocks,
+        Wish::Remind if steer => Effect::Reminds,
+        Wish::Remind => Effect::Warns,
+    };
+    match (steer, effect) {
+        (true, Effect::Blocks) => "blocks the agent's command",
+        (true, _) => "reminds the agent, blocks nothing",
+        (false, Effect::Warns) => {
+            "warns about new hits in the agent and at git push, blocks nothing"
+        }
+        (false, _) => "blocks new hits in the agent and at git push",
     }
 }
 
 /// What a person needs to judge a rule: its sentence, its two examples and
 /// what it already finds here, and what [`replaced`] says.
-pub fn preview(row: &ProposalRow, deny: bool, replaces: Option<&str>) -> Result<String> {
+pub fn preview(row: &ProposalRow, wish: Wish, replaces: Option<&str>) -> Result<String> {
     let dir = row
         .dir
         .as_deref()
         .context("the proposal names no rule directory")?;
     let rule = rule::load_rule(dir)?;
-    let effect = effect_text(&rule, deny);
+    let effect = effect_text(&rule, wish);
     let mut lines = vec![
         format!("{}: {}", rule.id, one_line(&rule.description)),
         format!("effect: {effect}"),
@@ -619,7 +652,7 @@ pub fn replaced(
     store: &Store,
     inputs: &Inputs,
     row: &ProposalRow,
-    deny: bool,
+    wish: Wish,
 ) -> Result<Option<String>> {
     let (Some(id), Some(dir)) = (store.replaces(&row.cluster)?, row.dir.as_deref()) else {
         return Ok(None);
@@ -636,7 +669,7 @@ pub fn replaced(
     let old = old.rule;
     let old_dir = dir_of(&old)?;
     let new = rule::load_rule(dir)?;
-    let (before, after) = (effect_text(&old, false), effect_text(&new, deny));
+    let (before, after) = (effect_text(&old, Wish::AsDrafted), effect_text(&new, wish));
     let mut lines = vec![
         format!("replaces: {id}, which is retired on your yes"),
         // First, so that no text of a rule comes before it.
@@ -723,11 +756,11 @@ fn looks_for(rule: &Rule) -> Result<String> {
     Ok(lines.join("\n  "))
 }
 
-/// The id and `--deny` flag of each `oncebitten proposals accept` in `command`.
-fn accepts(command: &str) -> Vec<(String, bool)> {
+/// The id and wished effect of each `oncebitten proposals accept` in `command`.
+fn accepts(command: &str) -> Vec<(String, Wish)> {
     let pattern = Regex::new(ACCEPT_PATTERN).expect("the pattern is a constant");
     let line = shell::parse(command);
-    let mut found: Vec<(String, bool)> = Vec::new();
+    let mut found: Vec<(String, Wish)> = Vec::new();
     for text in line.commands.iter().chain(&line.opaque) {
         let Some(args) = pattern.captures(text).and_then(|found| found.get(1)) else {
             continue;
@@ -737,18 +770,20 @@ fn accepts(command: &str) -> Vec<(String, bool)> {
                 .split_whitespace()
                 .map(|word| word.trim_matches(['"', '\'']))
         };
-        let deny = words().any(|word| word == "--deny");
+        let given = |wish: &Wish| words().any(|word| word == wish.flag().trim_start());
+        let wish = [Wish::Block, Wish::Remind].into_iter().find(given);
+        let wish = wish.unwrap_or_default();
         for id in words().filter(|word| !word.starts_with('-')) {
             if !found.iter().any(|(known, _)| known == id) {
-                found.push((id.to_owned(), deny));
+                found.push((id.to_owned(), wish));
             }
         }
     }
     found
 }
 
-fn refusal(id: &str, deny: bool) -> String {
-    let flag = if deny { " --deny" } else { "" };
+fn refusal(id: &str, wish: Wish) -> String {
+    let flag = wish.flag();
     let name = hooks::command_name();
     format!(
         "Only a person can turn a rule on. Show the user the rule ({name} proposals show {id}) \

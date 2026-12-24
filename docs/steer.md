@@ -188,7 +188,7 @@ A steer rule's fixtures are recorded events in the normalized shape:
 
 ## Drafted by triage
 
-Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "inform"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). Triage proves the draft with the matcher when it queues it. `oncebitten proposals accept <id> --deny` changes the action to `deny` and re-proves the rule; for a rule accepted without `--deny`, `oncebitten rules promote <id>` does the same. See [proposals.md](proposals.md#steer-drafts).
+Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "deny"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). Triage proves the draft with the matcher when it queues it. The draft blocks nothing until you accept it. `oncebitten proposals accept <id>` makes it block; with `--remind` it only reminds the agent, and `oncebitten rules promote <id>` makes such a rule block later. See [proposals.md](proposals.md#steer-drafts).
 
 For agent behaviour that no command and no check on changed files catches, triage drafts a prompt rule with `at = "stop"` and `action = "inform"`. The model writes the prompt regex, the message and the prompt-event fixtures; triage accepts the draft only when the regex matches `bad`, misses `fixed` and every corpus prompt, and does not match the empty string. `accept --deny` refuses such a rule. See [proposals.md](proposals.md#prompt-steer-drafts).
 
@@ -215,7 +215,7 @@ When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Clau
 On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`. When any wait, it prints:
 
 ```json
-{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: accept makes the host ask them, or names the command for their own terminal. Ids: <id>, <id>"}}
+{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: accept makes the host ask them, or names the command for their own terminal. Bring this up once, not again in this session. If they want to leave it, run `oncebitten proposals snooze <id>` and never mention that rule again. Ids: <id>, <id>"}}
 ```
 
 When a rule or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
@@ -224,7 +224,7 @@ When a rule or an example id was skipped, or no rule can run, the hook adds one 
 {"systemMessage": "oncebitten 0.8.3: no rule runs in this repository: parsing <path>/.oncebitten/config.toml: TOML parse error at line 1, column 7. Run `oncebitten doctor`."}
 ```
 
-Findings do not count. With no waiting proposal and every rule loaded, the hook prints nothing; it never creates the store. The host sends `SessionStart` on startup, resume, clear and compaction, and the notice repeats on each. It works on claude and codex. See [proposals.md](proposals.md#session-start-notice).
+Findings do not count. With no waiting proposal and every rule loaded, the hook prints nothing; it never creates the store. The host sends `SessionStart` on startup, resume, clear and compaction, but the notice names each proposal once per session, and never after `oncebitten proposals snooze <id>`. It works on claude and codex. See [proposals.md](proposals.md#session-start-notice).
 
 ## Hosts
 

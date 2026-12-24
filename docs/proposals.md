@@ -153,7 +153,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
 - A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
-- Every steer draft writes `action = "inform"`. The draft has no `action` key, so a model request for `deny` fails to parse. Use `accept --deny` to upgrade a command steer.
+- A command steer is drafted with `action = "deny"`: the draft, `proposals show` and the approval question all say it blocks, and a plain `accept` turns that on. A draft itself blocks nothing. The draft has no `action` key, so a model cannot choose it. `accept --remind` turns the rule on as a reminder.
 
 ### Prompt steer drafts
 
@@ -185,7 +185,8 @@ A steer draft with `prompt` set triggers on the user's prompt and speaks when th
 ```
 oncebitten proposals list [--all] [--held]
 oncebitten proposals show <cluster-id>
-oncebitten proposals accept <cluster-id> [--deny]
+oncebitten proposals accept <cluster-id> [--deny | --remind]
+oncebitten proposals snooze <cluster-id>
 oncebitten proposals linter <cluster-id>
 oncebitten proposals reject <cluster-id> --reason <text>
 oncebitten proposals reject <cluster-id> --duplicate-of <other-cluster-id>
@@ -198,9 +199,11 @@ Proposals are keyed by their evidence cluster id.
 - `show` adds the existing hits with up to three sample lines (`path:line: text`), `existing hits: N hits in M files (cited by suggest)` for a suggested convention's checked violations, or `existing hits: not measured` with the reason for the engine, then the rule directory and the text of its files (`rule.toml` and the check file; not fixtures or proof records), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
 - `accept` flips `status = "proposed"` to `status = "active"` only when the rule has a valid proof, or is a native-linter rule, which replay exempts from proofs as the gate does. Otherwise it exits 2 with the reason: no proof, a stale proof, or a finding. It refuses every judge rule until the rule passes its precision gate (roadmap step 16); [review-comments.md](review-comments.md) drafts such rules. A project draft is committed with its `proof.json`; a local draft is gitignored, so share it with `oncebitten proposals deliver`. On activation, `accept` also writes, in the proposal's own repo whatever the cwd, one baseline entry per existing hit of that rule (in `.oncebitten/baseline.local.json` as `local/<id>` for a local rule, else in `.oncebitten/baseline.json`), and keeps the entries of other rules. Later commits that touch those lines pass the gate; a new hit fails it.
 - `accept` needs a person; see [Who can accept](#who-can-accept).
-- `accept` ends by saying what the rule now does: it `blocks`, `warns` or `reminds`, the word `rules list` and `doctor` print too. For a rule that warns, or reminds about a command, it also prints the command that makes it block: `oncebitten rules promote <id>`.
-- Without `--deny`, `accept` in your own terminal asks about a steer proposal that reminds about a command: `Block the command, or only remind the agent? [block/REMIND]`. It takes `block`, `b`, `remind` or `r`; Enter keeps the reminder, and any other answer exits 2 and leaves the proposal waiting. An agent, or an input that is no terminal, gets no question and the reminder.
-- `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
+- `accept` ends by saying what the rule now does: it `blocks`, `warns` or `reminds`, the word `rules list` and `doctor` print too. `show` prints the same words before you decide, as `effect once accepted: ...`. For a rule that warns, or reminds about a command, it also prints the command that makes it block: `oncebitten rules promote <id>`.
+- Without `--deny` or `--remind`, `accept` turns on the effect that the draft shows. In your own terminal it first asks about a command steer: `Block the command, or only remind the agent? [BLOCK/remind]`. It takes `block`, `b`, `remind` or `r`; Enter takes the one in capitals, which is the drafted effect, and any other answer exits 2 and leaves the proposal waiting. An agent, or an input that is no terminal, gets no question.
+- `accept --remind` turns the rule on without blocking: a command steer gets `action = "inform"`, any other rule `mode = "warn"`. The rule is proven again with that setting.
+- `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. Only a draft with `action = "inform"`, such as one queued before 0.12.0, needs it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
+- `snooze` stops every mention of a waiting proposal, at session start and at push. The proposal still waits: `list` shows it, and `accept` and `reject` work. An agent may run it.
 - `reject` records the rejection in the evidence store (as `evidence reject` does) and removes the rule directory if it is still proposed. The cluster is never proposed again.
 - `reject --duplicate-of <other>` rejects the cluster as a duplicate of `<other>`, which must be a queued or rejected proposal, not a finding, other than the cluster itself. It rejects the cluster with the reason `duplicate of <other>`, then stores the link in the `duplicate_of` column; a failed reject stores no link. It never merges or drops another proposal.
 - `accept` and `reject` delete the cluster's captured events and keep one provenance record: outcome, rule, reason, occurrence and session counts, first and last seen, decision time. The `rejections` table, not the events, keeps a rejected cluster from returning.
@@ -212,7 +215,7 @@ Exit 0 on success, 2 on any error.
 An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)), or write a linter setting with `proposals linter`. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
-- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.
+- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, and the effect shown: a yes to a reminder does not turn on a block, nor the reverse. It expires after an hour.
 
 The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
 
@@ -236,11 +239,11 @@ A match is shown as `possible duplicate of <id> (<reason>)` in `proposals list`,
 2 rule proposals waiting: oncebitten proposals list
 ```
 
-The notice never changes the gate's exit code, and the gate never creates the evidence store.
+The notice leaves out snoozed proposals, and prints nothing in a shell that Claude Code runs (`CLAUDECODE` set): there the session-start notice has said it. It never changes the gate's exit code, and the gate never creates the evidence store.
 
 ## Session-start notice
 
-On claude and codex the steer hook answers `SessionStart` with the count and ids of the rule proposals waiting for the session's repository, and tells the agent to show each to the user, ask whether to accept or reject it, and run `proposals accept` or `proposals reject`. Findings do not count. The hook prints nothing when no proposal waits, and never creates the evidence store. `oncebitten hooks install` and the claude and codex plugins install it. See [steer.md](steer.md#session-start-notice).
+On claude and codex the steer hook answers `SessionStart` with the count and ids of the rule proposals waiting for the session's repository, and tells the agent to show each to the user, ask whether to accept or reject it, and run `proposals accept` or `proposals reject`. Findings do not count. The hook prints nothing when no proposal waits, and never creates the evidence store. It names a proposal once per session, so a resume or a compaction does not repeat it, and never after `proposals snooze <id>`. A proposal that appears during a session is first named when a session next starts or resumes. `oncebitten hooks install` and the claude and codex plugins install it. See [steer.md](steer.md#session-start-notice).
 
 ## Background triage
 

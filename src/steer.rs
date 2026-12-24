@@ -537,7 +537,7 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         if let Some(input) = host::normalize_boundary(payload)? {
             let inputs = at_cwd(inputs, input.cwd.as_deref());
             return match input.boundary {
-                Boundary::SessionStart => session_start(&inputs),
+                Boundary::SessionStart => session_start(host, &inputs, input.session.as_deref()),
                 Boundary::Stop { continued } => stop(&inputs, input.session.as_deref(), continued),
             };
         }
@@ -617,12 +617,14 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
     Ok(render_stop(due))
 }
 
-fn session_start(inputs: &Inputs) -> Result<Option<String>> {
+fn session_start(host: Host, inputs: &Inputs, session: Option<&str>) -> Result<Option<String>> {
     let mut output = Map::new();
     if let Some(problem) = load_problem(inputs) {
         output.insert("systemMessage".into(), json!(problem));
     }
-    match proposals::waiting_here(inputs) {
+    // A resumed or compacted session starts again under the same id.
+    let session = session.map(|id| format!("{host:?}:{id}"));
+    match proposals::to_mention(inputs, session.as_deref()) {
         Ok(waiting) if waiting.is_empty() => {}
         Ok(waiting) => {
             output.insert(
@@ -667,7 +669,9 @@ fn waiting_notice(waiting: &[ProposalRow]) -> String {
          show each with `{name} proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `{name} proposals accept <id>` or \
          `{name} proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
-         accept makes the host ask them, or names the command for their own terminal. Ids: {}",
+         accept makes the host ask them, or names the command for their own terminal. \
+         Bring this up once, not again in this session. If they want to leave it, run \
+         `{name} proposals snooze <id>` and never mention that rule again. Ids: {}",
         ids.len(),
         ids.join(", ")
     )

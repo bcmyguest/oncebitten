@@ -57,6 +57,7 @@ pub mod signal;
 pub mod sources;
 pub mod spellings;
 pub mod starter;
+pub mod stated;
 pub mod stats;
 pub mod steer;
 pub mod store;

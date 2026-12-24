@@ -40,6 +40,10 @@ const FIX_RUNS: &str = "CREATE TABLE IF NOT EXISTS fix_runs \
     (source TEXT PRIMARY KEY, ts INTEGER NOT NULL, merged_ms INTEGER NOT NULL, pr INTEGER NOT NULL);";
 const REPLACEMENTS: &str = "CREATE TABLE IF NOT EXISTS replacements \
     (cluster TEXT PRIMARY KEY, rule TEXT NOT NULL);";
+/// Waiting proposals an agent was told about, by session, and those a person said to leave.
+const MENTIONS: &str = "CREATE TABLE IF NOT EXISTS mentions \
+    (session TEXT NOT NULL, cluster TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY (session, cluster)); \
+    CREATE TABLE IF NOT EXISTS snoozed (cluster TEXT PRIMARY KEY);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -940,6 +944,42 @@ impl Store {
             .optional()?)
     }
 
+    /// Records that `session` hears of the proposal `cluster`; false when it already did.
+    pub fn mention(&self, session: &str, cluster: &str, ts: i64) -> Result<bool> {
+        self.conn.execute_batch(MENTIONS)?;
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO mentions (session, cluster, ts) VALUES (?1, ?2, ?3)",
+            params![session, cluster, ts],
+        )?;
+        Ok(added == 1)
+    }
+
+    pub fn snooze(&self, cluster: &str) -> Result<()> {
+        self.conn.execute_batch(MENTIONS)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO snoozed (cluster) VALUES (?1)",
+            [cluster],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a person said to leave the proposal `cluster`.
+    pub fn is_snoozed(&self, cluster: &str) -> Result<bool> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snoozed')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM snoozed WHERE cluster = ?1)",
+            [cluster],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn set_replaces(&self, cluster: &str, rule: Option<&str>) -> Result<()> {
         self.conn.execute_batch(REPLACEMENTS)?;
         self.conn
@@ -957,6 +997,7 @@ impl Store {
     /// those a waiting proposal names. Returns the number of events deleted.
     pub fn expire(&self, before: i64) -> Result<usize> {
         self.conn.execute_batch(EXPIRY_INDEXES)?;
+        self.conn.execute_batch(MENTIONS)?;
         let tx = self.conn.unchecked_transaction()?;
         let expired =
             format!("SELECT id FROM events WHERE ts < ?1 AND id NOT IN ({WAITING_EVENTS})");
@@ -969,6 +1010,7 @@ impl Store {
             [before],
         )?;
         tx.execute("DELETE FROM steer_pending WHERE ts < ?1", [before])?;
+        tx.execute("DELETE FROM mentions WHERE ts < ?1", [before])?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -1095,6 +1137,9 @@ impl Store {
             "DELETE FROM proposals WHERE cluster = ?1 AND state = ?2",
             params![cluster, State::Waiting.as_str()],
         )?;
+        self.conn.execute_batch(MENTIONS)?;
+        self.conn
+            .execute("DELETE FROM snoozed WHERE cluster = ?1", [cluster])?;
         Ok(())
     }
 

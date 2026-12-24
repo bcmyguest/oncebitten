@@ -15,6 +15,7 @@ use oncebitten::triage::verdict;
 use support::{both, code, stderr, stdout, Repo};
 
 const ANSWER: &str = r#"{"repeatable":true,"user_correction":false,"root_cause":"docs drift","proposed_fix_kind":"lint","generality":"project","draft":{"id":"docs-with-src","description":"a change under src needs a docs change","mode":"block","engine":"diff","when_changed":["src/**"],"require_changed":["docs/**"],"bad":{"name":"bad.diff","content":"src/lib.rs\n"},"fixed":{"name":"fixed.diff","content":"src/lib.rs\ndocs/a.md\n"},"corpus":[{"name":"readme.diff","content":"README.md\n"}],"rationale":"agents forgot docs twice"}}"#;
+const WAITS: &str = "1 rule proposal waiting";
 const NOTICE: &str = "1 rule proposal waiting: oncebitten proposals list";
 
 fn db(repo: &Repo) -> PathBuf {
@@ -156,6 +157,21 @@ fn the_gate_prints_the_notice_and_keeps_its_exit_code() {
         both(&after_push)
     );
     assert!(stderr(&after_pr).contains(NOTICE), "{}", both(&after_pr));
+}
+
+#[test]
+fn a_push_from_claude_or_after_a_snooze_says_nothing_of_a_waiting_proposal() {
+    let repo = committed_repo();
+    propose(&repo);
+    let push = |env: &[(&str, &str)]| stderr(&repo.run(&["gate", "pre-push"], env));
+    assert!(push(&[]).contains(WAITS), "{}", push(&[]));
+    assert!(!push(&[("CLAUDECODE", "1")]).contains(WAITS));
+
+    let listed = stdout(&repo.run(&["proposals", "list"], &[]));
+    let id = listed.split_whitespace().next().unwrap();
+    let snoozed = repo.run(&["proposals", "snooze", id], &[]);
+    assert_eq!(code(&snoozed), 0, "{}", both(&snoozed));
+    assert!(!push(&[]).contains(WAITS));
 }
 
 #[test]

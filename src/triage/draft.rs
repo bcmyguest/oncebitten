@@ -142,7 +142,7 @@ struct NeedsToml {
     model: &'static str,
 }
 
-/// A steer rule's `[steer]` table. A steer draft always informs.
+/// A steer rule's `[steer]` table. A command draft denies, a prompt draft can only inform.
 #[derive(Serialize)]
 struct SteerToml<'a> {
     action: &'a str,
@@ -176,7 +176,7 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     }
     if let Some(trigger) = &draft.trigger {
         return Some(SteerToml {
-            action: "inform",
+            action: "deny",
             at: None,
             message: draft.rationale.trim(),
             trigger: TriggerToml::Tool {
@@ -200,7 +200,7 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
         return None;
     };
     Some(SteerToml {
-        action: "inform",
+        action: "deny",
         at: None,
         message: draft.rationale.trim(),
         trigger: TriggerToml::Tool {
