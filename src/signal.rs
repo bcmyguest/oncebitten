@@ -130,7 +130,7 @@ const RELAY_TAGS: &[&str] = &[
 ];
 
 /// Prompt prefixes that mark a relayed frame when config names none.
-pub const DEFAULT_RELAY_MARKERS: &[&str] = &["[ai-collab]"];
+pub const DEFAULT_RELAY_MARKERS: &[&str] = &["[ai-collab]", "[temmo]"];
 
 /// Longest JSON escape a cut can split: a surrogate pair less its last digit.
 const MAX_CUT_ESCAPE: usize = 11;
@@ -196,6 +196,23 @@ pub fn is_relayed<M: AsRef<str>>(text: &str, markers: &[M]) -> bool {
             let marker = marker.as_ref().trim();
             !marker.is_empty() && start.starts_with(marker)
         })
+}
+
+/// `text` up to the first line that opens with one of `markers`: relays append
+/// their own lines to a prompt, and those are not the user's words.
+pub fn before_relay<'a, M: AsRef<str>>(text: &'a str, markers: &[M]) -> &'a str {
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        let marked = markers.iter().any(|marker| {
+            let marker = marker.as_ref().trim();
+            !marker.is_empty() && line.starts_with(marker)
+        });
+        if marked {
+            return text[..end].trim_end();
+        }
+        end += line.len();
+    }
+    text
 }
 
 /// The words a person wrote inside a relayed frame, one message per line; empty when there are none.
