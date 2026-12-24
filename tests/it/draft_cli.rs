@@ -533,13 +533,17 @@ fn paths_and_ignore_say_where_a_code_rule_looks() {
     let shown = stdout(&drafted);
     for part in [
         "tested: blocks",
-        "looks only in: lib/",
+        "looks only in: lib/**\nleaves out: lib/cli/**\n",
         "already here: 1 hit in 1 file\n  lib/a.js:1",
         "no-restricted-properties",
     ] {
         assert!(shown.contains(part), "no {part}: {shown}");
     }
     assert!(!shown.contains("check the path"), "{shown}");
+
+    let more = ["--pattern", "process.exit($$$)", "--paths", "."];
+    let shown = stdout(&repo.run(&[&EXIT[..], &more].concat(), &[]));
+    assert!(shown.contains("already here: 3 hits"), "{shown}");
 
     let more = ["--pattern", "process.exit($$$)", "--paths", "libb/**"];
     let shown = stdout(&repo.run(&[&EXIT[..], &more].concat(), &[]));

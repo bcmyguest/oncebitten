@@ -120,11 +120,18 @@ pub fn completed(language: &str, pattern: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut whole = Vec::new();
-    if pattern.starts_with('.') {
-        whole.push(format!("$VALUE{pattern}"));
-    }
-    if pattern.ends_with('(') {
-        whole.push(format!("{pattern}$$$ARGS)"));
+    let value = if pattern.starts_with('.') {
+        "$VALUE"
+    } else {
+        ""
+    };
+    let arguments = if pattern.ends_with('(') {
+        "$$$ARGS)"
+    } else {
+        ""
+    };
+    if !value.is_empty() || !arguments.is_empty() {
+        whole.push(format!("{value}{pattern}{arguments}"));
     }
     if is_python(language) && pattern.ends_with(':') {
         if pattern.starts_with("except") {

@@ -108,6 +108,7 @@ fn a_linter_setting_is_named_only_when_it_covers_the_pattern() {
 fn a_fragment_is_completed_and_whole_code_is_not() {
     assert_eq!(completed("rust", ".unwrap()"), ["$VALUE.unwrap()"]);
     assert_eq!(completed("python", "eval("), ["eval($$$ARGS)"]);
+    assert_eq!(completed("rust", ".expect("), ["$VALUE.expect($$$ARGS)"]);
     assert_eq!(
         completed("python", "if $X:"),
         ["if $X:\n    $$$BODY".to_owned()]

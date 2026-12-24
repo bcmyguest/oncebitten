@@ -300,9 +300,10 @@ fn scoped(repo: &Path, request: &Request) -> Request {
         };
         let given = given.trim_start_matches("./");
         let path = given.trim_end_matches('/');
-        match !path.is_empty() && repo.join(path).is_dir() {
-            true => format!("{path}/**"),
-            false => given.to_owned(),
+        match path {
+            "" | "." => "**".to_owned(),
+            _ if repo.join(path).is_dir() => format!("{path}/**"),
+            _ => given.to_owned(),
         }
     };
     let mut request = request.clone();
@@ -369,6 +370,10 @@ fn explain_pattern(request: &Request, draft: &Draft) -> Result<()> {
 /// What the person should know about a code pattern: where it looks, the
 /// imports it misses, and the linter setting that covers it.
 pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
+    let Some(repo) = config::repo_root(&inputs.cwd) else {
+        return Vec::new();
+    };
+    let request = &scoped(&repo, request);
     let Look::Pattern {
         language,
         pattern,
@@ -379,13 +384,13 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
         return Vec::new();
     };
     let import = pattern_advice::imported_name(language, pattern)
-        .and_then(|root| import_of(inputs, request, root));
+        .and_then(|root| import_of(inputs, &repo, request, root));
     let list = |label: &str, globs: &[String]| {
         (!globs.is_empty()).then(|| format!("{label}: {}", globs.join(", ")))
     };
     let misses = pattern_advice::imported_name(language, pattern)
         .and_then(|_| pattern_advice::misses(pattern, import.as_ref()));
-    let unused = (!paths.is_empty() && looks_nowhere(inputs, request) == Some(true))
+    let unused = (!paths.is_empty() && looks_nowhere(inputs, &repo, request) == Some(true))
         .then(|| format!("no tracked {language} file is there now; check the path"));
     [
         list("looks only in", paths),
@@ -400,25 +405,23 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
 }
 
 /// Whether the rule's globs admit no tracked file; `None` when that is unknown.
-fn looks_nowhere(inputs: &Inputs, request: &Request) -> Option<bool> {
-    let repo = config::repo_root(&inputs.cwd)?;
-    let draft = build(&scoped(&repo, request)).ok()?;
+fn looks_nowhere(inputs: &Inputs, repo: &Path, request: &Request) -> Option<bool> {
+    let draft = build(request).ok()?;
     let scanner = Scanner::new(draft.check.as_deref()?, "check.yml").ok()?;
-    let files = check::git_names(inputs, &repo, &["ls-files", "-z"]).ok()?;
+    let files = check::git_names(inputs, repo, &["ls-files", "-z"]).ok()?;
     Some(!files.iter().any(|file| scanner.applies(file)))
 }
 
 /// How the examples, or else the repository's Python files, import `root`.
-fn import_of(inputs: &Inputs, request: &Request, root: &str) -> Option<Import> {
+fn import_of(inputs: &Inputs, repo: &Path, request: &Request, root: &str) -> Option<Import> {
     let examples = [&request.bad, &request.fixed];
     let mut examples = examples.into_iter().chain(&request.clean);
     if let Some(import) = examples.find_map(|text| pattern_advice::import_of(root, text)) {
         return Some(import);
     }
-    let repo = config::repo_root(&inputs.cwd)?;
     let args = ["grep", "-lzwF", "-e", root, "--", "*.py"];
     // `git grep` exits 1 when no file matches.
-    let files = check::git_names(inputs, &repo, &args).unwrap_or_default();
+    let files = check::git_names(inputs, repo, &args).unwrap_or_default();
     let mut imports = files.iter().filter_map(|file| {
         let source = std::fs::read_to_string(repo.join(file)).ok()?;
         pattern_advice::import_of(root, &source)
@@ -550,7 +553,8 @@ fn test(draft: &Draft) -> Result<()> {
     let bad = shown(0, &draft.bad);
     if scanner.scan(&bad, &draft.bad.content).is_empty() {
         if !scanner.applies(&bad) && has_globs(&check, &bad)? {
-            let listed = check.contains(CORPUS_IN_SANDBOX) || !check.contains("\nfiles:");
+            let listed = check.contains(CORPUS_IN_SANDBOX)
+                || !check.lines().any(|line| line.starts_with("files:"));
             let fix = match listed {
                 true => "make --ignore or `ignores:` narrower, so that it does not match that path".to_owned(),
                 false => format!("add \"{CORPUS_IN_SANDBOX}/*\" to `files:` in the rule file, or check its `ignores:`"),
