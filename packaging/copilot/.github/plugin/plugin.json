@@ -1,6 +1,6 @@
 {
   "name": "oncebitten",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Records corrections and repeated mistakes to draft rules from. With the command line installed, `oncebitten setup` adds the hooks that refuse a command and check an edit.",
   "license": "Apache-2.0",
   "repository": "https://github.com/bcmyguest/oncebitten",
