@@ -1,7 +1,7 @@
 {
   "name": "oncebitten",
   "version": "0.8.3",
-  "description": "Records corrections and repeated mistakes to draft rules from. To run rules in the agent as well, install the command line and run `oncebitten setup`.",
+  "description": "Records corrections and repeated mistakes to draft rules from. With the command line installed, `oncebitten setup` adds the hooks that refuse a command and check an edit.",
   "license": "Apache-2.0",
   "repository": "https://github.com/bcmyguest/oncebitten",
   "hooks": "hooks/hooks.json"

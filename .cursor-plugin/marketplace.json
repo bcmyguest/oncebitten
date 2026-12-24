@@ -8,7 +8,7 @@
     {
       "name": "oncebitten",
       "source": "./packaging/cursor",
-      "description": "Records corrections and repeated mistakes to draft rules from. To run rules in the agent as well, install the command line and run `oncebitten setup`."
+      "description": "Records corrections and repeated mistakes to draft rules from. With the command line installed, `oncebitten setup` adds the hook for rules that refuse a command."
     }
   ]
 }
