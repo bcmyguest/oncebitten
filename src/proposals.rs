@@ -10,7 +10,7 @@ use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
-use crate::rule::{self, Check, Rule, Status, Trigger};
+use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
@@ -361,6 +361,13 @@ fn record_answer(
         && cluster.class != signal::SUGGESTION
     {
         steer_fixtures(store, &repo, cluster, &mut steered)?;
+    }
+    // A rule learned from a session has no track record, so it starts as a warning.
+    if steered.mode == Mode::Block
+        && steered.engine != Engine::Judge
+        && cluster.class != signal::SUGGESTION
+    {
+        steered.mode = Mode::Warn;
     }
     let draft = &steered;
     let existing = load_rules(inputs).context("the current rules do not load")?;

@@ -14,6 +14,7 @@ use crate::config::{self, Inputs};
 use crate::fires;
 use crate::host::{self, EditInput, Host};
 use crate::live::{self, Scanned};
+use crate::rule::Mode;
 
 /// How long the rules may run per hook call; rules not started by then are named as skipped.
 pub const BUDGET: Duration = Duration::from_secs(2);
@@ -96,6 +97,7 @@ pub fn report(
 
 fn render(scans: &[Scanned]) -> Option<Report> {
     let mut findings = Vec::new();
+    let mut warned = Vec::new();
     let mut failures = Vec::new();
     let mut skipped = Vec::new();
     for scanned in scans {
@@ -121,7 +123,11 @@ fn render(scans: &[Scanned]) -> Option<Report> {
                         {
                             lines.extend(extra.lines().map(|line| format!("  {line}")));
                         }
-                        findings.push(lines.join("\n"));
+                        let into = match resolved.rule.mode {
+                            Mode::Warn => &mut warned,
+                            Mode::Block | Mode::Steer => &mut findings,
+                        };
+                        into.push(lines.join("\n"));
                     }
                 }
                 Err(reason) => failures.push(format!(
@@ -134,7 +140,7 @@ fn render(scans: &[Scanned]) -> Option<Report> {
             skipped.push(format!("{} on {}", scanned.skipped.join(", "), scanned.rel));
         }
     }
-    if findings.is_empty() && failures.is_empty() && skipped.is_empty() {
+    if findings.is_empty() && warned.is_empty() && failures.is_empty() && skipped.is_empty() {
         return None;
     }
     let mut parts = Vec::new();
@@ -142,6 +148,12 @@ fn render(scans: &[Scanned]) -> Option<Report> {
         parts.push(format!(
             "oncebitten: the file you just wrote breaks project rules that fail the push gate. Fix each finding now:\n{}",
             findings.join("\n")
+        ));
+    }
+    if !warned.is_empty() {
+        parts.push(format!(
+            "oncebitten: rules on trial match the file you just wrote. They do not fail the push gate. Fix each finding that is right:\n{}",
+            warned.join("\n")
         ));
     }
     if !failures.is_empty() {

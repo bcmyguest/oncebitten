@@ -2,7 +2,7 @@
 
 ## Settled decisions
 - Rules come from two sources: mined (same mistake class >=2 times) and stated (user says always/never; anger, frustration, bug reports count). Triage proposes any rule-shaped statement; user rejects one-offs in PR review.
-- Rule modes: block (fails pre-push/CI) and steer (guidance injected at the relevant moment). Active once replay proof passes. No checklist mode: PR evidence (screenshot, diagram, test) is a block rule on the `diff` engine (`when_changed` globs require `require_changed` globs); items with no file to check become steer rules.
+- Rule modes: block (fails pre-push/CI), warn (prints at the same places and lets the push pass; drafted code rules start here until a person runs `rules promote`) and steer (guidance injected at the relevant moment). Active once replay proof passes. No checklist mode: PR evidence (screenshot, diagram, test) is a block rule on the `diff` engine (`when_changed` globs require `require_changed` globs); items with no file to check become steer rules.
 - Enforcement point is git (pre-push, PR creation, CI), not the agent: violations must not reach human review. Agent hooks only capture signals and steer.
 - Signals are free/deterministic (exit codes, test fail->pass, repeated failure, revert, correction lexicon). Model triage fires on those events mid-session (auto-mode-like side channel) and at pre-push/PR.
 - Triage model configurable `triage = "<host>:<agent>"` (claude:haiku, codex:<small>, pi:default, opencode:default) via headless CLI.
