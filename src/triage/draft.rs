@@ -394,6 +394,10 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
     } else if rest.len() > 1 && RUNNERS.contains(&(program.as_str(), rest[0])) {
         program = format!("{program} {}", rest.remove(0));
     }
+    let tool = |(name, sub): &(&str, &str)| program == format!("{name} {sub}");
+    if RUNNERS.iter().any(tool) {
+        rest.drain(..before_tool(&rest));
+    }
     let mut leading = None;
     let mut at = 0;
     while let Some(word) = rest.get(at).filter(|word| word.starts_with('-')) {
@@ -443,6 +447,16 @@ pub fn command_head(command: &str) -> Option<Head<'_>> {
         flag,
         leading: leading.is_some(),
     })
+}
+
+/// How many of a runner's `words` end its own options: `--yes --` in `npm exec --yes -- jest`.
+pub fn before_tool(words: &[&str]) -> usize {
+    let options = words.iter().take_while(|word| word.starts_with('-'));
+    let options = options.take_while(|word| **word != "--").count();
+    match words.get(options) {
+        Some(&"--") if words.len() > options + 1 => options + 1,
+        _ => 0,
+    }
 }
 
 /// Whether both commands run the same program and subcommand, after any

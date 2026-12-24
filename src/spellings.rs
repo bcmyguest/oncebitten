@@ -5,7 +5,7 @@ use regex::Regex;
 
 use crate::named;
 use crate::shell;
-use crate::triage::draft::command_head;
+use crate::triage::draft::{before_tool, command_head};
 
 /// Program options that take the next word as their value, per program.
 const VALUE_OPTIONS: &[(&str, &str)] = &[
@@ -995,7 +995,9 @@ fn after<'a>((program, word): &Form, bad: &[&'a str]) -> Option<Vec<&'a str>> {
             0 => given.rsplit('/').next() == Some(*wanted),
             _ => given == wanted,
         });
-    same.then(|| bad[wanted.len()..].to_vec())
+    let rest = &bad[wanted.len()..];
+    let own = if *word == ANY { before_tool(rest) } else { 0 };
+    same.then(|| rest[own..].to_vec())
 }
 
 fn join(program: &str, word: &str, rest: &[&str]) -> String {

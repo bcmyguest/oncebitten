@@ -865,6 +865,16 @@ fn a_program_behind_a_runner_is_part_of_the_rule() {
         ("npx eslint .", &["npx eslint src"], &["npx prettier ."]),
         ("npm run lint", &["npm run lint"], &["npm run build"]),
         (
+            "npm exec -- jest",
+            &["npm exec -- jest a", "npm exec jest", "npx jest"],
+            &["npm exec -- tsc", "npx tsc"],
+        ),
+        (
+            "npm exec --yes -- jest",
+            &["npm exec --yes -- jest a"],
+            &["npm exec --yes -- tsc"],
+        ),
+        (
             "python -m pytest",
             &["python -m pytest -q"],
             &["python -m mypy"],
@@ -906,6 +916,13 @@ fn a_sentence_about_the_whole_program_needs_no_flag_of_the_example() {
             "kill 1",
             &["kill -9 2"],
             &["kill 1"],
+        ),
+        (
+            "Never run pytest, -x hangs",
+            "pytest -x",
+            "uv run pytest",
+            &["pytest -x a"],
+            &["pytest"],
         ),
         (
             "Never run pytest -x",

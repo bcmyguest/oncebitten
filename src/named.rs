@@ -198,7 +198,14 @@ pub fn narrowed(sentence: &str, bad: &str, allowed: &[&str], typed: &str) -> Opt
 /// "Never run bare pytest", "Never use grep, use rg".
 pub fn whole_program(sentence: &str, bad: &str, allowed: &[&str]) -> Option<String> {
     let head = command_head(bad)?;
-    head.flag?;
+    let flag = head.flag?;
+    let said = sentence.split(|c: char| c.is_whitespace() || ",;:`\"'()".contains(c));
+    if said
+        .map(|word| word.trim_end_matches('.'))
+        .any(|word| word == flag)
+    {
+        return None;
+    }
     let name: Vec<&str> = head
         .program
         .split(' ')
