@@ -12,6 +12,7 @@ use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
+use oncebitten::draft_diff;
 use oncebitten::drafting::{self, Forms, Look};
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
@@ -337,6 +338,23 @@ enum DraftRule {
         /// Where the rule does not look: a directory or a glob from the repository root; repeatable
         #[arg(long, conflicts_with = "check")]
         ignore: Vec<String>,
+    },
+    /// Block a push that changes some files without another, such as code without its changelog; it makes the examples itself
+    Diff {
+        /// What a change needs: "Changing src/api/** needs a line in CHANGELOG.md"
+        sentence: String,
+        /// The files whose change needs another: a path, a directory or a glob from the repository root, such as `src/api/**`; repeatable
+        #[arg(long, required = true, value_name = "GLOB")]
+        changed: Vec<String>,
+        /// The file that must change too, in the same push; repeatable, and any one of them is enough
+        #[arg(long, required = true, value_name = "GLOB")]
+        needs: Vec<String>,
+        /// Rule name (default: from the sentence)
+        #[arg(long)]
+        id: Option<String>,
+        /// An active rule to change: it is retired when a person accepts this one
+        #[arg(long, value_name = "RULE")]
+        replaces: Option<String>,
     },
     /// Block a shell command the agent runs
     Command {
@@ -1104,7 +1122,24 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
 
 /// Tests and queues one hand-written rule, then prints it with the command that asks for the yes.
 fn run_draft(rule: DraftRule) -> Result<()> {
+    let inputs = Inputs::from_process()?;
     let (examples, look) = match rule {
+        DraftRule::Diff {
+            sentence,
+            changed,
+            needs,
+            id,
+            replaces,
+        } => {
+            let asked = draft_diff::Asked {
+                sentence,
+                changed,
+                needs,
+                id,
+                replaces,
+            };
+            return queue_draft(&inputs, &draft_diff::request(&inputs, asked)?);
+        }
         DraftRule::Code {
             examples,
             lang,
@@ -1157,7 +1192,6 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             (examples, look)
         }
     };
-    let blocks_command = matches!(look, Look::Command { .. });
     let request = drafting::Request {
         sentence: examples.sentence,
         look,
@@ -1168,24 +1202,29 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         replaces: examples.replaces,
         everywhere: examples.everywhere,
     };
-    let inputs = Inputs::from_process()?;
-    let store = open_store(&inputs)?;
+    queue_draft(&inputs, &request)
+}
+
+fn queue_draft(inputs: &Inputs, request: &drafting::Request) -> Result<()> {
+    let blocks_command = matches!(request.look, Look::Command { .. });
+    let store = open_store(inputs)?;
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
-    let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
+    let prove = |rule: &Rule| prove_rule(inputs, &checker, rule);
+    let queued = drafting::queue(&store, inputs, request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
+    let replaces = approval::replaced(&store, inputs, &row, blocks_command)?;
     println!(
         "{}",
-        approval::preview(&inputs, &row, blocks_command, replaces.as_deref())?
+        approval::preview(inputs, &row, blocks_command, replaces.as_deref())?
     );
     let flag = if blocks_command { " --deny" } else { "" };
-    let mut tried = drafting::code_notes(&inputs, &request);
+    let mut tried = drafting::code_notes(inputs, request);
+    tried.extend(draft_diff::notes(inputs, request));
     if let Some(dir) = &row.dir {
-        tried.extend(drafting::tried(&rule::load_rule(dir)?, &request));
+        tried.extend(drafting::tried(&rule::load_rule(dir)?, request));
     }
     if row.proven {
-        println!("{}", drafting::tested(&request));
+        println!("{}", drafting::tested(request));
         for line in &tried {
             println!("{line}");
         }
@@ -1203,11 +1242,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     }
     let name = hooks::command_name();
     println!("  {name} proposals accept {}{flag}", queued.proposal);
-    for line in drafting::offer_everywhere(&request) {
+    for line in drafting::offer_everywhere(request) {
         println!("{line}");
     }
     // A rule without a setting is an error there and no news here.
-    if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
+    if let Ok(Plan::Write(edit)) = linter_setting::plan(inputs, &row) {
         println!(
             "or write the linter's setting into {}, after a look at the change:",
             edit.file

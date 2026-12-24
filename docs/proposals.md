@@ -13,13 +13,18 @@ oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
+
+oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
+  --changed 'src/api/**' --needs CHANGELOG.md
 ```
+
+`draft diff` is there from 0.12.0.
 
 | Part | Meaning |
 |---|---|
 | the sentence | The rule's description, and what the agent reads when it is blocked |
-| `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
-| `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
+| `code` and `command`: `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
+| `code` and `command`: `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
 | `command --everywhere` | Apply the rule in every directory you work in, not in this repository only (from 0.12.0); see [Rules for every directory](rules.md#rules-for-every-directory). A draft without it says how to add it, and prints the whole command when your sentence sounds like all your projects |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
@@ -32,8 +37,36 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `command --exact` | Block only the program, subcommand and first flag of `--bad` (from 0.11.0) |
 | `command --piped-into <regex>` | Block the command only when its output is piped into a command the regex matches; `.` is any command (from 0.12.0). See [Pipes](#pipes) |
 | `command --wider` | Add the forms to a `--regex` of your own, and the forms that do less than `--bad` where the draft lists them as not blocked |
+| `diff --changed <glob>` | The files whose change needs another: a path, a directory or a glob from the repository root; repeatable |
+| `diff --needs <glob>` | The file that must change in the same push; repeatable, and any one of them is enough |
 
 The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued; its example files end in `.txt`, so your linters and tests skip them ([rules.md](rules.md)). The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
+
+### Changed A without B
+
+`draft diff` refuses a push that changes some files and not another. It makes the examples from your globs and the files git tracks:
+
+```text
+changing-src-api-needs-a-line: Changing src/api/** needs a line in CHANGELOG.md
+effect: blocks the push, and tells the agent after the edit
+matches: a change to src/api/** without one to CHANGELOG.md
+bad:
+  src/api/teams.js
+fixed:
+  src/api/teams.js
+  CHANGELOG.md
+tested: blocks a push that changes src/api/teams.js, lets it through with CHANGELOG.md
+also lets through: CHANGELOG.md alone, README.md alone
+2 tracked files match src/api/**
+it sees which files a push changes, not what changed in them: any edit of CHANGELOG.md is enough, in any commit of the push
+not active yet; show it to the user, and when they agree run:
+  oncebitten proposals accept 2b697bfcbe73
+```
+
+- It sees which files changed, not what changed in them. A space added to `CHANGELOG.md` passes.
+- A push is judged as a whole: the changelog may come in a later commit of the same push. On Claude Code, Codex, Copilot and pi the agent also hears of it after the edit, and can change the other file next.
+- The output counts the tracked files behind each `--changed`, and names a glob that matches none, which is often a typing error.
+- It refuses globs with which the rule could never block, such as `--needs '**'`.
 
 ### Forms a draft knows
 
@@ -128,7 +161,7 @@ A pattern matches the text of the code and does not follow imports, so oncebitte
 
 A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
-When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
+When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", or one that says a change needs another ("Changing the API needs a changelog line", "when the schema changes, docs/schema.md must change too"; from 0.12.0), the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
 
 ### Write the linter's own setting
 

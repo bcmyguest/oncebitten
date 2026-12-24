@@ -115,7 +115,32 @@ local/no-utcnow: mistake.py:3: Never use datetime.utcnow(), use datetime.now(UTC
 error: failed to push some refs
 ```
 
-The hit that was already there does not block you, until you [rename its file](docs/gate.md#baseline). Every refused push prints how to get past it. `git push --no-verify` skips this check; the [CI gate](docs/gate.md) does not depend on it. "Changed A without B" and rules that run a linter are [written by hand](docs/rules.md).
+The hit that was already there does not block you, until you [rename its file](docs/gate.md#baseline). Every refused push prints how to get past it. `git push --no-verify` skips this check; the [CI gate](docs/gate.md) does not depend on it. Rules that run a linter are [written by hand](docs/rules.md).
+
+## Changed A without B
+
+From 0.12.0, one sentence also makes a rule for files that must change together:
+
+> Changing src/api/** needs a line in CHANGELOG.md.
+
+```text
+changing-src-api-needs-a-line: Changing src/api/** needs a line in CHANGELOG.md
+effect: blocks the push, and tells the agent after the edit
+matches: a change to src/api/** without one to CHANGELOG.md
+bad:
+  src/api/teams.js
+fixed:
+  src/api/teams.js
+  CHANGELOG.md
+tested: blocks a push that changes src/api/teams.js, lets it through with CHANGELOG.md
+also lets through: CHANGELOG.md alone, README.md alone
+2 tracked files match src/api/**
+it sees which files a push changes, not what changed in them: any edit of CHANGELOG.md is enough, in any commit of the push
+not active yet; show it to the user, and when they agree run:
+  oncebitten proposals accept 2b697bfcbe73
+```
+
+It sees [which files changed, not what changed in them](docs/proposals.md#changed-a-without-b).
 
 ## Rules from your corrections
 
