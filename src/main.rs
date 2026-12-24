@@ -29,6 +29,7 @@ use oncebitten::host::{Host, ALL_HOSTS};
 use oncebitten::init;
 use oncebitten::learning;
 use oncebitten::lifecycle;
+use oncebitten::linter_setting::{self, Plan};
 use oncebitten::pipe;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
@@ -441,6 +442,9 @@ enum ProposalsAction {
         #[arg(long)]
         deny: bool,
     },
+    /// Write a code rule as a setting of the project's own linter: shows the change, asks,
+    /// then tests it with the linter and puts the file back if it fails
+    Linter { id: String },
     /// Reject a proposal; its cluster is never proposed again
     Reject {
         id: String,
@@ -1161,9 +1165,10 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         }
         println!("not active yet; show it to the user, and when they agree run:");
     } else {
-        let dir = row.dir.context("the draft names no rule directory")?;
+        let dir = row.dir.as_deref();
+        let dir = dir.context("the draft names no rule directory")?;
         let runtime = config::runtime_at(&inputs.vars, &inputs.cwd)?;
-        let fix = proposals::proof_fix(&rule::load_rule(&dir)?, &dir, runtime);
+        let fix = proposals::proof_fix(&rule::load_rule(dir)?, dir, runtime);
         println!("not ready, accept refuses it without a proof: {fix}");
         for line in &tried {
             println!("{line}");
@@ -1171,6 +1176,14 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         println!("then show it to the user, and when they agree run:");
     }
     println!("  oncebitten proposals accept {}{flag}", queued.proposal);
+    // A rule without a setting is an error there and no news here.
+    if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
+        println!(
+            "or write the linter's setting into {}, after a look at the change:",
+            edit.file
+        );
+        println!("  oncebitten proposals linter {}", queued.proposal);
+    }
     Ok(())
 }
 
@@ -1835,6 +1848,21 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     }
 }
 
+/// Writes a proposal's rule as a setting of the project's linter, after a person's yes.
+fn run_linter_setting(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
+    let lines = match linter_setting::plan(inputs, &proposals::find(store, id)?)? {
+        Plan::Paste(paste) => paste.lines(),
+        Plan::Write(edit) => {
+            person_agrees(inputs, &Change::configure(&edit, id)?, "Write it?")?;
+            edit.apply()?
+        }
+    };
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Result<()> {
     match result {
         Ok(None) => {}
@@ -1909,6 +1937,7 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
         ProposalsAction::Show { id } => show_proposal(&store, &inputs, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
+        ProposalsAction::Linter { id } => run_linter_setting(&store, &inputs, &id),
         ProposalsAction::Deliver { id, to, push, yes } => {
             run_deliver(&store, &inputs, &id, to, push, yes)
         }

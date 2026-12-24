@@ -2,6 +2,7 @@
 //! a fragment, the imports it misses, and the linter setting that covers it.
 
 use regex::Regex;
+use serde_json::{json, Value};
 
 /// A name, called or not, with arguments that match any call.
 const NAME: &str = r"^([A-Za-z_][\w.]*)(?:\(\s*(?:\$\$\$\w*)?\s*\))?$";
@@ -98,6 +99,25 @@ fn without_module(dotted: &str) -> Option<&str> {
     CLASSES.contains(&(class, module)).then_some(rest)
 }
 
+/// The import line that a snippet with the name of `pattern` needs.
+pub fn import_line(pattern: &str, import: Option<&Import>) -> Option<String> {
+    let dotted = name(pattern)?;
+    let (root, _) = dotted.split_once('.')?;
+    Some(match import? {
+        Import::From(module) if without_module(dotted).is_none() => {
+            format!("from {module} import {root}")
+        }
+        _ => format!("import {root}"),
+    })
+}
+
+/// The dotted name of `pattern`, when `code` holds it whole.
+pub fn named_in<'a>(pattern: &'a str, code: &str) -> Option<&'a str> {
+    let dotted = name(pattern)?;
+    let whole = Regex::new(&format!(r"(?:^|[^\w.]){}\b", regex::escape(dotted))).ok()?;
+    whole.is_match(code).then_some(dotted)
+}
+
 /// Which spellings the pattern misses. A pattern matches the text of a call and
 /// knows nothing of imports.
 pub fn misses(pattern: &str, import: Option<&Import>) -> Option<String> {
@@ -121,8 +141,104 @@ pub fn misses(pattern: &str, import: Option<&Import>) -> Option<String> {
     ))
 }
 
-/// The ruff or ESLint setting that covers the pattern.
+/// One setting of a linter that covers a pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Setting {
+    /// A ruff rule to select.
+    RuffRule(&'static str),
+    /// A full Python name for ruff's list of banned ones.
+    RuffBanned(String),
+    /// An ESLint rule without options.
+    EslintRule(&'static str),
+    /// An entry in the options of one of ESLint's `no-restricted-…` rules.
+    EslintRestricted {
+        rule: &'static str,
+        option: Vec<(&'static str, Value)>,
+    },
+}
+
+impl Setting {
+    pub fn tool(&self) -> &'static str {
+        match self {
+            Setting::RuffRule(_) | Setting::RuffBanned(_) => "ruff",
+            Setting::EslintRule(_) | Setting::EslintRestricted { .. } => "eslint",
+        }
+    }
+
+    pub fn rule(&self) -> &'static str {
+        match self {
+            Setting::RuffBanned(_) => "TID251",
+            Setting::RuffRule(rule)
+            | Setting::EslintRule(rule)
+            | Setting::EslintRestricted { rule, .. } => rule,
+        }
+    }
+
+    /// What the setting flags, where that can be more than the pattern matches.
+    pub fn reach(&self) -> Option<String> {
+        match self {
+            Setting::RuffBanned(name) => {
+                Some(format!("it flags every use of {name}, its import too"))
+            }
+            Setting::RuffRule(rule) | Setting::EslintRule(rule) => Some(format!(
+                "it flags everything that the linter's rule {rule} covers"
+            )),
+            Setting::EslintRestricted { option, .. } => match &option[..] {
+                [("object", object), ("property", property)] => Some(format!(
+                    "it flags every use of {}.{}, with any arguments or without a call",
+                    object.as_str()?,
+                    property.as_str()?
+                )),
+                [("name", module)] => Some(format!(
+                    "it flags every import and re-export from {}, whatever it takes",
+                    module.as_str()?
+                )),
+                [("name", module), ("importNames", names)] => Some(format!(
+                    "it flags every import and re-export of {} from {}, `import *` and lines that \
+                     take more names too",
+                    names.get(0)?.as_str()?,
+                    module.as_str()?
+                )),
+                _ => None,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Setting::RuffRule(rule) => write!(f, "ruff covers this too: select {rule}"),
+            Setting::RuffBanned(name) => write!(
+                f,
+                "ruff covers this too, under any imported name: select TID251 and set \
+                 lint.flake8-tidy-imports.banned-api.\"{name}\".msg"
+            ),
+            Setting::EslintRule(rule) => {
+                write!(f, "ESLint covers this too: \"{rule}\": \"error\"")
+            }
+            Setting::EslintRestricted { rule, option } => {
+                let pairs = option
+                    .iter()
+                    .map(|(key, value)| format!("\"{key}\": {value}"));
+                let pairs: Vec<String> = pairs.collect();
+                write!(
+                    f,
+                    "ESLint covers this too: \"{rule}\": [\"error\", {{{}}}]",
+                    pairs.join(", ")
+                )
+            }
+        }
+    }
+}
+
+/// What to tell a person about [`setting`].
 pub fn linter(language: &str, pattern: &str, import: Option<&Import>) -> Option<String> {
+    setting(language, pattern, import).map(|setting| setting.to_string())
+}
+
+/// The ruff or ESLint setting that covers the pattern.
+pub fn setting(language: &str, pattern: &str, import: Option<&Import>) -> Option<Setting> {
     let known = |rules: &[(&str, &'static str)], name: &str| {
         let found = rules.iter().find(|(known, _)| *known == name);
         found.map(|(_, rule)| *rule)
@@ -132,11 +248,11 @@ pub fn linter(language: &str, pattern: &str, import: Option<&Import>) -> Option<
             .ok()?
             .is_match(pattern)
         {
-            return Some("ruff covers this too: select E722".to_owned());
+            return Some(Setting::RuffRule("E722"));
         }
         let dotted = name(pattern)?;
         if let Some(rule) = known(RUFF, dotted) {
-            return Some(format!("ruff covers this too: select {rule}"));
+            return Some(Setting::RuffRule(rule));
         }
         let full = match import? {
             Import::Module => dotted.to_owned(),
@@ -144,28 +260,71 @@ pub fn linter(language: &str, pattern: &str, import: Option<&Import>) -> Option<
             Import::From(module) if module.starts_with('.') => return None,
             Import::From(module) => format!("{module}.{dotted}"),
         };
-        return dotted.contains('.').then(|| {
-            format!(
-                "ruff covers this too, under any imported name: select TID251 and set \
-                 lint.flake8-tidy-imports.banned-api.\"{full}\".msg"
-            )
-        });
+        return dotted.contains('.').then_some(Setting::RuffBanned(full));
     }
     if !["javascript", "js", "jsx", "typescript", "ts", "tsx"].contains(&&*language.to_lowercase())
     {
         return None;
     }
-    let dotted = name(pattern.trim_end_matches(';'))?;
-    if let Some(rule) = known(ESLINT, dotted) {
-        return Some(format!("ESLint covers this too: \"{rule}\": \"error\""));
+    let pattern = pattern.trim().trim_end_matches(';');
+    if let Some(option) = restricted_import(pattern) {
+        return Some(Setting::EslintRestricted {
+            rule: "no-restricted-imports",
+            option,
+        });
     }
-    let (object, property) = dotted.split_once('.')?;
-    (object != "this" && !property.contains('.')).then(|| {
-        format!(
-            "ESLint covers this too: \"no-restricted-properties\": [\"error\", \
-             {{\"object\": \"{object}\", \"property\": \"{property}\"}}]"
-        )
+    let syntax = |selector: String| Setting::EslintRestricted {
+        rule: "no-restricted-syntax",
+        option: vec![("selector", selector.into())],
+    };
+    if Regex::new(r"^\$\w+\s+as\s+any$").ok()?.is_match(pattern) {
+        return Some(syntax("TSAsExpression > TSAnyKeyword".to_owned()));
+    }
+    let (pattern, node) = match pattern.strip_prefix("new ") {
+        Some(made) => (made, "NewExpression"),
+        None => (pattern, "CallExpression"),
+    };
+    let dotted = name(pattern)?;
+    if let (Some(rule), "CallExpression") = (known(ESLINT, dotted), node) {
+        return Some(Setting::EslintRule(rule));
+    }
+    let Some((object, property)) = dotted.split_once('.') else {
+        // Any arguments, or the setting would flag calls that the pattern leaves alone.
+        return pattern
+            .contains("$$$")
+            .then(|| syntax(format!("{node}[callee.name='{dotted}']")));
+    };
+    let plain = node == "CallExpression" && object != "this" && !property.contains('.');
+    plain.then(|| Setting::EslintRestricted {
+        rule: "no-restricted-properties",
+        option: vec![("object", object.into()), ("property", property.into())],
     })
+}
+
+/// The `no-restricted-imports` entry for an import pattern: the whole module, or
+/// the one name that the pattern takes from it.
+fn restricted_import(pattern: &str) -> Option<Vec<(&'static str, Value)>> {
+    let import =
+        Regex::new(r#"^import\s+(?:(?P<what>.+?)\s+from\s+)?["'](?P<module>[^"'$]+)["']$"#).ok()?;
+    let found = import.captures(pattern)?;
+    let mut option = vec![("name", Value::from(&found["module"]))];
+    let Some(what) = found.name("what") else {
+        return Some(option);
+    };
+    let what = what.as_str();
+    let braced = what
+        .strip_prefix('{')
+        .and_then(|what| what.strip_suffix('}'));
+    let taken = braced.unwrap_or(what).trim();
+    if !Regex::new(r"^\$*\w+$").ok()?.is_match(taken) {
+        return None;
+    }
+    match braced {
+        Some(_) if taken.starts_with('$') => {}
+        Some(_) => option.push(("importNames", json!([taken]))),
+        None => option.push(("importNames", json!(["default"]))),
+    }
+    Some(option)
 }
 
 /// Whole statements that the fragment `pattern` may stand for, most likely first.
