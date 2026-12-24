@@ -677,6 +677,60 @@ fn deliver_pr_moves_a_local_rule_into_the_project_layer() {
     assert_eq!(entry.layer, oncebitten::registry::Layer::Project);
 }
 
+/// Hides `.oncebitten/` as setup does and returns the exclude file.
+fn hide(world: &World) -> PathBuf {
+    let path = world.repo().join(".git").join("info").join("exclude");
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    let text = oncebitten::init::excluded_by_setup(&current).unwrap();
+    oncebitten::init::write(&path, &text).unwrap();
+    assert_eq!(world.git(&world.repo(), &["status", "--porcelain"]), "");
+    path
+}
+
+#[test]
+fn deliver_pr_ends_the_exclude_line_setup_wrote() {
+    let world = World::new(true);
+    let exclude = hide(&world);
+    let cluster = world.propose();
+
+    world
+        .deliver(
+            &cluster.id,
+            Some(Target::Pr),
+            false,
+            &never,
+            &FakeForge::new("gh"),
+        )
+        .unwrap();
+
+    let files = world.git(&world.repo(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert!(files.contains("rule.toml"), "{files}");
+    let left = fs::read_to_string(exclude).unwrap();
+    assert!(!left.contains(".oncebitten/"), "{left}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_commit_puts_the_exclude_line_back() {
+    let world = World::new(true);
+    let exclude = hide(&world);
+    let hidden = fs::read_to_string(&exclude).unwrap();
+    let cluster = world.propose();
+    fail_commits(&world.repo());
+
+    world
+        .deliver(
+            &cluster.id,
+            Some(Target::Pr),
+            false,
+            &never,
+            &FakeForge::new("gh"),
+        )
+        .unwrap_err();
+
+    assert_eq!(fs::read_to_string(exclude).unwrap(), hidden);
+}
+
 #[test]
 fn deliver_to_rules_repo_copies_the_rule_and_keeps_the_local_copy() {
     let world = World::new(true);

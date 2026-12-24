@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Result};
 
 use crate::config::{self, Inputs};
+use crate::doctor::install_hint;
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
 use crate::needs;
-use crate::registry::Resolved;
+use crate::registry::{Layer, Resolved};
 use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
 use crate::sources::{git, git_bytes};
@@ -146,6 +147,61 @@ pub fn skipped_needs<'a>(rules: impl IntoIterator<Item = &'a Resolved>) -> Vec<S
             )
         })
         .collect()
+}
+
+/// How to get past a rule that could not run: what to repair, else how to turn it off.
+pub fn way_out(inputs: &Inputs, repo: &Path, resolved: &Resolved) -> String {
+    format!(
+        "{}; or a person may turn the rule off: {}",
+        repair(repo, resolved),
+        turn_off(inputs, resolved)
+    )
+}
+
+/// What makes a rule that could not run able to.
+pub fn repair(repo: &Path, resolved: &Resolved) -> String {
+    match &resolved.rule.check {
+        Check::Native { command } => command
+            .first()
+            .filter(|program| native::find_program(program, repo).is_err())
+            .map(|program| format!("get {program}: {}", install_hint(program))),
+        _ => None,
+    }
+    .unwrap_or_else(|| "repair what stopped it".to_owned())
+}
+
+/// The command or the config line that turns the rule off.
+pub fn turn_off(inputs: &Inputs, resolved: &Resolved) -> String {
+    let id = &resolved.id;
+    match &resolved.layer {
+        Layer::Local | Layer::Project => {
+            format!("oncebitten rules retire {id} --reason \"<why>\"")
+        }
+        Layer::Example => format!(
+            "delete \"{}\" from use_examples in {}",
+            resolved.rule.id,
+            listing_config(inputs, &resolved.rule.id)
+        ),
+        Layer::Source(name) => format!(
+            "add a project rule that sets overrides = \"{id}\", or retire it in the rules repo `{name}`"
+        ),
+    }
+}
+
+/// The config file that lists the example `id`.
+fn listing_config(inputs: &Inputs, id: &str) -> String {
+    let Ok(paths) = config::config_paths(inputs) else {
+        return "the config".to_owned();
+    };
+    let lists = |path: &PathBuf| {
+        std::fs::read_to_string(path).is_ok_and(|text| text.contains(&format!("\"{id}\"")))
+    };
+    paths
+        .project
+        .filter(lists)
+        .unwrap_or(paths.user)
+        .display()
+        .to_string()
 }
 
 /// 2 if a rule could not run, 1 if one fired, 0 otherwise. Rules in

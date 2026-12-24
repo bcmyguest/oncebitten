@@ -51,7 +51,8 @@ use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
 /// This preset checks the whole crate, so one old hit would refuse every push.
-const WHOLE_CRATE_PRESET: &str = "rust-no-unwrap";
+/// How long the exception a refused push suggests lasts.
+const EXCEPTION_DAYS: i64 = 30;
 const ANY_SENTENCE: &str = "\"Never use X, use Y\"";
 
 #[derive(Parser)]
@@ -205,8 +206,11 @@ enum Command {
         /// Where the hooks go
         #[arg(long, value_enum, default_value = "user")]
         scope: Scope,
-        /// Undo setup: take out its push hook, gate entry and agent hooks; rules, config and records stay
-        #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope"])]
+        /// Set the repository up for everybody: put the gate in the pre-commit config and let git show `.oncebitten/`
+        #[arg(long)]
+        share: bool,
+        /// Undo setup: take out its push hook, gate entry, agent hooks and the config it created; rules and records stay
+        #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope", "share"])]
         remove: bool,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
@@ -217,6 +221,9 @@ enum Command {
         /// Personal mode: add `.oncebitten/` to `.git/info/exclude` so the config stays out of git
         #[arg(long)]
         personal: bool,
+        /// Only this preset, of those that fit (repeatable; default: all of them)
+        #[arg(long = "preset")]
+        presets: Vec<String>,
         /// Print the plan and write nothing
         #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
@@ -655,11 +662,12 @@ fn main() -> Result<()> {
             hosts,
             review_agents,
             scope,
+            share,
             remove,
         } => match if remove {
             run_setup_remove(yes, dry_run)
         } else {
-            run_setup(yes, dry_run, &hosts, &review_agents, scope)
+            run_setup(yes, dry_run, &hosts, &review_agents, scope, share)
         } {
             Ok(code) => std::process::exit(code),
             Err(error) => {
@@ -670,8 +678,9 @@ fn main() -> Result<()> {
         Command::Init {
             yes,
             personal,
+            presets,
             dry_run,
-        } => run_init(yes, personal, dry_run),
+        } => run_init(yes, personal, &presets, dry_run),
         Command::Config { action } => run_config(action),
         Command::Hooks { action } => run_hooks(action),
         Command::Rules { action } => run_rules(action),
@@ -776,18 +785,32 @@ fn judge_eval(dir: &Path, backend: Option<&str>) -> Result<i32> {
     Ok(if passes { 0 } else { 1 })
 }
 
-fn run_init(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
-    if let Err(error) = init_repo(yes, personal, dry_run) {
+fn run_init(yes: bool, personal: bool, presets: &[String], dry_run: bool) -> Result<()> {
+    if let Err(error) = init_repo(yes, personal, presets, dry_run) {
         eprintln!("oncebitten init: {error:#}");
         std::process::exit(2);
     }
     Ok(())
 }
 
-fn init_repo(yes: bool, personal: bool, dry_run: bool) -> Result<()> {
+fn init_repo(yes: bool, personal: bool, presets: &[String], dry_run: bool) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let root = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
-    let (plan, config_path, config) = setup::plan_presets(&root, &[])?;
+    let fitting = init::plan(&root).presets;
+    if let Some(id) = presets
+        .iter()
+        .find(|id| fitting.iter().all(|preset| preset.id != id.as_str()))
+    {
+        anyhow::bail!(
+            "no preset `{id}` fits this repository; run oncebitten init --dry-run to see which do"
+        );
+    }
+    let leave_off: Vec<&str> = fitting
+        .iter()
+        .map(|preset| preset.id)
+        .filter(|id| !presets.is_empty() && !presets.iter().any(|wanted| wanted == id))
+        .collect();
+    let (plan, config_path, config) = setup::plan_presets(&root, &leave_off)?;
     if plan.tools.is_empty() {
         println!("detected: nothing");
     }
@@ -2389,6 +2412,7 @@ fn run_check(base: &str) -> Result<()> {
                 eprintln!("warning: {warning}");
             }
             let code = report_checks(&ran.checked, &ran.warn_only);
+            report_ways_out(&inputs, None, &ran.checked, &ran.warn_only);
             report_excepted(ran.excepted);
             code
         }
@@ -2459,6 +2483,9 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
                     serde_json::to_string_pretty(&gate_sarif::failure(stage, 2, &errors))?
                 ),
             }
+            if let (Stage::PrePush, Format::Text) = (stage, format) {
+                eprintln!("push refused: the gate could not run. Repair the error below; oncebitten doctor lists every problem and its fix.");
+            }
             exit_could_not_run(failure)
         }
     };
@@ -2487,6 +2514,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
     match format {
         Format::Text => {
             report_checks(&report.checked, &report.warn_only);
+            report_ways_out(inputs, Some(stage), &report.checked, &report.warn_only);
         }
         Format::Json => println!(
             "{}",
@@ -2755,6 +2783,63 @@ fn report_checks(checked: &[Checked], warn_only: &BTreeSet<String>) -> i32 {
     check::exit_code(checked, warn_only)
 }
 
+/// Says how to get past each block rule that stopped a push or a check. The
+/// author of a pull request cannot turn its rules off, so `pr` names the repair only.
+fn report_ways_out(
+    inputs: &Inputs,
+    stage: Option<Stage>,
+    checked: &[Checked],
+    warn_only: &BTreeSet<String>,
+) {
+    let stopped =
+        |item: &&Checked| !matches!(item.outcome, Outcome::Clean) && !warn_only.contains(&item.id);
+    if checked.iter().filter(stopped).count() == 0 {
+        return;
+    }
+    let (Some(repo), Ok((rules, _))) = (
+        config::repo_root(&inputs.cwd),
+        rules::load_skipping_broken(inputs),
+    ) else {
+        return;
+    };
+    for item in checked.iter().filter(stopped) {
+        let Some(resolved) = rules.iter().find(|resolved| resolved.id == item.id) else {
+            continue;
+        };
+        match (&item.outcome, stage) {
+            (Outcome::CouldNotRun(_), Some(Stage::Pr)) => {
+                eprintln!("to run {}: {}", item.id, check::repair(&repo, resolved))
+            }
+            (Outcome::CouldNotRun(_), _) => eprintln!(
+                "to get past {}: {}",
+                item.id,
+                check::way_out(inputs, &repo, resolved)
+            ),
+            (Outcome::Fired(findings), Some(Stage::PrePush)) => {
+                let path = findings
+                    .iter()
+                    .find_map(|finding| finding.path.as_deref())
+                    .map_or("**".to_owned(), |path| path.display().to_string());
+                // A person pastes this line into a shell.
+                let plain = |c: char| c.is_ascii_alphanumeric() || "*/._-".contains(c);
+                let path = match path.chars().all(plain) {
+                    true => path.as_str(),
+                    false => "<path>",
+                };
+                let expires =
+                    exceptions::today().saturating_add(jiff::Span::new().days(EXCEPTION_DAYS));
+                eprintln!(
+                    "to get past {}: fix the code; or, if the rule is wrong here, a person may except it: oncebitten exception add {} --paths '{}' --reason '<why>' --expires {expires}",
+                    item.id,
+                    item.id,
+                    path
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 fn exit_with(failure: Failure) -> ! {
     match failure {
         Failure::Invalid(errors) => {
@@ -2889,18 +2974,25 @@ struct RepoPlan {
     preset_ids: Vec<&'static str>,
     config_path: PathBuf,
     config: Option<(String, Vec<String>)>,
-    gate: ConfigStep,
+    /// `None` keeps the gate out of the files the team shares.
+    gate: Option<ConfigStep>,
     push: PushStep,
+    /// Setup's own push scripts that the shared config replaces.
+    replaced: Vec<PathBuf>,
+    /// The new text of `info/exclude`, and whether it hides `.oncebitten/`.
+    exclude: Option<(PathBuf, String, bool)>,
     review_agent: review_agent::Step,
     survey: Result<starter::Survey>,
-    /// A preset that fits but would refuse every push today.
-    left_off: Option<&'static str>,
+    /// Presets that fit but would refuse pushes today.
+    held: Vec<setup::Held>,
 }
 
 impl RepoPlan {
     fn changes(&self) -> bool {
         self.config.is_some()
-            || matches!(self.gate, ConfigStep::Write { .. })
+            || matches!(self.gate, Some(ConfigStep::Write { .. }))
+            || !self.replaced.is_empty()
+            || self.exclude.is_some()
             || matches!(self.push, PushStep::Run(_) | PushStep::Write { .. })
             || self.review_agent.changes()
     }
@@ -2986,6 +3078,7 @@ fn run_setup(
     names: &[String],
     review_agents: &[String],
     scope: Scope,
+    share: bool,
 ) -> Result<i32> {
     use std::io::IsTerminal;
 
@@ -3021,7 +3114,7 @@ fn run_setup(
         hosts.push((host, setup::plan_host(host, detected, &target)));
     }
     let mut repo = root
-        .map(|root| plan_repo(&inputs, root, review_agents))
+        .map(|root| plan_repo(&inputs, root, review_agents, share))
         .transpose()?;
     let changes = hosts.iter().any(|(_, plan)| {
         plan.as_ref()
@@ -3049,13 +3142,18 @@ fn run_setup(
         }
         i32::from(failed)
     };
+    let learning = learning(&inputs);
+    let print = |hosts: &[_], repo: Option<&RepoPlan>, applied: bool| {
+        print_setup(scope_name, hosts, repo, applied);
+        println!("{learning}");
+    };
     if !changes {
-        print_setup(scope_name, &hosts, repo.as_ref(), false);
+        print(&hosts, repo.as_ref(), false);
         println!("nothing to change: already set up");
         return Ok(finish(failed, repo.as_ref()));
     }
     if dry_run || !yes {
-        print_setup(scope_name, &hosts, repo.as_ref(), false);
+        print(&hosts, repo.as_ref(), false);
     }
     if dry_run {
         println!("dry run: nothing written");
@@ -3082,11 +3180,19 @@ fn run_setup(
         }
     }
     if let Some(repo) = &mut repo {
+        if let Some((path, text, _)) = &repo.exclude {
+            init::write(path, text)?;
+        }
+        let created =
+            !repo.config_path.exists() || setup::remove::created_by_setup(&inputs, &repo.root);
         if let Some((text, _)) = &repo.config {
             init::write(&repo.config_path, text)?;
         }
         repo.review_agent.apply(&repo.root)?;
-        if let ConfigStep::Write { path, text, .. } = &repo.gate {
+        if created && repo.config_path.exists() {
+            setup::remove::record_created(&repo.root)?;
+        }
+        if let Some(ConfigStep::Write { path, text, .. }) = &repo.gate {
             init::write(path, text)?;
         }
         if let PushStep::Run(command) = &repo.push {
@@ -3106,7 +3212,17 @@ fn run_setup(
             }
         }
     }
-    print_setup(scope_name, &hosts, repo.as_ref(), true);
+    if let Some(repo) = repo
+        .as_ref()
+        .filter(|repo| !matches!(repo.push, PushStep::Failed(_)))
+    {
+        // Only now: installing the runner's hook moved setup's own script aside.
+        for script in setup::replaced_by_config(&inputs, &repo.root, share)? {
+            std::fs::remove_file(&script)
+                .with_context(|| format!("cannot delete {}", script.display()))?;
+        }
+    }
+    print(&hosts, repo.as_ref(), true);
     Ok(finish(failed, repo.as_ref()))
 }
 
@@ -3134,30 +3250,65 @@ fn print_setup(
     }
 }
 
-fn plan_repo(inputs: &Inputs, root: PathBuf, review_agents: &[String]) -> Result<RepoPlan> {
-    let survey = starter::survey(inputs, &root, starter::TIME_LIMIT);
-    let leave_off: Vec<&'static str> = match &survey {
-        Ok(survey) if survey.hits(WHOLE_CRATE_PRESET).is_some() => vec![WHOLE_CRATE_PRESET],
-        _ => Vec::new(),
+/// What background learning costs the person, and how to stop it.
+fn learning(inputs: &Inputs) -> String {
+    let (Ok(loaded), Ok(paths)) = (config::load(inputs), config::config_paths(inputs)) else {
+        return "background learning: unknown; the config does not load, see oncebitten doctor"
+            .to_owned();
     };
+    let triage = loaded.config.triage;
+    if !triage.background || triage.max_per_day == 0 {
+        return "background learning: off".to_owned();
+    }
+    format!(
+        "background learning: when a mistake repeats, oncebitten runs your own agent ({}) in the background, on your account, up to {} times a day, to draft a rule\n  to turn it off, put this in {}:\n  [triage]\n  background = false",
+        String::from(triage.default),
+        triage.max_per_day,
+        paths.user.display()
+    )
+}
+
+fn plan_repo(
+    inputs: &Inputs,
+    root: PathBuf,
+    review_agents: &[String],
+    share: bool,
+) -> Result<RepoPlan> {
+    let survey = starter::survey(inputs, &root, starter::TIME_LIMIT);
+    let mut held = Vec::new();
+    for preset in init::plan(&root).presets {
+        let listed = setup::lists_preset(&root, preset.id);
+        held.extend(setup::try_preset(inputs, &root, preset.id, listed)?);
+    }
+    let leave_off: Vec<&str> = held.iter().map(|preset| preset.id).collect();
     let (plan, config_path, config) = setup::plan_presets(&root, &leave_off)?;
     let rev = format!("v{}", env!("CARGO_PKG_VERSION"));
     let gate = setup::plan_config(&root, setup::gate_hook_id(), &rev)?;
-    let push = setup::plan_push(inputs, &root)?;
-    let left_off = leave_off
-        .into_iter()
-        .find(|id| plan.presets.iter().all(|preset| preset.id != *id));
+    let shared = share || matches!(gate, ConfigStep::Present { .. });
+    let push = setup::plan_push(inputs, &root, share)?;
+    let replaced = setup::replaced_by_config(inputs, &root, share)?;
+    let path = init::exclude_path(inputs, &root)?;
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    let exclude = if share || init::project_dir_tracked(inputs, &root)? {
+        init::unexcluded(&current).map(|text| (path, text, false))
+    } else if shared {
+        None
+    } else {
+        init::excluded_by_setup(&current).map(|text| (path, text, true))
+    };
     let review_agent = review_agent::plan(inputs, &root, review_agents)?;
     Ok(RepoPlan {
         preset_ids: plan.presets.iter().map(|preset| preset.id).collect(),
         root,
         config_path,
         config,
-        gate,
+        gate: shared.then_some(gate),
         push,
+        replaced,
+        exclude,
         review_agent,
         survey,
-        left_off,
+        held,
     })
 }
 
@@ -3277,6 +3428,7 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             added.join(", "),
             repo.config_path.display()
         ),
+        (None, true) if !repo.held.is_empty() => {}
         (None, true) => {
             println!("  presets        no preset for a linter or tool fits this repository")
         }
@@ -3285,21 +3437,46 @@ fn print_repo(repo: &RepoPlan, applied: bool) {
             repo.preset_ids.join(", ")
         ),
     }
-    if let Some(id) = repo.left_off {
-        println!("  presets        left {id} off: it checks the whole crate, so the hits below would stop every push");
+    for setup::Held { id, why, next } in &repo.held {
+        let why = check::terminal_safe(why);
+        match repo.preset_ids.contains(id) {
+            true => println!("  presets        {id} is on and refuses pushes today: {why}; {next}, or turn it off: delete \"{id}\" from use_examples in {}", repo.config_path.display()),
+            false => println!("  presets        left {id} off: {why}; to turn it on, {next}"),
+        }
     }
-    match &repo.gate {
-        ConfigStep::Present { path, id } => {
+    match &repo.exclude {
+        Some((path, _, true)) => println!(
+            "  git status     {} .oncebitten/ in {}; oncebitten setup --share shows it again",
+            if applied { "hid" } else { "would hide" },
+            path.display()
+        ),
+        Some((path, _, false)) => println!(
+            "  git status     {} .oncebitten/ again: its line in {} goes",
+            if applied { "shows" } else { "would show" },
+            path.display()
+        ),
+        None => {}
+    }
+    match repo.gate.as_ref() {
+        None => println!("  gate hook      stays out of the shared files; to add it for the whole team: oncebitten setup --share"),
+        Some(ConfigStep::Present { path, id }) => {
             println!("  gate hook      already present: {id} in {}", path.display())
         }
-        ConfigStep::Write { path, id, .. } => {
+        Some(ConfigStep::Write { path, id, .. }) => {
             println!("  gate hook      {add} {id} to {}", path.display())
         }
-        ConfigStep::Manual { path, id } => println!(
+        Some(ConfigStep::Manual { path, id }) => println!(
             "  gate hook      add to {} by hand:\n                 [[repos]]\n                 repo = \"https://github.com/bcmyguest/oncebitten\"\n                 rev = \"v{}\"\n                 hooks = [{{ id = \"{id}\" }}]",
             path.display(),
             env!("CARGO_PKG_VERSION")
         ),
+    }
+    for script in &repo.replaced {
+        println!(
+            "  pre-push hook  {} setup's own {}: the shared config runs the gate",
+            if applied { "removed" } else { "would remove" },
+            script.display()
+        );
     }
     match &repo.push {
         PushStep::Present(path) => {

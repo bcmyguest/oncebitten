@@ -102,7 +102,7 @@ Native rules fire only when the command exits with a code in `fired_exit_codes` 
 
 ### Python presets
 
-The three Python presets wrap ruff and import-linter. Install the tools on `PATH` (`uv tool install ruff`, `uv tool install import-linter`); a missing tool is could-not-run. The tools keep their own baselines: ruff `noqa` and `per-file-ignores`, import-linter `ignore_imports`.
+The three Python presets wrap ruff and import-linter. oncebitten looks for the tool on `PATH`, then in the project's `.venv/bin` (Windows: `.venv\Scripts`), then in `node_modules/.bin`, as it does for every native rule. It runs none from a directory in which git tracks files, because a commit could then replace the linter. Install it in one of them (`uv tool install ruff`, `uv add --dev import-linter`); a missing tool is could-not-run. The tools keep their own baselines: ruff `noqa` and `per-file-ignores`, import-linter `ignore_imports`.
 
 - `py-complexity` and `py-banned-api` pass `{files}` with `files = ["**/*.py"]`, so they check only the changed Python files. They run with `--no-fix` and `--force-exclude`, so the project's ruff `exclude` still applies to paths passed by name. Exit 1 with the rule code in ruff's concise output is fired; exit 2 (bad config) is could-not-run.
 - `py-banned-api` is a template: copy it into `.oncebitten/rules/` and edit the `--config "lint.flake8-tidy-imports.banned-api.'<module>'.msg = '<why>'"` argument, or drop that argument and keep `[tool.ruff.lint.flake8-tidy-imports.banned-api]` in the project's ruff config.
@@ -211,7 +211,7 @@ Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with va
 
 ## Init
 
-`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example; list those yourself.
+`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example; list those yourself. It does not try a preset first; [`oncebitten setup`](install.md#setup) does, and leaves one off that would refuse your pushes.
 
 | Tool | Found by | Preset |
 |---|---|---|
@@ -221,6 +221,8 @@ Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with va
 | eslint | `eslint.config.*`, `.eslintrc*`, or `"eslint"` in `package.json` | none; a note |
 | pre-commit or prek | `.pre-commit-config.yaml`, `.pre-commit-config.yml` or `prek.toml` | none; a note when it lacks the `oncebitten-gate` hook |
 | python, node | `pyproject.toml`, `package.json` | none |
+
+`--preset <id>` (repeatable) enables only the presets it names, of those that fit.
 
 Personal mode adds `.oncebitten/` to the repository's `info/exclude` (`git rev-parse --git-path info/exclude`), so the config and rules stay out of git on this clone. Files git already tracks there stay tracked; `init` warns.
 

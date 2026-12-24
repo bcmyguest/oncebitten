@@ -12,6 +12,7 @@ use crate::config::{self, Inputs, Platform, Runtime};
 use crate::exceptions;
 use crate::forge::{self, Forge, NewPr};
 use crate::hits;
+use crate::init;
 use crate::proof::{self, Replayed, Validity};
 use crate::proposals;
 use crate::redact::{self, redact};
@@ -831,8 +832,28 @@ fn default_branch(inputs: &Inputs, clone: &Path, rev: Option<&str>) -> Result<St
     Ok(head.strip_prefix("origin/").unwrap_or(&head).to_owned())
 }
 
-/// Stages and commits only `paths`, returning the new commit's sha.
+/// Stages and commits only `paths`, returning the new commit's sha. A shared
+/// rule ends the exclude line setup wrote; a failed commit puts it back.
 fn commit_paths(
+    inputs: &Inputs,
+    repo: &Path,
+    paths: &[PathBuf],
+    message: &Message,
+) -> Result<String> {
+    let exclude = init::exclude_path(inputs, repo)?;
+    let hidden = fs::read_to_string(&exclude).unwrap_or_default();
+    let shown = init::unexcluded(&hidden);
+    if let Some(text) = &shown {
+        init::write(&exclude, text)?;
+    }
+    let committed = commit_visible(inputs, repo, paths, message);
+    if let (true, Err(_)) = (shown.is_some(), &committed) {
+        init::write(&exclude, &hidden)?;
+    }
+    committed
+}
+
+fn commit_visible(
     inputs: &Inputs,
     repo: &Path,
     paths: &[PathBuf],

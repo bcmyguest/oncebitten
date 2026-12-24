@@ -4,6 +4,7 @@ mod support;
 
 mod approval;
 mod baseline_cli;
+mod baseline_counts;
 mod capture;
 mod capture_provenance;
 mod check_cli;
