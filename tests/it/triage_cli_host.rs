@@ -20,6 +20,7 @@ const HOOKS_OFF: &str = r#"{"disableAllHooks": true}"#;
 const REPLY: &str = r#"{"type":"result","is_error":false,"structured_output":{"repeatable":true,"user_correction":true,"root_cause":"The agent ignored an explicit stop request.","proposed_fix_kind":"none","generality":"general"}}"#;
 const LIMIT_REPLY: &str =
     r#"{"type":"result","is_error":true,"result":"You've hit your weekly limit"}"#;
+const BACKGROUND_ON: &str = "[triage]\nbackground = true\n";
 const BACKGROUND_OFF: &str = "[triage]\nbackground = false\n";
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -206,6 +207,7 @@ fn the_error_output_switch_also_keeps_stored_output_from_the_host() {
 #[test]
 fn capture_starts_background_triage_and_queues_the_answer() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let env = host.env();
@@ -254,6 +256,7 @@ fn wait_for_failure_note(repo: &Repo, env: &HostEnv, id: &str) -> String {
 #[test]
 fn a_failed_background_triage_is_reported_by_proposals_list() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply("not json");
     let env = host.env();
@@ -273,6 +276,7 @@ fn a_failed_background_triage_is_reported_by_proposals_list() {
 #[test]
 fn a_later_answer_clears_the_failure_note() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply("not json");
     let env = host.env();
@@ -520,7 +524,7 @@ fn capture_prompt(repo: &Repo, env: &HostEnv, cwd: &Path) {
 #[test]
 fn the_days_runs_are_shared_between_repositories() {
     let repo = Repo::new();
-    write_user_config(&repo, "[triage]\nmax_per_day = 4\n");
+    write_user_config(&repo, "[triage]\nbackground = true\nmax_per_day = 4\n");
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();
@@ -538,6 +542,7 @@ fn the_days_runs_are_shared_between_repositories() {
 #[test]
 fn a_repository_that_turned_background_triage_off_is_not_started_from_another() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();
@@ -557,6 +562,7 @@ fn a_repository_that_turned_background_triage_off_is_not_started_from_another() 
 #[test]
 fn a_deleted_worktrees_queue_moves_to_its_main_repository() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     repo.git(&["commit", "-q", "--allow-empty", "-m", "start"]);
@@ -575,6 +581,7 @@ fn a_deleted_worktrees_queue_moves_to_its_main_repository() {
 #[test]
 fn capture_succeeds_when_the_worktree_table_cannot_be_written() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let env = host.env();
@@ -601,6 +608,7 @@ fn capture_succeeds_when_the_worktree_table_cannot_be_written() {
 #[test]
 fn a_usage_limit_is_reported_and_stops_further_background_runs() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(LIMIT_REPLY);
     let env = host.env();
@@ -622,6 +630,7 @@ fn a_usage_limit_is_reported_and_stops_further_background_runs() {
 #[test]
 fn a_cluster_the_limit_refused_goes_behind_one_it_has_not() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(LIMIT_REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();
@@ -688,6 +697,7 @@ fn waiting(store: &Store) -> Vec<(String, bool)> {
 #[test]
 fn stored_prompts_that_are_no_corrections_get_no_run_until_the_settings_count_them() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();
@@ -708,7 +718,8 @@ fn stored_prompts_that_are_no_corrections_get_no_run_until_the_settings_count_th
     assert_eq!(left, noise);
     assert!(!noise.iter().any(|(id, _)| *id == real));
 
-    write_user_config(&repo, "[capture]\nperson_markers = [\"[from-human]\"]\n");
+    let settings = format!("{BACKGROUND_ON}[capture]\nperson_markers = [\"[from-human]\"]\n");
+    write_user_config(&repo, &settings);
     capture_prompt(&repo, &host.env(), &plain_repo(&repo, "other"));
 
     assert_eq!(started(&store, &root), 2);
@@ -718,6 +729,7 @@ fn stored_prompts_that_are_no_corrections_get_no_run_until_the_settings_count_th
 #[test]
 fn the_queue_starts_with_several_sessions_then_the_newest() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();
@@ -743,7 +755,7 @@ fn the_queue_starts_with_several_sessions_then_the_newest() {
     let new = queue_correction(&store, &root, "b", at + 2, "do not rename the module");
 
     for (max, left) in [(1, vec![old.clone(), new]), (2, vec![old])] {
-        write_user_config(&repo, &format!("[triage]\nmax_per_day = {max}\n"));
+        write_user_config(&repo, &format!("{BACKGROUND_ON}max_per_day = {max}\n"));
         capture_prompt(
             &repo,
             &host.env(),
@@ -757,6 +769,7 @@ fn the_queue_starts_with_several_sessions_then_the_newest() {
 #[test]
 fn a_repository_with_background_triage_off_still_moves_other_queues() {
     let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
     let host = FakeHost::new();
     host.set_reply(REPLY);
     let store = Store::open(&events_db(&repo)).unwrap();

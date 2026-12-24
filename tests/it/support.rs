@@ -209,6 +209,37 @@ impl Repo {
         }
     }
 
+    /// Runs `line` with `sh` in a terminal and types `answer`.
+    #[cfg(unix)]
+    pub fn at_terminal(&self, line: &str, answer: &str, env: &[(&str, &str)]) -> String {
+        let line = line.replacen("oncebitten", env!("CARGO_BIN_EXE_oncebitten"), 1);
+        let args: Vec<&str> = if cfg!(target_os = "macos") {
+            vec!["-q", "/dev/null", "/bin/sh", "-c", &line]
+        } else {
+            vec!["-qec", &line, "/dev/null"]
+        };
+        let mut command = Command::new("script");
+        command
+            .args(&args)
+            .current_dir(self.project())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
+            .env("XDG_DATA_HOME", self.root.path().join("data"))
+            .envs(env.iter().copied());
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(answer.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        both(&output)
+    }
+
     /// Runs oncebitten with nobody reading its stdout, as `| head` leaves it.
     pub fn run_unread(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let (reader, writer) = std::io::pipe().unwrap();

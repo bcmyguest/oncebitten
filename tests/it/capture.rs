@@ -47,6 +47,7 @@ fn spawn_capture(home: &Path, host: &str, triage: Option<&str>) -> Child {
     cmd.args(["capture", "--host", host])
         .env("HOME", home)
         .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
         .env_remove("ONCEBITTEN_TRIAGE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -216,6 +217,9 @@ fn fill_backlog(home: &Path) {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
+    let config = home.join("config/oncebitten");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "[triage]\nbackground = true\n").unwrap();
     let store = Store::open(&events_db(home)).unwrap();
     for repo in 0..BACKLOG_REPOS {
         fs::create_dir_all(home.join(format!("repo{repo}/.git"))).unwrap();

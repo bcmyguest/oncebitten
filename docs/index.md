@@ -13,7 +13,7 @@ oncebitten setup    # agent hooks, presets and the pre-push gate
 oncebitten doctor   # check the result; changes nothing
 ```
 
-`setup` prints its plan and asks once before it writes. [Install](install.md) covers the other install routes, agent plugins, CI and teams.
+`setup` prints its plan and asks before it writes. [Install](install.md) covers the other install routes, agent plugins, CI and teams.
 
 A drafted pattern or diff rule needs a proof before you can accept it. `oncebitten replay <id>` makes it on your machine; nothing else needs installing. A team can require the [OpenShell](https://docs.nvidia.com/openshell/latest/about/installation) sandbox instead, with [`sandbox.runtime`](configuration.md).
 

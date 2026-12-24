@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use crate::config;
 use crate::evidence::{self, Cluster};
 use crate::host::{self, Host};
+use crate::learning;
 use crate::proposals::{self, Due};
 use crate::redact::redact;
 use crate::signal;
@@ -280,9 +281,7 @@ pub fn run_from_process(host: &str) -> Result<()> {
         keep_error_output(&db, event_id, host, &payload)?;
     }
     if let Some(event_id) = recorded {
-        let config = &loaded.config;
-        let own = config.triage.background.then_some(&config.triggers);
-        if let Err(error) = start_background_triage(&db, event_id, own, &inputs.vars, ts) {
+        if let Err(error) = start_background_triage(&db, event_id, &loaded, &inputs.vars, ts) {
             eprintln!("oncebitten capture: background triage not started: {error:#}");
         }
     }
@@ -327,12 +326,11 @@ fn is_noise(store: &Store, cluster: &Cluster, capture: &config::Capture) -> Resu
 /// claims a `started` row, counted and inserted atomically against the budget;
 /// a failed spawn rewrites it to `spawn-failed`. A spawn past the budget
 /// records `skipped: budget` and starts nothing. Capture never waits for the child.
-/// `triggers` is `None` when the event's own repository starts no triage; the
-/// queues of other repositories still move.
+/// An event whose own repository starts no triage still moves the queues of others.
 fn start_background_triage(
     db: &Path,
     event_id: i64,
-    triggers: Option<&config::Triggers>,
+    own: &config::Loaded,
     vars: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<()> {
@@ -343,6 +341,8 @@ fn start_background_triage(
     {
         remember_worktree(&store, &root);
     }
+    let kept = store.learned_unasked()?;
+    let triggers = learning::allowed(own, kept).then_some(&own.config.triggers);
     if triggers.is_none() && store.budget_skipped()?.is_empty() {
         return Ok(());
     }
@@ -356,8 +356,8 @@ fn start_background_triage(
                     cwd: repo.to_path_buf(),
                     vars: vars.clone(),
                 };
-                let config = config::load(&inputs).ok()?.config;
-                config.triage.background.then(|| Rc::new(config))
+                let loaded = config::load(&inputs).ok()?;
+                learning::allowed(&loaded, kept).then(|| Rc::new(loaded.config))
             })
             .clone()
     };

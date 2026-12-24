@@ -790,17 +790,14 @@ fn queued_triage_waits_for_a_held_lock_and_releases_its_own() {
 }
 
 #[test]
-fn background_triage_is_on_by_default_and_a_config_key_turns_it_off() {
+fn background_triage_is_off_by_default_and_the_persons_config_turns_it_on() {
     let sandbox = Sandbox::new();
     let loaded = oncebitten::config::load(&sandbox.inputs()).unwrap();
-    assert!(loaded.config.triage.background);
-    let project = sandbox.repo().join(".oncebitten");
-    fs::create_dir_all(&project).unwrap();
-    fs::write(
-        project.join("config.toml"),
-        "[triage]\r\nbackground = false\r\n",
-    )
-    .unwrap();
-    let loaded = oncebitten::config::load(&sandbox.inputs()).unwrap();
     assert!(!loaded.config.triage.background);
+    let user = oncebitten::config::user_config_path(&sandbox.inputs().vars).unwrap();
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&user, "[triage]\r\nbackground = true\r\n").unwrap();
+    let loaded = oncebitten::config::load(&sandbox.inputs()).unwrap();
+    assert!(loaded.config.triage.background);
+    assert_eq!(loaded.user_background, Some(true));
 }

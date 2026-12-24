@@ -27,6 +27,7 @@ use oncebitten::hits;
 use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
 use oncebitten::init;
+use oncebitten::learning;
 use oncebitten::lifecycle;
 use oncebitten::pipe;
 use oncebitten::precision;
@@ -210,8 +211,11 @@ enum Command {
         /// Set the repository up for everybody: put the gate in the pre-commit config and let git show `.oncebitten/`
         #[arg(long)]
         share: bool,
+        /// Draft rules from your corrections in the background, on your agent account; without --yes, change only this
+        #[arg(long, value_enum, value_name = "ON|OFF", conflicts_with = "dry_run")]
+        learn: Option<Switch>,
         /// Undo setup: take out its push hook, gate entry, agent hooks and the config it created; rules and records stay
-        #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope", "share"])]
+        #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope", "share", "learn"])]
         remove: bool,
         /// With --remove: also delete what oncebitten recorded on this machine, for every repository
         #[arg(long, requires = "remove")]
@@ -486,6 +490,12 @@ enum BaselineAction {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Format {
     Text,
     Json,
@@ -677,12 +687,16 @@ fn main() -> Result<()> {
             review_agents,
             scope,
             share,
+            learn,
             remove,
             purge,
         } => match if remove {
             run_setup_remove(yes, dry_run, purge)
         } else {
-            run_setup(yes, dry_run, &hosts, &review_agents, scope, share)
+            match (learn, yes) {
+                (Some(learn), false) => run_setup_learn(learn),
+                _ => run_setup(yes, dry_run, &hosts, &review_agents, scope, share, learn),
+            }
         } {
             Ok(code) => std::process::exit(code),
             Err(error) => {
@@ -3114,10 +3128,11 @@ fn run_config(action: ConfigAction) -> Result<()> {
     let inputs = Inputs::from_process()?;
     match action {
         ConfigAction::Show { origin } => {
-            let loaded = config::load(&inputs)?;
+            let mut loaded = config::load(&inputs)?;
             for warning in &loaded.warnings {
                 eprintln!("warning: {warning}");
             }
+            loaded.config.triage.background = learning::allowed_at(&inputs, &loaded)?;
             print!("{}", config::render(&loaded, origin)?);
         }
         ConfigAction::Path => {
@@ -3301,10 +3316,14 @@ fn run_setup(
     review_agents: &[String],
     scope: Scope,
     share: bool,
+    learn: Option<Switch>,
 ) -> Result<i32> {
     use std::io::IsTerminal;
 
     let inputs = Inputs::from_process()?;
+    if let Some(learn) = learn {
+        may_learn(&inputs, learn)?;
+    }
     let platform = Platform::current();
     let home = config::home_dir(&inputs.vars, platform)
         .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
@@ -3364,25 +3383,25 @@ fn run_setup(
         }
         i32::from(failed)
     };
-    let learning = learning(&inputs);
-    let print = |hosts: &[_], repo: Option<&RepoPlan>, applied: bool| {
-        print_setup(scope_name, hosts, repo, applied);
-        println!("{learning}");
-    };
+    let terminal = std::io::stdin().is_terminal();
+    let ask = !yes && !dry_run && approval::no_person(&inputs, terminal).is_none();
     if !changes {
-        print(&hosts, repo.as_ref(), false);
+        print_setup(scope_name, &hosts, repo.as_ref(), false);
         println!("nothing to change: already set up");
+        settle_learning(&inputs, ask, learn)?;
         return Ok(finish(failed, repo.as_ref()));
     }
     if dry_run || !yes {
-        print(&hosts, repo.as_ref(), false);
+        print_setup(scope_name, &hosts, repo.as_ref(), false);
     }
     if dry_run {
+        settle_learning(&inputs, false, None)?;
         println!("dry run: nothing written");
         return Ok(finish(failed, repo.as_ref()));
     }
     if !yes {
-        if !std::io::stdin().is_terminal() {
+        if !terminal {
+            settle_learning(&inputs, false, None)?;
             eprintln!(
                 "oncebitten setup: stdin is not a terminal, so setup cannot ask before writing; rerun with --yes to apply this plan, or --dry-run to only print it"
             );
@@ -3444,7 +3463,8 @@ fn run_setup(
                 .with_context(|| format!("cannot delete {}", script.display()))?;
         }
     }
-    print(&hosts, repo.as_ref(), true);
+    print_setup(scope_name, &hosts, repo.as_ref(), true);
+    settle_learning(&inputs, ask, learn)?;
     Ok(finish(failed, repo.as_ref()))
 }
 
@@ -3472,22 +3492,62 @@ fn print_setup(
     }
 }
 
-/// What background learning costs the person, and how to stop it.
-fn learning(inputs: &Inputs) -> String {
-    let (Ok(loaded), Ok(paths)) = (config::load(inputs), config::config_paths(inputs)) else {
-        return "background learning: unknown; the config does not load, see oncebitten doctor"
-            .to_owned();
-    };
-    let triage = loaded.config.triage;
-    if !triage.background || triage.max_per_day == 0 {
-        return "background learning: off".to_owned();
+/// Refuses an agent that would say yes in the person's place.
+fn may_learn(inputs: &Inputs, learn: Switch) -> Result<()> {
+    if let (Switch::On, Some(why)) = (learn, approval::no_person(inputs, true)) {
+        anyhow::bail!(
+            "{why}. Background learning runs on a person's agent account, so only they can turn it on. Ask them to run this in their own terminal: {} setup --learn on",
+            hooks::command_name()
+        );
     }
-    format!(
-        "background learning: after one correction, or the same mistake in two sessions, oncebitten runs your own agent ({}) in the background, on your account, up to {} times a day, to draft a rule\n  to turn it off, put this in {}:\n  [triage]\n  background = false",
-        String::from(triage.default),
-        triage.max_per_day,
-        paths.user.display()
-    )
+    Ok(())
+}
+
+/// `setup --learn` without `--yes`: changes that one setting.
+fn run_setup_learn(learn: Switch) -> Result<i32> {
+    let inputs = Inputs::from_process()?;
+    may_learn(&inputs, learn)?;
+    settle_learning(&inputs, false, Some(learn))?;
+    Ok(0)
+}
+
+/// Saves the person's answer about background learning, given as `learn` or,
+/// with `ask` and none on record, at the terminal; then prints where it stands.
+fn settle_learning(inputs: &Inputs, ask: bool, learn: Option<Switch>) -> Result<()> {
+    let loaded = match config::load(inputs) {
+        Ok(loaded) => loaded,
+        Err(error) if learn.is_some() => return Err(error),
+        Err(_) => {
+            println!(
+                "background learning: unknown; the config does not load, see {} doctor",
+                hooks::command_name()
+            );
+            return Ok(());
+        }
+    };
+    let answer = match learn {
+        Some(learn) => Some(learn == Switch::On),
+        None if ask
+            && learning::state_at(inputs, &loaded)? == learning::State::NotAsked
+            && learning::missing_program(&loaded.config).is_none() =>
+        {
+            Some(confirm(&learning::question(&loaded.config))?)
+        }
+        None => None,
+    };
+    let loaded = match answer {
+        Some(on) => {
+            learning::save(inputs, on)?;
+            config::load(inputs)?
+        }
+        None => loaded,
+    };
+    let state = learning::state_at(inputs, &loaded)?;
+    println!(
+        "background learning: {}",
+        learning::describe(inputs, &loaded, state)?
+    );
+    Ok(())
 }
 
 fn plan_repo(

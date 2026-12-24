@@ -161,8 +161,8 @@ pub struct Triage {
     pub codex: Option<TriageTarget>,
     pub pi: Option<TriageTarget>,
     pub opencode: Option<TriageTarget>,
-    /// Start triage in the background when capture brings a cluster to its
-    /// threshold.
+    /// The person's yes to background triage. `learning::state` decides: only
+    /// their own file says yes, and a store from before setup asked needs none.
     pub background: bool,
     /// Send the code hunks a session changed to the triage host.
     pub send_code: bool,
@@ -184,7 +184,7 @@ impl Default for Triage {
             codex: None,
             pi: None,
             opencode: None,
-            background: true,
+            background: false,
             send_code: true,
             max_code_bytes: DEFAULT_MAX_CODE_BYTES,
             max_per_day: 10,
@@ -600,6 +600,8 @@ pub struct ConfigPaths {
 pub struct Loaded {
     pub config: Config,
     pub origins: BTreeMap<String, Origin>,
+    /// `triage.background` in the person's own file, which a project's cannot answer for.
+    pub user_background: Option<bool>,
     pub warnings: Vec<String>,
     /// Entries `load_for_hook` dropped; always empty from `load`.
     pub skipped: Vec<String>,
@@ -769,7 +771,11 @@ fn load_from(inputs: &Inputs, paths: ConfigPaths, skip_unknown_examples: bool) -
         .context("built-in defaults are not a table")?;
     merge(&mut merged, defaults, Origin::Default);
 
+    let mut user_background = None;
     if let Some(table) = read_layer(&paths.user, unknown.as_deref_mut())? {
+        user_background = table
+            .get("triage")
+            .and_then(|triage| triage.get("background")?.as_bool());
         merge(&mut merged, &table, Origin::User);
     }
     if let Some(path) = &paths.project {
@@ -797,6 +803,7 @@ fn load_from(inputs: &Inputs, paths: ConfigPaths, skip_unknown_examples: bool) -
     Ok(Loaded {
         config,
         origins,
+        user_background,
         warnings,
         skipped,
     })

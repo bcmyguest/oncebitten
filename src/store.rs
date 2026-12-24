@@ -16,6 +16,10 @@ use crate::redact::redact;
 use crate::signal::{self, Signal, DEFAULT_CORRECTION_LEXICON, KIND_PROMPT, USER_CORRECTION};
 use crate::triage::host::CLAUDE_ERROR;
 
+/// In every store created since `setup` asks before learning in the background.
+/// A store without it is from a version that learned unasked, and keeps doing so.
+const ASKS_TO_LEARN: &str = "CREATE TABLE IF NOT EXISTS asks_to_learn (since INTEGER);";
+
 const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
 pub const SUMMARY_LIMIT: usize = 2000;
@@ -496,6 +500,15 @@ impl Store {
             .with_context(|| format!("cannot open {}", path.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Store { conn })
+    }
+
+    /// Whether this store is from a version that learned without asking.
+    pub fn learned_unasked(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'asks_to_learn')",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -2088,6 +2101,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         0 => {
             conn.execute_batch(SCHEMA)?;
             conn.execute_batch(REJECTIONS)?;
+            conn.execute_batch(ASKS_TO_LEARN)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok(())
         }
