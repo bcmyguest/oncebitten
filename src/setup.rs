@@ -749,31 +749,21 @@ pub fn try_preset(
         return Ok(None);
     };
     let program = command.first().context("empty command")?;
-    let Some(found) = native::find_program(program, root) else {
+    if let Err(why) = native::find_program(program, root) {
         return held(
-            format!("{program} is {}", native::missing()),
+            format!("{program}: {why}"),
             format!(
                 "get {program}: {}, then run oncebitten setup",
                 doctor::install_hint(program)
             ),
         );
-    };
-    let enable = format!("oncebitten init --preset {id}");
+    }
     if id == WHOLE_CRATE_PRESET {
         let why = "checking it builds this crate, which setup does not do";
         return match listed {
             true => Ok(None),
-            false => held(why.to_owned(), format!("run {enable}")),
+            false => held(why.to_owned(), format!("run oncebitten init --preset {id}")),
         };
-    }
-    if comes_with_repository(inputs, root, &found)? {
-        return held(
-            format!(
-                "{} is committed to this repository, and setup runs no such program",
-                found.display()
-            ),
-            format!("read it, then run {enable}"),
-        );
     }
     let files: Vec<String> = check::git_names(inputs, root, &["ls-files", "-z"])?
         .into_iter()
@@ -803,28 +793,6 @@ pub fn try_preset(
             )
         }
     }
-}
-
-/// Whether git tracks anything in the directory of the repository that holds `program`.
-fn comes_with_repository(inputs: &Inputs, root: &Path, program: &Path) -> Result<bool> {
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    for (base, path) in [
-        (root.to_owned(), program.to_owned()),
-        (real(root), real(program)),
-    ] {
-        let Some(top) = path
-            .strip_prefix(&base)
-            .ok()
-            .and_then(|inside| inside.components().next())
-        else {
-            continue;
-        };
-        let spec = format!(":(icase,literal){}", top.as_os_str().to_string_lossy());
-        if !check::git_names(inputs, root, &["ls-files", "-z", "--", &spec])?.is_empty() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Whether the project config already lists the example `id`.

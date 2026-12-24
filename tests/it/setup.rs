@@ -371,7 +371,7 @@ mod cli {
             "{out}"
         );
         assert!(
-            out.contains("left rust-no-unwrap off: cargo is not on PATH"),
+            out.contains("left rust-no-unwrap off: cargo: not on PATH"),
             "{out}"
         );
         assert!(out.contains("would add oncebitten-gate-python"), "{out}");
@@ -1115,7 +1115,7 @@ mod cli {
         let out = done(&repo, &["--yes"]);
         for id in ["py-complexity", "py-banned-api"] {
             let line = out.lines().find(|line| line.contains(id)).unwrap();
-            assert!(line.contains("off: ruff is not on PATH, in"), "{out}");
+            assert!(line.contains("off: ruff: not on PATH, in"), "{out}");
             assert!(line.contains("uv tool install ruff"), "{out}");
             assert!(line.ends_with("then run oncebitten setup"), "{out}");
         }
@@ -1182,7 +1182,9 @@ mod cli {
         repo.commit_all("ship a ruff");
         let out = done(&repo, &["--dry-run"]);
         assert!(
-            out.contains("ruff is committed to this repository"),
+            out.contains(
+                "left py-complexity off: ruff: not on PATH, and the one in .venv/bin is not run"
+            ),
             "{out}"
         );
         assert!(!repo.project().join("ran").exists());
@@ -1204,7 +1206,7 @@ mod cli {
         repo.commit_all("rules");
         let out = done(&repo, &["--yes"]);
         assert!(
-            out.contains("py-complexity is on and refuses pushes today: ruff is not on PATH"),
+            out.contains("py-complexity is on and refuses pushes today: ruff: not on PATH"),
             "{out}"
         );
         change(&repo);

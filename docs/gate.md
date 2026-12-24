@@ -85,7 +85,7 @@ A rule source is read at the commit the base's `rules.lock` pins, whatever the p
 What the base does not protect:
 
 - The CI job itself. A pull request can edit the workflow file that calls the gate, unless the job is defined outside the repository.
-- The linter itself, when it is not on the job's `PATH`: a native rule then runs the project's own from `.venv/bin` or `node_modules/.bin`, which a pull request can commit. Install the linter in the job.
+- The linter itself, when a dependency file of the pull request picks its version. A native rule runs the linter on `PATH`, else the project's own from `.venv/bin` (Windows: `.venv\Scripts`) or `node_modules/.bin`. It never runs one from a directory in which git tracks files.
 - What a native rule reads from the checkout: the linter's configuration, such as `ruff.toml`, and any script. When the command names a file the pull request changes, the gate prints `warning: <id> runs <file>, which this pull request changes: review that change`.
 
 Require a review for both, for example with `CODEOWNERS` on `.github/workflows/`, `.oncebitten/` and the linter configuration.

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use oncebitten::engine::native::{find_program, resolve_in};
 use tempfile::TempDir;
@@ -58,7 +59,13 @@ fn a_program_not_on_path_is_found_among_the_projects_own() {
         true => (".venv/Scripts", ".exe"),
         false => (".venv/bin", ""),
     };
-    assert_eq!(find_program("ob-no-such-tool", repo.path()), None);
+    let missing = find_program("ob-no-such-tool", repo.path()).unwrap_err();
+    assert!(missing.starts_with("not on PATH, in "), "{missing}");
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status();
+    assert!(init.unwrap().success());
     for dir in ["node_modules/.bin", venv] {
         let dir = repo.path().join(dir);
         fs::create_dir_all(&dir).unwrap();

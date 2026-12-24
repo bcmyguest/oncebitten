@@ -102,7 +102,7 @@ Native rules fire only when the command exits with a code in `fired_exit_codes` 
 
 ### Python presets
 
-The three Python presets wrap ruff and import-linter. oncebitten looks for the tool on `PATH`, then in the project's `.venv/bin` (Windows: `.venv\Scripts`), then in `node_modules/.bin`, as it does for every native rule. Install it in one of them (`uv tool install ruff`, `uv add --dev import-linter`); a missing tool is could-not-run. The tools keep their own baselines: ruff `noqa` and `per-file-ignores`, import-linter `ignore_imports`.
+The three Python presets wrap ruff and import-linter. oncebitten looks for the tool on `PATH`, then in the project's `.venv/bin` (Windows: `.venv\Scripts`), then in `node_modules/.bin`, as it does for every native rule. It runs none from a directory in which git tracks files, because a commit could then replace the linter. Install it in one of them (`uv tool install ruff`, `uv add --dev import-linter`); a missing tool is could-not-run. The tools keep their own baselines: ruff `noqa` and `per-file-ignores`, import-linter `ignore_imports`.
 
 - `py-complexity` and `py-banned-api` pass `{files}` with `files = ["**/*.py"]`, so they check only the changed Python files. They run with `--no-fix` and `--force-exclude`, so the project's ruff `exclude` still applies to paths passed by name. Exit 1 with the rule code in ruff's concise output is fired; exit 2 (bad config) is could-not-run.
 - `py-banned-api` is a template: copy it into `.oncebitten/rules/` and edit the `--config "lint.flake8-tidy-imports.banned-api.'<module>'.msg = '<why>'"` argument, or drop that argument and keep `[tool.ruff.lint.flake8-tidy-imports.banned-api]` in the project's ruff config.

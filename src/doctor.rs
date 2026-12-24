@@ -527,23 +527,19 @@ fn rules_and_proofs(
         }
         let why = format!("rule {} runs it", entry.id);
         lines.push(match native::find_program(program, repo) {
-            Some(found) => {
+            Ok(found) => {
                 let place = match found.strip_prefix(repo) {
                     Ok(inside) => inside.display().to_string(),
                     Err(_) => "on PATH".to_owned(),
                 };
                 ok(program, format!("{place}; {why}"))
             }
-            None if stops_pushes(entry) => fail(
+            Err(missing) if stops_pushes(entry) => fail(
                 program,
-                format!("{}; {why}, and refuses the push", native::missing()),
+                format!("{missing}; {why}, and refuses the push"),
                 check::way_out(inputs, repo, entry),
             ),
-            None => warn(
-                program,
-                format!("{}; {why}", native::missing()),
-                install_hint(program),
-            ),
+            Err(missing) => warn(program, format!("{missing}; {why}"), install_hint(program)),
         });
     }
     if replay_needed && runtime == Runtime::Openshell {

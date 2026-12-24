@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use serde_json::Value;
 
 use super::diff::glob_set;
 use super::{Finding, Outcome};
+use crate::sources::git_bytes;
 
 /// The whole argument that stands for the changed files a rule's scope selects.
 pub const FILES_PLACEHOLDER: &str = "{files}";
@@ -126,8 +128,9 @@ pub fn run_matching(
     let Some((program, args)) = command.split_first() else {
         return Outcome::CouldNotRun("native command is empty".to_owned());
     };
-    let Some(found) = find_program(program, cwd) else {
-        return Outcome::CouldNotRun(format!("{program}: {}", missing()));
+    let found = match find_program(program, cwd) {
+        Ok(found) => found,
+        Err(why) => return Outcome::CouldNotRun(format!("{program}: {why}")),
     };
     let output = match Command::new(found).args(args).current_dir(cwd).output() {
         Ok(output) => output,
@@ -186,20 +189,48 @@ pub fn spawn_path(program: &str) -> OsString {
 }
 
 /// What to spawn for `program` in the repository `repo`: a path as written, else
-/// the one on `PATH`, else the project's own in `.venv` or `node_modules`.
-pub fn find_program(program: &str, repo: &Path) -> Option<PathBuf> {
+/// the one on `PATH`, else the project's own in `.venv` or `node_modules`, unless a
+/// commit put it there. The error says why there is none.
+pub fn find_program(program: &str, repo: &Path) -> Result<PathBuf, String> {
     if program.contains(['/', '\\']) || find_on_path(program).is_some() {
-        return Some(PathBuf::from(spawn_path(program)));
+        return Ok(PathBuf::from(spawn_path(program)));
     }
-    resolve_in(program, &PROJECT_BINS.map(|dir| repo.join(dir)), &pathext())
+    let mut committed = None;
+    for dir in PROJECT_BINS {
+        match resolve_in(program, &[repo.join(dir)], &pathext()) {
+            Some(found) if comes_with_repository(repo, &found) => committed = Some(dir),
+            Some(found) => return Ok(found),
+            None => {}
+        }
+    }
+    Err(committed.map_or_else(
+        || {
+            format!(
+                "not on PATH, in {} or in {}",
+                PROJECT_BINS[0], PROJECT_BINS[1]
+            )
+        },
+        |dir| {
+            format!("not on PATH, and the one in {dir} is not run because git tracks files there")
+        },
+    ))
 }
 
-/// Where `find_program` looked in vain.
-pub fn missing() -> String {
-    format!(
-        "not on PATH, in {} or in {}",
-        PROJECT_BINS[0], PROJECT_BINS[1]
-    )
+/// Whether git tracks anything in the top directory of `repo` that holds `program`,
+/// or cannot tell.
+fn comes_with_repository(repo: &Path, program: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    [
+        (repo.to_owned(), program.to_owned()),
+        (real(repo), real(program)),
+    ]
+    .iter()
+    .filter_map(|(base, path)| path.strip_prefix(base).ok()?.components().next())
+    .any(|top| {
+        let spec = format!(":(icase,literal){}", top.as_os_str().to_string_lossy());
+        git_bytes(&BTreeMap::new(), repo, &["ls-files", "-z", "--", &spec])
+            .map_or(true, |tracked| !tracked.is_empty())
+    })
 }
 
 /// Where `program` lives on `PATH`, trying each PATHEXT extension on Windows.

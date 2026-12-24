@@ -163,7 +163,7 @@ pub fn repair(repo: &Path, resolved: &Resolved) -> String {
     match &resolved.rule.check {
         Check::Native { command } => command
             .first()
-            .filter(|program| native::find_program(program, repo).is_none())
+            .filter(|program| native::find_program(program, repo).is_err())
             .map(|program| format!("get {program}: {}", install_hint(program))),
         _ => None,
     }
