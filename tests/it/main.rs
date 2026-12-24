@@ -74,6 +74,7 @@ mod proposals_deny;
 mod proposals_review;
 mod proposals_workflow;
 mod redact;
+mod refused_calls;
 mod registry;
 mod replay;
 mod replay_host;

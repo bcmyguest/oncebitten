@@ -16,6 +16,7 @@ use crate::config::{self, Inputs, Loaded, Platform, Runtime};
 use crate::engine::native::{self, find_on_path, spawn_path};
 use crate::evidence;
 use crate::exceptions;
+use crate::fires::{self, Refused};
 use crate::gate;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
 use crate::host::{Host, ALL_HOSTS};
@@ -30,6 +31,7 @@ use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
 use crate::setup::{self, PushStep};
 use crate::signal::ALL_SIGNALS;
+use crate::stats::plural;
 use crate::store::{self, Probe, Store, TriageFailure};
 
 /// The first release with the `pre-push` stage name the gate hook uses.
@@ -236,6 +238,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     let project = repo.as_deref().unwrap_or(&inputs.cwd);
     lines.extend(capture_hooks(inputs, project));
     lines.push(evidence_store(inputs));
+    lines.extend(refused_calls(inputs));
     lines.push(match (runtime, gateway) {
         (Runtime::Local, None) => ok("replay", "runs on this machine, within limits"),
         _ => openshell(gateway),
@@ -1108,6 +1111,36 @@ fn evidence_store(inputs: &Inputs) -> Line {
             format!("move {shown} aside; capture starts a new store"),
         ),
     }
+}
+
+/// Points to the refused calls, so that a person judges them. `None` without a
+/// store or a repository, which other lines report.
+fn refused_calls(inputs: &Inputs) -> Option<Line> {
+    let check = "refused calls";
+    config::repo_root(&inputs.cwd)?;
+    let path = store::events_db_path_for(&inputs.vars, Platform::current()).ok()?;
+    if !matches!(store::probe(&path), Ok(Probe::Current)) {
+        return None;
+    }
+    let rules = Store::open_read_only(&path)
+        .and_then(|store| fires::here(&store, inputs, None))
+        .ok()?;
+    let refused: Vec<Refused> = rules.into_iter().filter_map(|rule| rule.refused).collect();
+    let days = refused.first()?.days;
+    let window = format!("in the last {}", plural(days as usize, "day"));
+    let calls: usize = refused.iter().map(|refused| refused.count).sum();
+    let rules = refused.iter().filter(|refused| refused.count > 0).count();
+    Some(ok(
+        check,
+        match calls {
+            0 => format!("none recorded here {window}"),
+            _ => format!(
+                "{calls} by {} here {window}; judge whether they were right: {} stats",
+                plural(rules, "rule"),
+                hooks::command_name()
+            ),
+        },
+    ))
 }
 
 /// The stderr line for a draft that needs OpenShell: a PATH lookup, no process.

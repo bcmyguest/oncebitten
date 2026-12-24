@@ -2,7 +2,8 @@
 
 `oncebitten stats` prints the funnel from captured signals to rules: how many
 signals each mistake class produced, and where its clusters stopped. It also
-counts how often each rule fired. It is read-only.
+counts how often each rule fired and shows the last calls it refused. It is
+read-only.
 
 ```
 oncebitten stats [--since <days>] [--json]
@@ -74,9 +75,32 @@ times each active rule fired in this repository, all records
 - A fire is one time a rule matched and its hook or gate answered: an answer from the `steer` hook, a finding from the `post-edit` hook, or a new violation in `gate pre-push`. A rule counts once per file and edit, however many lines it hits, and every push attempt counts again. A `steer` answer counts even when the host does not show that kind of message.
 - `gate pr` and `check` are not counted.
 - A linked worktree counts for its main repository.
-- `--since` does not change these counts.
+- `--since` does not change these counts; it does narrow the refused calls below.
 - Counting starts with the version that added it, so `never fired` means no fire since then. A rule that rarely fires can still guard against a serious mistake.
-- The `rule_fires` table of the evidence store holds the repository, rule id, count and time of the last fire. It holds no prompt, command or file text. A fire creates no store, and a count is dropped when the store stays locked for 200 ms.
+- The `rule_fires` table of the evidence store holds the repository, rule id, count and time of the last fire. That table holds no prompt, command or file text. A fire creates no store, and a count is dropped when the store stays locked for 200 ms.
+
+### Refused calls
+
+Under a rule that refused calls in the agent, stats shows how many, in how many sessions, and the last 3 different ones, so that you can judge whether the rule was right:
+
+```
+  local/no-sudo  12, last 2026-01-31
+    refused 5 calls in 2 sessions in the last 30 days; the latest:
+      2026-01-31  sudo apt install jq
+      2026-01-30  sudo make install
+    if one was wrong, narrow the rule: oncebitten draft command "<the rule>" --regex '<narrower pattern>' --bad '<call to refuse>' --fixed '<call to make instead>' --clean '<call to let through>' --replaces local/no-sudo
+    to turn it off: oncebitten rules retire local/no-sudo --reason "<why>"
+```
+
+- Only an active `steer` rule that can refuse a call is listed: `action = "deny"`, or `on_opaque` set to `deny` or `ask`. A reminder refuses nothing. A question at Claude Code or Copilot is not counted, whatever you answered; on a host that cannot ask, the hook refuses, and that counts.
+- A push the gate refused is in the fires above and not here: git names no session, and the gate prints its findings.
+- A command is shown on one line of at most 100 characters. `--json` has all that is stored: up to 2000 characters, [known secrets removed](capture.md#privacy). A refused edit shows the tool and the files, never the content.
+- The window is `evidence.ttl_days` (default 30), or `--since` when that is shorter.
+- When no rule refused a call, one sentence says so. `no refused call recorded` under a rule that fired means that it only asked, or that an oncebitten before 0.12.0 counted it.
+- The narrowing command is shown for a project or local rule on a command, and with `--everywhere` for [one that applies everywhere](rules.md#rules-for-every-directory). For a rule about a [pipe](steer.md#pipes) it has `--piped-into`. A shipped or shared rule shows the way to turn it off.
+- A rule that applies everywhere shows the calls it refused in this repository. Outside a git repository it still refuses, but nothing is counted or recorded.
+- Narrowing and turning off need [your yes](lifecycle.md#change-a-rule).
+- `oncebitten doctor` gives the total in one line.
 
 ## Old warnings
 
@@ -118,12 +142,25 @@ The age counts from `proposals accept`. A `warn` rule written by hand has no rec
     }
   ],
   "rules": [
-    { "id": "no-sudo", "fires": 12, "last_fire": 1769860800000 },
-    { "id": "py-utcnow", "fires": 0, "last_fire": null }
+    {
+      "id": "local/no-sudo",
+      "fires": 12,
+      "last_fire": 1769860800000,
+      "refused": {
+        "days": 30,
+        "count": 5,
+        "sessions": 2,
+        "calls": [{ "ts": 1769860800000, "call": "sudo apt install jq" }],
+        "unexplained": false,
+        "narrow": "oncebitten draft command ... --replaces local/no-sudo",
+        "turn_off": "oncebitten rules retire local/no-sudo --reason \"<why>\""
+      }
+    },
+    { "id": "py-utcnow", "fires": 0, "last_fire": null, "refused": null }
   ],
   "old_warnings": [{ "id": "local/docs-with-src", "days": 74 }]
 }
 ```
 
-`rules` and `old_warnings` are empty outside a repository. `triage_runs` is `null` where the text prints `n/a`. Each kind row has the
+`rules` and `old_warnings` are empty outside a repository. `refused` is `null` for a rule that cannot refuse a call; its `unexplained` is true when the rule fired in the window without a refused call on record. `triage_runs` is `null` where the text prints `n/a`. Each kind row has the
 same keys.
