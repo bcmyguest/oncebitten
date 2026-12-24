@@ -10,12 +10,15 @@ use ast_grep_language::SupportLang;
 use regex::Regex;
 
 use crate::capture::PROMPT_SOURCE_ENV;
+use crate::check;
 use crate::config::{self, Inputs};
-use crate::engine::{astgrep, Outcome};
+use crate::engine::astgrep::{self, Scanner};
 use crate::evidence;
+use crate::pattern_advice::{self, Import};
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
-use crate::replay::Verdict;
+use crate::replay::openshell::CORPUS_IN_SANDBOX;
+use crate::replay::{host, Verdict};
 use crate::rule::{self, Check, Mode, Rule, Trigger};
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
 use crate::spellings::{self, Drafted, Tried};
@@ -32,6 +35,8 @@ const EXAMPLE_TOOL: &str = "Bash";
 /// One per supported language; the first the language claims names its examples.
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
 const ID_WORDS: usize = 6;
+const MISSES_BAD: &str =
+    "the rule does not find the bad example; correct the pattern or the example";
 /// A clause that opens like a standing rule. A miss costs nothing: the person can ask for one.
 const STATED_RULE: &str = concat!(
     r"(?i)(?:",
@@ -59,7 +64,13 @@ see `--help`. Show them what it prints and ask whether to turn it on.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Look {
     /// An ast-grep pattern in files of `language`.
-    Pattern { language: String, pattern: String },
+    /// `paths` and `ignores` are globs that say where the rule looks.
+    Pattern {
+        language: String,
+        pattern: String,
+        paths: Vec<String>,
+        ignores: Vec<String>,
+    },
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
     /// A shell command the agent runs; without a regex, one is made from the bad example.
@@ -238,7 +249,9 @@ pub fn queue(
     now: i64,
 ) -> Result<Queued> {
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let request = &scoped(&repo, request);
     let draft = build(request)?;
+    explain_pattern(request, &draft)?;
     draft.validate()?;
     test(&draft)?;
     let name = format!("{} in {}", draft.id, proposals::repo_key(&repo));
@@ -277,6 +290,135 @@ pub fn queue(
     }
 }
 
+/// `--paths lib` means everything under the directory `lib`.
+fn scoped(repo: &Path, request: &Request) -> Request {
+    let glob = |given: &String| {
+        let path = given.trim_start_matches("./").trim_end_matches('/');
+        match !path.is_empty() && repo.join(path).is_dir() {
+            true => format!("{path}/**"),
+            false => given.trim_start_matches("./").to_owned(),
+        }
+    };
+    let mut request = request.clone();
+    if let Look::Pattern { paths, ignores, .. } = &mut request.look {
+        *paths = paths.iter().map(glob).collect();
+        *ignores = ignores.iter().map(glob).collect();
+    }
+    request
+}
+
+/// Says in plain words why a pattern cannot work, with one that does when a
+/// whole statement around it finds the bad example and leaves the others alone.
+fn explain_pattern(request: &Request, draft: &Draft) -> Result<()> {
+    let Look::Pattern {
+        language, pattern, ..
+    } = &request.look
+    else {
+        return Ok(());
+    };
+    extension(language)?;
+    let with = |pattern: &str| {
+        let mut other = request.clone();
+        other.look = Look::Pattern {
+            language: language.clone(),
+            pattern: pattern.to_owned(),
+            paths: Vec::new(),
+            ignores: Vec::new(),
+        };
+        build(&other)
+    };
+    let parses =
+        |draft: &Draft| Scanner::new(draft.check.as_deref().unwrap_or_default(), "check.yml");
+    let whole = parses(&with(pattern)?).is_ok();
+    if whole {
+        parses(draft).map_err(|why| anyhow::anyhow!("--paths or --ignore: {why}"))?;
+        match test(&with(pattern)?) {
+            Err(why) if why.to_string() == MISSES_BAD => {}
+            _ => return Ok(()),
+        }
+    }
+    let works = |pattern: &String| {
+        with(pattern).is_ok_and(|draft| parses(&draft).is_ok() && test(&draft).is_ok())
+    };
+    if let Some(works) = pattern_advice::completed(language, pattern)
+        .into_iter()
+        .find(works)
+    {
+        bail!(
+            "`{pattern}` is only part of a statement, and a pattern must be a whole one\n\
+             this one finds your bad example and leaves the fixed one alone:\n  --pattern {}",
+            shlex::try_quote(&works)?
+        );
+    }
+    if whole {
+        return Ok(());
+    }
+    bail!(
+        "`{pattern}` is not one whole piece of {language} code, so it cannot be a pattern\n\
+         write the whole statement or expression, with $NAME for one part that varies and \
+         $$$NAME for any number of them, such as `f($$$ARGS)`; or pass a full rule file with --check"
+    )
+}
+
+/// What the person should know about a code pattern: where it looks, the
+/// imports it misses, and the linter setting that covers it.
+pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
+    let Look::Pattern {
+        language,
+        pattern,
+        paths,
+        ignores,
+    } = &request.look
+    else {
+        return Vec::new();
+    };
+    let import = pattern_advice::imported_name(language, pattern)
+        .and_then(|root| import_of(inputs, request, root));
+    let list = |label: &str, globs: &[String]| {
+        (!globs.is_empty()).then(|| format!("{label}: {}", globs.join(", ")))
+    };
+    let misses = pattern_advice::imported_name(language, pattern)
+        .and_then(|_| pattern_advice::misses(pattern, import.as_ref()));
+    let unused = (!paths.is_empty() && looks_nowhere(inputs, request) == Some(true))
+        .then(|| format!("no tracked {language} file is there now; check the path"));
+    [
+        list("looks only in", paths),
+        list("leaves out", ignores),
+        unused,
+        misses,
+        pattern_advice::linter(language, pattern, import.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Whether the rule's globs admit no tracked file; `None` when that is unknown.
+fn looks_nowhere(inputs: &Inputs, request: &Request) -> Option<bool> {
+    let repo = config::repo_root(&inputs.cwd)?;
+    let draft = build(&scoped(&repo, request)).ok()?;
+    let scanner = Scanner::new(draft.check.as_deref()?, "check.yml").ok()?;
+    let files = check::git_names(inputs, &repo, &["ls-files", "-z"]).ok()?;
+    Some(!files.iter().any(|file| scanner.applies(file)))
+}
+
+/// How the examples, or else the repository's Python files, import `root`.
+fn import_of(inputs: &Inputs, request: &Request, root: &str) -> Option<Import> {
+    let examples = [&request.bad, &request.fixed];
+    let mut examples = examples.into_iter().chain(&request.clean);
+    if let Some(import) = examples.find_map(|text| pattern_advice::import_of(root, text)) {
+        return Some(import);
+    }
+    let repo = config::repo_root(&inputs.cwd)?;
+    let args = ["grep", "-lzwF", "-e", root, "--", "*.py"];
+    // `git grep` exits 1 when no file matches.
+    let files = check::git_names(inputs, &repo, &args).unwrap_or_default();
+    files.iter().find_map(|file| {
+        let source = std::fs::read_to_string(repo.join(file)).ok()?;
+        pattern_advice::import_of(root, &source)
+    })
+}
+
 /// The rule `request` describes, still untested.
 pub fn build(request: &Request) -> Result<Draft> {
     let sentence = request.sentence.trim();
@@ -285,10 +427,19 @@ pub fn build(request: &Request) -> Result<Draft> {
         None => id_from(sentence),
     };
     let (engine, language, check, trigger) = match &request.look {
-        Look::Pattern { language, pattern } => (
+        Look::Pattern {
+            language,
+            pattern,
+            paths,
+            ignores,
+        } => (
             Engine::AstGrep,
             Some(language.clone()),
-            Some(check_yaml(&id, language, sentence, pattern)?),
+            Some(format!(
+                "{}{}",
+                check_yaml(&id, language, sentence, pattern)?,
+                globs_yaml(paths, ignores)?
+            )),
             None,
         ),
         Look::CheckFile { language, text } => (
@@ -382,31 +533,60 @@ fn test(draft: &Draft) -> Result<()> {
         Check::AstGrep { file } => file,
         _ => bail!("only code and command rules can be drafted"),
     };
-    if hits(file, &dir, &format!("fixtures/{}", draft.bad.name))?.is_empty() {
-        bail!("the rule does not find the bad example; correct the pattern or the example");
+    let check =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let scanner = Scanner::new(&check, "check.yml").map_err(anyhow::Error::msg)?;
+    // The proof tests each example under this path, so the globs must admit it here too.
+    let shown = |index: usize, file: &DraftFile| host::shown(index, Path::new(&file.name));
+    let bad = shown(0, &draft.bad);
+    if scanner.scan(&bad, &draft.bad.content).is_empty() {
+        if !scanner.applies(&bad) && has_globs(&check, &bad)? {
+            let listed = check.contains(CORPUS_IN_SANDBOX) || !check.contains("\nfiles:");
+            let fix = match listed {
+                true => "make --ignore or `ignores:` narrower, so that it does not match that path".to_owned(),
+                false => format!("add \"{CORPUS_IN_SANDBOX}/*\" to `files:` in the rule file, or check its `ignores:`"),
+            };
+            bail!(
+                "the path filter leaves out the bad example, which is tested as {bad}, so the rule \
+                 cannot find it\n{fix}"
+            );
+        }
+        bail!(MISSES_BAD);
     }
-    let clean = draft
-        .corpus
-        .iter()
-        .flatten()
-        .map(|file| format!("corpus/{}", file.name));
-    for path in std::iter::once(format!("fixtures/{}", draft.fixed.name)).chain(clean) {
-        if let Some(line) = hits(file, &dir, &path)?.first() {
+    let fixed = (format!("fixtures/{}", draft.fixed.name), &draft.fixed);
+    let clean = draft.corpus.iter().flatten();
+    let clean = clean.map(|file| (format!("corpus/{}", file.name), file));
+    for (index, (path, file)) in std::iter::once(fixed).chain(clean).enumerate() {
+        if let Some(found) = scanner.scan(&shown(index + 1, file), &file.content).first() {
+            let line = found.line.unwrap_or(0);
             bail!("the rule also finds {path}, which must stay clean: line {line}");
         }
     }
     Ok(())
 }
 
-fn hits(check: &Path, dir: &Path, path: &str) -> Result<Vec<usize>> {
-    match astgrep::run_in(check, dir, &[path.to_owned()]) {
-        Outcome::Clean => Ok(Vec::new()),
-        Outcome::Fired(findings) => Ok(findings
-            .iter()
-            .map(|finding| finding.line.unwrap_or(0))
-            .collect()),
-        Outcome::CouldNotRun(why) => bail!("could not test {path}: {why}"),
+/// Whether a rule for the language of `path` also filters by path.
+fn has_globs(check: &str, path: &str) -> Result<bool> {
+    let language = SupportLang::from_path(path);
+    let rules = astgrep::parse_rules(check, "check.yml").map_err(anyhow::Error::msg)?;
+    Ok(rules
+        .iter()
+        .filter(|rule| Some(rule.language) == language)
+        .any(|rule| rule.files.is_some() || rule.ignores.is_some()))
+}
+
+/// The proof's own directory joins `files:`: no repository path starts with `/`.
+fn globs_yaml(paths: &[String], ignores: &[String]) -> Result<String> {
+    let mut yaml = String::new();
+    if !paths.is_empty() {
+        let examples = format!("{CORPUS_IN_SANDBOX}/*");
+        let files: Vec<&String> = paths.iter().chain([&examples]).collect();
+        yaml.push_str(&format!("files: {}\n", serde_json::to_string(&files)?));
     }
+    if !ignores.is_empty() {
+        yaml.push_str(&format!("ignores: {}\n", serde_json::to_string(ignores)?));
+    }
+    Ok(yaml)
 }
 
 /// A JSON string is a valid YAML scalar, so quoting needs no YAML writer.

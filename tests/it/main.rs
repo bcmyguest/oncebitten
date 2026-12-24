@@ -52,6 +52,7 @@ mod lsp;
 mod native_files;
 mod native_resolve;
 mod packaging;
+mod pattern_advice;
 mod pi_agent_dir;
 mod pipe;
 mod post_edit;
