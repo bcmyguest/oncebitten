@@ -23,12 +23,12 @@ oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
   --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
 
 oncebitten draft command "Never run npm install, use pnpm add" \
-  --regex '^npm\s+(install|i)\b' \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
 ```
 
 - `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. When one pattern is too narrow, write an ast-grep rule file and pass `--check <file>`.
 - `--regex` sees each simple command of a line, with wrappers such as `sudo`, `env` and `bash -c` also peeled off. Without it the regex comes from `--bad`: its program, subcommand and first flag.
+- `--wider` also blocks the same tool's other spellings, such as `npm i` and `npm add`. Draft without it first: the output lists what is not blocked and prints the wider command. Run that when the user's sentence clearly means every spelling, and say so; otherwise ask.
 - `--clean` adds similar code or a command that must stay allowed. Repeat it for the look-alikes you can think of.
 
 The command tests the rule on the examples and refuses one that fails; correct it and run it again. A second run of the same rule replaces the waiting draft.
@@ -37,7 +37,7 @@ Done when it prints the rule and `oncebitten proposals accept <id>`.
 
 ## Ask
 
-Show the user what the command printed: the sentence, both examples, and what it already finds in the repository. Ask whether to turn it on.
+Show the user what the command printed: the sentence, both examples, what is NOT blocked, and what it already finds in the repository. Ask whether to turn it on.
 
 - On yes, run the `accept` command it printed. Claude Code asks the user to confirm; on another host, or when `accept` is refused, give the user the command for their own terminal.
 - On no, run `oncebitten proposals reject <id> --reason "<their reason>"`.

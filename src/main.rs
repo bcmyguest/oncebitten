@@ -322,6 +322,9 @@ enum DraftRule {
         /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag)
         #[arg(long)]
         regex: Option<String>,
+        /// Also block the same tool's other spellings, which a draft without this lists: `pip3` and `python -m pip` for `pip`
+        #[arg(long)]
+        wider: bool,
     },
 }
 
@@ -523,7 +526,7 @@ enum RulesAction {
     },
     /// Retire a project rule: it never runs again and needs no proof
     Retire {
-        /// Rule id, as `rules list` prints it
+        /// Rule id, as `rules list` or `draft` prints it
         id: String,
         /// Why the rule no longer applies; recorded as retired_reason
         #[arg(long)]
@@ -531,12 +534,12 @@ enum RulesAction {
     },
     /// Return an active project rule to proposed, keeping its files and proof
     Rollback {
-        /// Rule id, as `rules list` prints it
+        /// Rule id, as `rules list` or `draft` prints it
         id: String,
     },
     /// Make an active rule that warns, or reminds about a command, block; run it in your own terminal, because an agent may not
     Promote {
-        /// Rule id, as `rules list` prints it
+        /// Rule id, as `rules list` or `draft` prints it
         id: String,
     },
     /// Load and resolve every rule; exit 1 on rule errors, 2 if the check cannot run
@@ -1058,7 +1061,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             )
         }
         DraftRule::Code { .. } => anyhow::bail!("name what to find with --pattern or --check"),
-        DraftRule::Command { examples, regex } => (examples, Look::Command { regex }),
+        DraftRule::Command {
+            examples,
+            regex,
+            wider,
+        } => (examples, Look::Command { regex, wider }),
     };
     let blocks_command = matches!(look, Look::Command { .. });
     let request = drafting::Request {
@@ -1077,14 +1084,24 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let row = proposals::find(&store, &queued.proposal)?;
     println!("{}", approval::preview(&row, blocks_command)?);
     let flag = if blocks_command { " --deny" } else { "" };
+    let tried = match &row.dir {
+        Some(dir) => drafting::tried(&rule::load_rule(dir)?, &request),
+        None => Vec::new(),
+    };
     if row.proven {
-        println!("tested: finds the bad example, leaves the fixed one alone");
+        println!("{}", drafting::tested(&request));
+        for line in &tried {
+            println!("{line}");
+        }
         println!("not active yet; show it to the user, and when they agree run:");
     } else {
         let dir = row.dir.context("the draft names no rule directory")?;
         let runtime = config::runtime_at(&inputs.vars, &inputs.cwd)?;
         let fix = proposals::proof_fix(&rule::load_rule(&dir)?, &dir, runtime);
         println!("not ready, accept refuses it without a proof: {fix}");
+        for line in &tried {
+            println!("{line}");
+        }
         println!("then show it to the user, and when they agree run:");
     }
     println!("  oncebitten proposals accept {}{flag}", queued.proposal);
@@ -2513,11 +2530,11 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
                 Ok(resolved) => resolved,
                 Err(failure) => exit_could_not_run(failure),
             };
-            if !resolved.iter().any(|entry| entry.id == rule) {
-                eprintln!("error: no rule named `{rule}`; see oncebitten rules list");
-                std::process::exit(2)
-            }
-            let exception = Exception::new(&rule, &paths, &reason, &expires)
+            let rule = match rules::named(&resolved, &rule) {
+                Ok(found) => &found.id,
+                Err(failure) => exit_could_not_run(failure),
+            };
+            let exception = Exception::new(rule, &paths, &reason, &expires)
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
             let path = exceptions::add(&repo, &exception)
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
@@ -2602,9 +2619,9 @@ fn run_replay(
         std::process::exit(code)
     }
     let id = id.context("replay needs a rule id or --stale")?;
-    let Some(resolved) = rules.iter().find(|resolved| resolved.id == id) else {
-        eprintln!("error: no rule named `{id}`; see oncebitten rules list");
-        std::process::exit(2)
+    let resolved = match rules::named(&rules, id) {
+        Ok(resolved) => resolved,
+        Err(failure) => exit_could_not_run(failure),
     };
     if matches!(resolved.rule.check, Check::Steer(_)) && (local || run.gateway.is_some()) {
         eprintln!("{id}: steer rules replay with the matcher; ignoring --local and --gateway");

@@ -49,7 +49,7 @@ fixed:
   created = datetime.now(UTC)
 already here: 1 hit in 1 file
   app.py:3: datetime.utcnow()
-tested: finds the bad example, leaves the fixed one alone
+tested: blocks your bad example, lets your fixed example through
 ```
 
 Say yes. In Claude Code you confirm in its permission prompt; with any other agent you run the printed `oncebitten proposals accept <id>` in your own terminal. From then on:

@@ -24,11 +24,29 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
-| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad` |
+| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone |
+| `command --wider` | Also block the same tool's other spellings, which a draft without it lists as not blocked |
 
 The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
 
-When you type a prompt with a sentence that starts with "never", "always", "from now on" or "going forward", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for prompts relayed by another agent.
+A test on two examples says nothing about other spellings of the command, so `draft command` also tries the rule on those and prints what it blocks and what it does not:
+
+```text
+tested: blocks your bad example, lets your fixed example through
+also tried, blocked:
+  the same after sudo, env, cd … &&, bash -c, a path
+also tried, NOT blocked:
+  pip3 install requests
+  python -m pip install requests
+  python3 -m pip install requests
+  uv pip install requests  (another tool: needs a rule of its own)
+to block the same tool's other spellings too, draft the wider rule in its place:
+  oncebitten draft command 'Never run pip install, use uv add' --bad 'pip install requests' --fixed 'uv add requests' --wider
+```
+
+Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool. oncebitten knows other spellings for `pip`, `npm`, `npx`, `yarn` and `pnpm`; for any other command it says that it tried none.
+
+When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
 
 ## From cluster to proposal
 
@@ -71,7 +89,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 
 - `bad` is the cluster's latest recorded command, as a `{"event": "tool", "tool", "command"}` event.
 - A user-correction cluster's evidence is a prompt, not a command. Its `bad` is the latest command in the corrected turns (see [triage.md](triage.md#call-contract)) that the model's own `bad` command matches once turned into the trigger below. With no such command nothing is written and triage warns `not queued`.
-- The trigger is `bad`'s tool plus a regex on its program, its first subcommand (a word before any flag) and its first flag, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. Leading `NAME=value` assignments and a path on the program are ignored.
+- The trigger is `bad`'s tool plus a regex on its program (`python -m pip` counts as one), its first subcommand (a word before any flag) and its first flag, with only options between program and subcommand, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. Leading `NAME=value` assignments and a path on the program are ignored.
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
 - A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
