@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1090,6 +1090,18 @@ impl Store {
             .query_proposals("WHERE cluster = ?1", &[&cluster])?
             .into_iter()
             .next())
+    }
+
+    /// Every repository an event or a proposal names.
+    pub fn repos(&self) -> Result<Vec<PathBuf>> {
+        let mut statement = self.conn.prepare(
+            "SELECT repo FROM events WHERE repo IS NOT NULL UNION SELECT repo FROM proposals",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let repos: BTreeSet<PathBuf> = rows
+            .map(|repo| Ok(normalised_repo(&repo?)))
+            .collect::<Result<_>>()?;
+        Ok(repos.into_iter().collect())
     }
 
     /// Every queued row, oldest first.

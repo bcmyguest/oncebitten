@@ -2,6 +2,7 @@
 //! the hooks `hooks install` would add, the presets `init` would enable and
 //! the pre-push gate, and applies that plan.
 
+pub mod left;
 pub mod remove;
 
 use std::collections::BTreeMap;

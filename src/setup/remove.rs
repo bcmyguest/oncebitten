@@ -51,6 +51,8 @@ pub enum Step {
     Settings(PathBuf),
     /// The gate entry goes; `None` when the file held nothing else.
     Config { path: PathBuf, text: Option<String> },
+    /// Something oncebitten recorded goes: `--purge` only.
+    Record { path: PathBuf, holds: &'static str },
     Agent {
         kind: HookKind,
         host: Host,
@@ -101,6 +103,9 @@ impl Step {
                     path.display()
                 ),
             },
+            Step::Record { path, holds } => {
+                format!("records       {}: delete; {holds}", path.display())
+            }
             Step::Agent { kind, host, path } => format!(
                 "agent hook    {}: remove {} {}",
                 path.display(),
@@ -149,6 +154,17 @@ impl Step {
                 text: Some(text),
             } => {
                 fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))?
+            }
+            Step::Record { path, .. } => {
+                let gone = match path.is_dir() {
+                    true => fs::remove_dir_all(path),
+                    false => fs::remove_file(path),
+                };
+                match gone {
+                    // SQLite removes its own side files.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    other => other.with_context(|| format!("cannot delete {}", path.display()))?,
+                }
             }
             Step::Agent { kind, host, path } => {
                 match kind {

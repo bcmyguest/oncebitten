@@ -283,12 +283,17 @@ fn example(dir: &Path, stem: &str) -> Result<String> {
 
 /// The id is agent input, so its hash names the file.
 fn grant_path(db: &Path, id: &str) -> PathBuf {
-    db.with_file_name(GRANTS_DIR).join(proof::text_sha256(id))
+    grants_dir(db).join(proof::text_sha256(id))
+}
+
+/// Where the questions to a person are recorded, beside the store at `db`.
+pub fn grants_dir(db: &Path) -> PathBuf {
+    db.with_file_name(GRANTS_DIR)
 }
 
 fn write_grant(db: &Path, id: &str, grant: &Grant) -> Result<()> {
     let path = grant_path(db, id);
-    let dir = db.with_file_name(GRANTS_DIR);
+    let dir = grants_dir(db);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     std::fs::write(&path, serde_json::to_string(grant)?)
         .with_context(|| format!("writing {}", path.display()))

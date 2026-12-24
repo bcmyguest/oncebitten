@@ -21,16 +21,17 @@ On macOS or Linux, inside your repository:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 oncebitten setup
 ```
 
-If the installer says that it is not on your `PATH`, run the line it prints before `oncebitten setup`.
+Add the `export` line to your shell profile too, so that new terminals and your agent find `oncebitten`.
 
 `setup` shows its plan and asks once before it writes. It installs the hooks of the agents it finds and a pre-push check, then lists what a few starter rules find in your code and gives one next step. It changes no file that git tracks, and it turns on a linter rule only when the linter runs and your code passes. `oncebitten setup --share` [sets the repository up for your team](docs/install.md#teams).
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
 
-To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall). Your rules and records stay.
+To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall): the command ends with the lines to run. Your rules and records stay until you add `--purge`, which deletes the records.
 
 ## Your first rule
 

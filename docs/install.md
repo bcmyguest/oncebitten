@@ -218,7 +218,7 @@ The templates in `templates/` install a pinned release with `install.sh`. The pr
 ## Uninstall
 
 ```sh
-oncebitten setup --remove [--dry-run] [--yes]
+oncebitten setup --remove [--purge] [--dry-run] [--yes]
 ```
 
 Run it in each repository you set up, then remove the package, then for npm the cache folder. It prints what it will take out and asks once:
@@ -231,10 +231,25 @@ Run it in each repository you set up, then remove the package, then for npm the 
 | Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. |
 | Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
 | Stays | Your rules and every other setting in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
+| Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, and the copies of shared and shipped rules, for every repository on this machine. |
+
+It ends with what is left and the command for each part:
+
+```text
+still there: /home/you/.local/share/oncebitten/events.db (recorded prompts, commands and proposals of every repository)
+still there: /home/you/.local/share/oncebitten/approvals (questions about turning a rule on)
+to remove the rest, in this order:
+  in /home/you/api, whose pushes still run oncebitten: oncebitten setup --remove
+  in any other repository you set up: oncebitten setup --remove
+  the records, of every repository: oncebitten setup --remove --purge
+  the programs: rm '/home/you/.local/bin/oncebitten' '/home/you/.local/bin/oncebitten-checker'
+```
+
+It names the repositories that its records mention, and does not search the disk. `--purge` deletes those records, so use it last.
 
 A second run finds nothing to remove. Exit 0 when done or declined, 1 when something is left for you or failed, 2 on a refusal or an error.
 
-Then remove the package the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
+Then remove the package the way it came; the last line above names the command when oncebitten can tell: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
 
 With npm or `npx`, delete the cache folder last. It holds the binaries that the launcher downloaded:
 

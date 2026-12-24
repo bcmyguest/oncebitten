@@ -8,6 +8,7 @@ Run this inside a git repository:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.sh | sh   # macOS, Linux
+export PATH="$HOME/.local/bin:$PATH"   # add this to your shell profile too
 oncebitten setup    # agent hooks, presets and the pre-push gate
 oncebitten doctor   # check the result; changes nothing
 ```
