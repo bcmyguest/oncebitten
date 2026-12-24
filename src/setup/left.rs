@@ -78,8 +78,23 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
     Ok(all.into_iter().filter(|(path, _)| path.exists()).collect())
 }
 
-/// The commands that remove both programs, by the way `exe` was installed.
+/// The commands that remove both programs, by the way `exe` was installed, and
+/// the copies of the npm launcher, which a push hook can still run after `npm rm`.
 pub fn program_commands(inputs: &Inputs, exe: &Path, platform: Platform) -> Vec<String> {
+    let copies = npm_copies(inputs, platform);
+    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let from_npm = |copy: &PathBuf| exe.parent().is_some_and(|dir| real(dir) == real(copy));
+    let mut commands = match copies.iter().any(from_npm) {
+        true => vec!["npm rm -g oncebitten".to_owned()],
+        false => installed_by(exe, platform),
+    };
+    if !copies.is_empty() {
+        commands.push(delete(&copies, true, platform));
+    }
+    commands
+}
+
+fn installed_by(exe: &Path, platform: Platform) -> Vec<String> {
     let text = exe.to_string_lossy().replace('\\', "/");
     if let Some((_, command)) = TOOL_DIRS.iter().find(|(dir, _)| text.contains(dir)) {
         return vec![(*command).to_owned()];
@@ -96,14 +111,6 @@ pub fn program_commands(inputs: &Inputs, exe: &Path, platform: Platform) -> Vec<
     if listed.is_ok_and(|text| text.contains("\"oncebitten ")) {
         return vec!["cargo uninstall oncebitten".to_owned()];
     }
-    let real = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    // The npm launcher keeps the programs in `<cache>/<version>/`.
-    if npm_cache(inputs, platform).is_some_and(|cache| real(&cache) == real(above)) {
-        return vec![
-            "npm rm -g oncebitten".to_owned(),
-            delete(&[dir.to_owned()], true, platform),
-        ];
-    }
     let programs: Vec<PathBuf> = PROGRAMS
         .iter()
         .map(|name| match exe.extension() {
@@ -116,6 +123,43 @@ pub fn program_commands(inputs: &Inputs, exe: &Path, platform: Platform) -> Vec<
         return Vec::new();
     }
     vec![delete(&programs, false, platform)]
+}
+
+/// The `<cache>/<version>` directories that hold nothing but the programs; the
+/// cache itself may be a directory that other software uses too.
+fn npm_copies(inputs: &Inputs, platform: Platform) -> Vec<PathBuf> {
+    let Some(cache) = npm_cache(inputs, platform) else {
+        return Vec::new();
+    };
+    let entries = |dir: &Path| -> Vec<fs::DirEntry> {
+        fs::read_dir(dir).map_or_else(|_| Vec::new(), |found| found.flatten().collect())
+    };
+    let is_program = |entry: &fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        PROGRAMS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+    };
+    let mut found: Vec<PathBuf> = entries(&inputs.cwd.join(cache))
+        .into_iter()
+        .filter(|entry| {
+            let version = entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(|c: char| c.is_ascii_digit());
+            // A link is not followed.
+            let own = version && entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let inside = if own {
+                entries(&entry.path())
+            } else {
+                Vec::new()
+            };
+            !inside.is_empty() && inside.iter().all(is_program)
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
 }
 
 /// The cache of the npm launcher, as `cacheRoot` in `packaging/npm/oncebitten/lib/launch.js` finds it.

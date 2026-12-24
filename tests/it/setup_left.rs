@@ -180,6 +180,7 @@ fn each_install_route_gets_its_own_command() {
     let caches = root.join("caches");
     let found = inputs(&[("XDG_CACHE_HOME", &caches)]);
     let version = caches.join("oncebitten").join("0.9.0");
+    touch(&version.join("oncebitten"), "");
     let npm = left::program_commands(&found, &version.join("oncebitten"), Platform::Unix);
     assert_eq!(npm[0], "npm rm -g oncebitten");
     assert_eq!(npm[1], format!("rm -r '{}'", version.display()));
@@ -193,6 +194,7 @@ fn each_install_route_gets_its_own_command() {
     );
     let moved = root.join("elsewhere");
     let chosen = inputs(&[("ONCEBITTEN_CACHE_DIR", &moved)]);
+    touch(&moved.join("0.9.0/oncebitten"), "");
     let npm = left::program_commands(&chosen, &moved.join("0.9.0/oncebitten"), Platform::Unix);
     assert_eq!(npm[0], "npm rm -g oncebitten");
 
@@ -221,4 +223,47 @@ fn each_install_route_gets_its_own_command() {
             "Remove-Item -LiteralPath '{quoted}{sep}oncebitten.exe', '{quoted}{sep}oncebitten-checker.exe'"
         )]
     );
+}
+
+#[test]
+fn the_npm_launchers_copies_are_named_and_nothing_beside_them() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let cache = temp.path().join("shared");
+    let set = inputs(&[("ONCEBITTEN_CACHE_DIR", &cache)]);
+    let commands = || {
+        let exe = temp.path().join("uv/tools/oncebitten/bin/oncebitten");
+        left::program_commands(&set, &exe, Platform::Unix)
+    };
+    let uv = "uv tool uninstall oncebitten".to_owned();
+    assert_eq!(commands(), std::slice::from_ref(&uv));
+
+    touch(&cache.join("notes.txt"), "mine");
+    touch(&cache.join("1.0/oncebitten"), "");
+    touch(&cache.join("1.0/other-tool"), "mine");
+    touch(&cache.join("tools/oncebitten"), "mine");
+    touch(&cache.join("2.0/other-tool"), "mine");
+    fs::create_dir_all(cache.join("3.0")).unwrap();
+    assert_eq!(commands(), std::slice::from_ref(&uv));
+
+    let (old, new) = (cache.join("0.8.4"), cache.join("0.9.0"));
+    touch(&old.join("oncebitten"), "");
+    touch(&new.join("oncebitten.exe"), "");
+    touch(&new.join("oncebitten-checker.exe"), "");
+    let both = format!("rm -r '{}' '{}'", old.display(), new.display());
+    assert_eq!(commands(), [uv, both]);
+}
+
+#[test]
+fn the_removal_names_a_copy_in_the_default_cache() {
+    let repo = Repo::new();
+    let caches = repo.root.path().join("caches");
+    let copy = caches.join("oncebitten").join("0.9.0");
+    touch(&copy.join("oncebitten"), "");
+    let env = [
+        ("XDG_CACHE_HOME", caches.to_str().unwrap()),
+        ("ONCEBITTEN_CACHE_DIR", ""),
+    ];
+    let output = repo.run(&["setup", "--remove", "--yes"], &env);
+    let named = stdout(&output).contains(&copy.display().to_string());
+    assert_eq!(named, cfg!(unix), "{}", both(&output));
 }
