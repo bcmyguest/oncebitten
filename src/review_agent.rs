@@ -280,16 +280,20 @@ pub fn preview(comments: &[ReviewComment], agents: &[Agent], tracked: &BTreeSet<
 }
 
 /// The free command that records what `preview` counted.
-fn next_step(comments: &[ReviewComment], agents: &[Agent]) -> String {
-    let mut out = "No model ran, and nothing was recorded.\n".to_owned();
-    let oldest = comments
+fn harvest(comments: &[ReviewComment], agents: &[Agent]) -> Option<String> {
+    comments
         .iter()
         .filter(|c| agents.iter().any(|agent| agent.wrote(c)))
         .filter_map(|c| c.created.get(..10))
-        .min();
-    if let Some(day) = oldest {
+        .min()
+        .map(|day| format!("oncebitten review-comments --since {day}"))
+}
+
+fn next_step(comments: &[ReviewComment], agents: &[Agent]) -> String {
+    let mut out = "No model ran, and nothing was recorded.\n".to_owned();
+    if let Some(command) = harvest(comments, agents) {
         out.push_str(&format!(
-            "next:\n  oncebitten review-comments --since {day}\n    records these comments from closed pull requests and drafts what repeats; free\n  oncebitten proposals list\n    the drafts; none is active until you accept it\n"
+            "next:\n  {command}\n    records these comments from closed pull requests and drafts what repeats; free\n  oncebitten proposals list\n    the drafts; none is active until you accept it\n"
         ));
     }
     out
@@ -536,6 +540,9 @@ impl Step {
                         let tracked = reviews::tracked_paths(root)?;
                         for line in preview(&self.comments, agents, &tracked).lines() {
                             println!("                 {line}");
+                        }
+                        if let Some(command) = harvest(&self.comments, agents) {
+                            println!("                 to draft what repeats, free: {command}");
                         }
                     }
                 }

@@ -55,7 +55,7 @@ The comments are untrusted: an agent quotes the pull request it reads, and anyon
 
 ## Harvest closed pull requests
 
-Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls. One scheduled job learns from both sources: each pull request's review comments and the corrections in its commits (a line one commit of the pull request added and a later one rewrote), as `oncebitten corrections <pr>` finds them ([corrections.md](corrections.md)).
+Without a PR number the command harvests: it lists the pull requests closed (merged or not) in a window and reads each one as above, oldest close first. This is Kodus's weekly learning cron ([research](research/review-comment-rules.md)) without its model calls. One scheduled job reads both sources: each pull request's review comments and the corrections in its commits (a line one commit of the pull request added and a later one rewrote), as `oncebitten corrections <pr>` finds them ([corrections.md](corrections.md)). Review comments can draft rules; commit corrections are evidence only.
 
 ```sh
 oncebitten review-comments --no-corrections     # review comments only

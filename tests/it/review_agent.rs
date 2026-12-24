@@ -213,6 +213,10 @@ fn setup_finds_the_agent_and_a_named_or_refused_one_wins() {
     let text = stdout(&output);
     assert!(text.contains("would learn from CodeRabbit;"), "{text}");
     assert!(text.contains("CodeRabbit: 1 comment on 1 pull request"));
+    assert!(
+        text.contains("to draft what repeats, free: oncebitten review-comments --since 20"),
+        "{text}"
+    );
     assert_eq!(setup.config(), None);
 
     let text = stdout(&setup.run(&["setup", "--dry-run", "--review-agent", "none"]));

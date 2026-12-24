@@ -31,14 +31,14 @@ const GATE_HOOK_PYTHON: &str = "oncebitten-gate-python";
 const BIN_NAME: &str = "oncebitten";
 const PREK: &str = "prek";
 const PRE_COMMIT: &str = "pre-commit";
-const UVX: &str = "uvx";
 const HOOK_TYPE_ARGS: [&str; 3] = ["install", "--hook-type", "pre-push"];
 /// What a repository without the git hook means, as doctor and setup say it.
 pub const PUSH_UNCHECKED: &str =
     "no git pre-push hook runs the gate: pushes from this machine are not checked";
 /// Text in a pre-push script that runs the gate: what prek and pre-commit
 /// install, or a hand-written call.
-const RUNNER_MARKERS: [&str; 3] = ["prek", "pre-commit", "oncebitten gate"];
+const RUNNER_MARKERS: [&str; 4] = ["prek", "pre-commit", "oncebitten gate", GATE_ARGS];
+const GATE_ARGS: &str = "gate pre-push";
 
 /// Project config text with presets added, and the ids added.
 pub type MergedConfig = (String, Vec<String>);
@@ -99,9 +99,14 @@ pub enum ConfigStep {
 pub enum PushStep {
     Present(PathBuf),
     Run(Vec<String>),
-    /// No hook runner on PATH: the command the user runs.
-    Manual(String),
-    /// The runner's install command failed; the command to rerun by hand.
+    /// No hook runner on PATH and no hook yet: setup writes one that runs the gate.
+    Write {
+        path: PathBuf,
+        text: String,
+    },
+    /// The repository has its own hook, or a hooks directory setup does not own.
+    Manual(PathBuf),
+    /// Installing failed; the command to run by hand.
     Failed(String),
 }
 
@@ -456,38 +461,97 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Whether a line of the script at `hook` that is not a comment holds a marker.
+fn runs_any(hook: &Path, markers: &[&str]) -> bool {
+    fs::read_to_string(hook).is_ok_and(|text| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| markers.iter().any(|marker| line.contains(marker)))
+    })
+}
+
+/// Whether the hook calls the gate itself, not through prek or pre-commit.
+pub fn calls_gate(hook: &Path) -> bool {
+    runs_any(hook, &[GATE_ARGS])
+}
+
 /// The pre-push hook step: present when git's pre-push hook runs prek,
-/// pre-commit or the gate, else the install command of whichever is on `PATH`.
+/// pre-commit or the gate, else the install command of whichever is on `PATH`,
+/// else a hook of our own when there is none to lose.
 pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
-    let hook = check::git_paths(inputs, root, &["rev-parse", "--git-path", "hooks/pre-push"])?
-        .into_iter()
-        .next()
-        .context("git rev-parse printed no path")?;
+    let lines = check::git_paths(
+        inputs,
+        root,
+        &[
+            "rev-parse",
+            "--git-common-dir",
+            "--git-path",
+            "hooks/pre-push",
+        ],
+    )?;
+    let [common, hook] = lines.as_slice() else {
+        anyhow::bail!("git rev-parse did not print the git directory and the hook path");
+    };
+    let own = root.join(common).join("hooks").join("pre-push");
     let hook = root.join(hook);
-    let ours = is_executable(&hook)
-        && fs::read_to_string(&hook).is_ok_and(|text| {
-            text.lines()
-                .filter(|line| !line.trim_start().starts_with('#'))
-                .any(|line| RUNNER_MARKERS.iter().any(|marker| line.contains(marker)))
-        });
-    if ours {
+    if is_executable(&hook) && runs_any(&hook, &RUNNER_MARKERS) {
         return Ok(PushStep::Present(hook));
     }
-    let command = |program: &str| {
-        std::iter::once(program.to_owned())
-            .chain(HOOK_TYPE_ARGS.map(str::to_owned))
-            .collect()
-    };
-    Ok(match [PREK, PRE_COMMIT].into_iter().find(|p| find_on_path(p).is_some()) {
-        Some(program) => PushStep::Run(command(program)),
-        None => PushStep::Manual(match find_on_path(UVX) {
-            Some(_) => format!("{UVX} {PREK} {}", HOOK_TYPE_ARGS.join(" ")),
-            None => format!(
-                "uv tool install {PREK} && {PREK} {}  (uv: https://docs.astral.sh/uv/getting-started/installation/)",
-                HOOK_TYPE_ARGS.join(" ")
-            ),
-        }),
+    if let Some(program) = [PREK, PRE_COMMIT]
+        .into_iter()
+        .find(|program| find_on_path(program).is_some())
+    {
+        return Ok(PushStep::Run(
+            std::iter::once(program)
+                .chain(HOOK_TYPE_ARGS)
+                .map(str::to_owned)
+                .collect(),
+        ));
+    }
+    // `core.hooksPath` may be a directory every repository shares.
+    if hook != own || fs::symlink_metadata(&hook).is_ok() {
+        return Ok(PushStep::Manual(hook));
+    }
+    Ok(PushStep::Write {
+        path: hook,
+        text: push_script(&hooks::current_exe()?),
     })
+}
+
+/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it.
+fn push_script(exe: &Path) -> String {
+    let exe = exe.display().to_string().replace('\\', "/");
+    let exe = exe.replace('\'', r"'\''");
+    format!(
+        "#!/bin/sh\n\
+         # Written by `oncebitten setup`: checks what this push sends. Delete this file to stop it.\n\
+         command -v oncebitten >/dev/null 2>&1 && exec oncebitten {GATE_ARGS} --git-hook \"$1\"\n\
+         exec '{exe}' {GATE_ARGS} --git-hook \"$1\"\n"
+    )
+}
+
+/// How a person adds the gate to a hook setup leaves alone.
+pub fn push_by_hand(hook: &Path) -> String {
+    format!(
+        "add this line to {}: oncebitten {GATE_ARGS} || exit 1",
+        hook.display()
+    )
+}
+
+/// Writes the git hook; an existing file is an error, never overwritten.
+pub fn write_push(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Runs the hook runner's install command in `root`.
@@ -508,15 +572,26 @@ pub fn run_push(command: &[String], root: &Path) -> Result<()> {
 }
 
 /// The presets `init` would enable and the project config with them added;
-/// `None` for the config when every preset is already listed.
-pub fn plan_presets(root: &Path) -> Result<(init::Plan, PathBuf, Option<MergedConfig>)> {
-    let plan = init::plan(root);
+/// `None` for the config when every preset is already listed. Presets in
+/// `leave_off` are dropped unless the config already lists them.
+pub fn plan_presets(
+    root: &Path,
+    leave_off: &[&str],
+) -> Result<(init::Plan, PathBuf, Option<MergedConfig>)> {
+    let mut plan = init::plan(root);
     let path = init::config_path(root);
     let existing = match fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error).context(format!("reading {}", path.display())),
     };
+    let listed = |id: &str| {
+        existing
+            .as_deref()
+            .is_some_and(|text| text.contains(&format!("\"{id}\"")))
+    };
+    plan.presets
+        .retain(|preset| !leave_off.contains(&preset.id) || listed(preset.id));
     let ids: Vec<&str> = plan.presets.iter().map(|preset| preset.id).collect();
     let config = init::merged_config(existing.as_deref(), &ids)?;
     Ok((plan, path, config))

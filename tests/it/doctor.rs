@@ -165,6 +165,17 @@ mod cli {
     }
 
     #[test]
+    fn a_hook_that_runs_the_gate_itself_needs_no_runner() {
+        let repo = healthy();
+        fs::remove_file(repo.root.path().join("bin/pre-commit")).unwrap();
+        super::support::write_script(&push_hook(&repo), "exec oncebitten gate pre-push");
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "pre-commit").contains("not needed"), "{out}");
+    }
+
+    #[test]
     fn the_hook_prek_installs_counts() {
         let repo = healthy();
         super::support::write_script(
