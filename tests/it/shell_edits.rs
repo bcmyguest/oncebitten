@@ -1,7 +1,11 @@
 use crate::support;
 
 use std::path::Path;
+use std::time::Duration;
 
+use oncebitten::config::Inputs;
+use oncebitten::host::Host;
+use oncebitten::post_edit;
 use serde_json::{json, Value};
 use support::{both, code, stdout, Repo};
 
@@ -61,7 +65,7 @@ fn claude_write(repo: &Repo, rel: &str) -> String {
         "hook_event_name": "PostToolUse",
         "cwd": repo.project(),
         "tool_name": "Write",
-        "tool_input": {"file_path": repo.project().join(rel), "content": ""},
+        "tool_input": {"file_path": repo.project().join(rel).components().collect::<std::path::PathBuf>(), "content": ""},
         "tool_response": {"success": true},
     });
     let post = ["post-edit", "--host", "claude"];
@@ -131,6 +135,34 @@ fn codex_is_told_as_added_context() {
     assert!(context.as_str().unwrap().contains("app.py:3"), "{value}");
 }
 
+/// Copilot names no call in its payloads.
+#[test]
+fn copilot_is_told_of_each_of_two_parallel_commands() {
+    let repo = utcnow_repo();
+    let payload = |command: &str, done: bool| {
+        let mut value = json!({
+            "sessionId": "s1",
+            "cwd": repo.project(),
+            "toolName": "bash",
+            "toolArgs": json!({"command": command}).to_string(),
+        });
+        if done {
+            value["toolResult"] = json!({"resultType": "success", "textResultForLlm": ""});
+        }
+        value.to_string()
+    };
+    let steer = ["steer", "--host", "copilot"];
+    let post = ["post-edit", "--host", "copilot"];
+    hook(&repo, &steer, &payload("one", false));
+    repo.write("one.py", BAD);
+    hook(&repo, &steer, &payload("two", false));
+    let one = hook(&repo, &post, &payload("one", true));
+    assert!(one.contains("one.py:3"), "{one}");
+    repo.write("two.py", BAD);
+    let two = hook(&repo, &post, &payload("two", true));
+    assert!(two.contains("two.py:3") && !two.contains("one.py"), "{two}");
+}
+
 #[test]
 fn a_command_that_changes_nothing_is_silent_about_a_dirty_file() {
     let repo = utcnow_repo();
@@ -165,11 +197,43 @@ fn a_hit_that_was_fixed_and_comes_back_is_told_again() {
 #[test]
 fn a_hit_the_edit_tool_told_is_not_told_after_a_command() {
     let repo = utcnow_repo();
-    repo.write("app.py", BAD);
-    reason(&claude_write(&repo, "app.py"));
+    repo.write("src/app.py", BAD);
+    reason(&claude_write(&repo, "src/app.py"));
     let more = format!("{BAD}y = 1\n");
+    assert_eq!(told(&repo, || repo.write("src/app.py", &more)), "");
+    reason(&claude_write(&repo, "src/app.py"));
+}
+
+#[test]
+fn a_told_hit_is_not_repeated_after_a_check_that_ran_out_of_time() {
+    let repo = utcnow_repo();
+    reason(&told(&repo, || repo.write("app.py", BAD)));
+    let dir = repo.project();
+    let steer = ["steer", "--host", "claude"];
+    hook(&repo, &steer, &payload(CLAUDE_PRE, &dir, "late"));
+    repo.write("app.py", &format!("{BAD}y = 1\n"));
+    let at = |name: &str| repo.root.path().join(name).display().to_string();
+    let inputs = Inputs {
+        cwd: dir.clone(),
+        vars: [
+            ("XDG_CONFIG_HOME", at("config")),
+            ("XDG_DATA_HOME", at("data")),
+            ("GIT_CONFIG_GLOBAL", at("empty.gitconfig")),
+            ("PATH", std::env::var("PATH").unwrap()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect(),
+    };
+    let late = post_edit::run(
+        Host::Claude,
+        &payload(CLAUDE_POST, &dir, "late"),
+        &inputs,
+        Duration::ZERO,
+    );
+    assert!(late.unwrap().unwrap().contains("not checked"));
+    let more = format!("{BAD}y = 2\n");
     assert_eq!(told(&repo, || repo.write("app.py", &more)), "");
-    reason(&claude_write(&repo, "app.py"));
 }
 
 #[test]

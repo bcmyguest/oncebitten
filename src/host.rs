@@ -372,7 +372,7 @@ pub fn normalize_edit(payload: &str) -> Result<Option<EditInput>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellCall {
     pub session: Option<String>,
-    /// The host's id of the call; Copilot and Cursor name none.
+    /// The host's id of the call, or its input where the host names no id (Copilot, Cursor).
     pub call: Option<String>,
     pub cwd: Option<String>,
     /// The host reports it with its own event for failed calls.
@@ -402,7 +402,7 @@ fn shell_call(
     Ok(
         (shell && wanted(&value, event_name.as_deref())).then(|| ShellCall {
             session: first_string(&value, SESSION_KEYS),
-            call: first_string(&value, CALL_KEYS),
+            call: first_string(&value, CALL_KEYS).or_else(|| Some(tool_input(&value).to_string())),
             cwd: cwd(&value),
             failed: event_name.as_deref() == Some(FAILED_TOOL_EVENT),
         }),

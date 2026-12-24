@@ -1,11 +1,10 @@
 //! `oncebitten post-edit`: after an agent writes files with an edit tool or a
-//! shell command, runs the
-//! live per-file rules on them and hands the findings back to the agent in the
-//! same turn, in the host's post-tool hook output.
+//! shell command, runs the live per-file rules on them and hands the findings
+//! back to the agent in the same turn, in the host's post-tool hook output.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -86,14 +85,15 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs, budget: Duration) -> Resu
             return Ok(None);
         }
         let mut told = Told::open(vars, session)?;
-        forget_fixed(vars, &changed, &mut told, budget)?;
+        let deadline = Instant::now() + budget;
+        forget_fixed(vars, &changed, &mut told, deadline)?;
         let mut paths = changed.paths;
         let mut left = Left {
             files: paths.len().saturating_sub(MAX_FILES),
             hits: 0,
         };
         paths.truncate(MAX_FILES);
-        let mut scans = scan(vars, &paths, budget)?;
+        let mut scans = scan(vars, &paths, deadline)?;
         keep_new(&mut scans, &mut told, &mut left);
         told.save()?;
         count_fires(vars, &scans);
@@ -108,7 +108,7 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs, budget: Duration) -> Resu
     let Some(edit) = host::normalize_edit(payload)? else {
         return Ok(None);
     };
-    let scans = scan(vars, &edit.paths, budget)?;
+    let scans = scan(vars, &edit.paths, Instant::now() + budget)?;
     count_fires(vars, &scans);
     if let Err(error) = remember(vars, host::session(payload)?.as_deref(), &scans) {
         eprintln!("oncebitten post-edit: a later command may repeat these findings: {error:#}");
@@ -122,13 +122,13 @@ pub fn supported(host: Host) -> bool {
     matches!(host, Host::Claude | Host::Codex | Host::Copilot | Host::Pi)
 }
 
-/// Scans each written file that exists and holds UTF-8 text, within `budget`.
+/// Scans each written file that exists and holds UTF-8 text, until `deadline`.
 pub fn report(
     vars: &BTreeMap<String, String>,
     edit: &EditInput,
     budget: Duration,
 ) -> Result<Option<Report>> {
-    let scans = scan(vars, &edit.paths, budget)?;
+    let scans = scan(vars, &edit.paths, Instant::now() + budget)?;
     count_fires(vars, &scans);
     Ok(render(&scans, Writer::Edit, &Left::default()))
 }
@@ -140,12 +140,19 @@ struct Written {
     scanned: Scanned,
 }
 
+impl Written {
+    /// Whether every rule ran, so that a hit it does not hold is gone.
+    fn complete(&self) -> bool {
+        let mut results = self.scanned.results.iter();
+        self.scanned.skipped.is_empty() && results.all(|result| result.hits.is_ok())
+    }
+}
+
 fn scan(
     vars: &BTreeMap<String, String>,
     paths: &[PathBuf],
-    budget: Duration,
+    deadline: Instant,
 ) -> Result<Vec<Written>> {
-    let deadline = Instant::now() + budget;
     let mut scans = Vec::new();
     for path in paths {
         let Ok(text) = std::fs::read_to_string(path) else {
@@ -189,23 +196,28 @@ fn forget_fixed(
     vars: &BTreeMap<String, String>,
     changed: &Changed,
     told: &mut Told,
-    budget: Duration,
+    deadline: Instant,
 ) -> Result<()> {
-    let mut paths: Vec<PathBuf> = told.paths().into_iter().map(PathBuf::from).collect();
+    let mut paths: Vec<PathBuf> = told.paths();
     paths.retain(|path| {
         !path.as_os_str().is_empty() && !changed.paths.contains(path) && changed.touched(path)
     });
-    let scans = scan(vars, &paths, budget)?;
+    let scans = scan(vars, &paths, deadline)?;
     for path in &paths {
-        let name = path.to_string_lossy();
+        if scans
+            .iter()
+            .any(|written| written.path == *path && !written.complete())
+        {
+            continue;
+        }
         let there: Vec<String> = scans
             .iter()
             .filter(|written| written.path == *path)
             .flat_map(hit_keys)
             .collect();
-        let mut keys = told.of(&name).to_vec();
+        let mut keys = told.of(path).to_vec();
         keys.retain(|key| there.contains(key));
-        told.set(&name, keys);
+        told.set(path, keys);
     }
     Ok(())
 }
@@ -225,11 +237,11 @@ fn hit_keys(written: &Written) -> Vec<String> {
 /// `MAX_HITS`, and records the rest as told.
 fn keep_new(scans: &mut [Written], told: &mut Told, left: &mut Left) {
     let mut room = MAX_HITS;
-    let mut failures = told.of(FAILURES).to_vec();
+    let mut failures = told.of(Path::new(FAILURES)).to_vec();
     for written in scans {
-        let path = written.path.to_string_lossy().into_owned();
+        let complete = written.complete();
         let mut before: HashMap<String, usize> = HashMap::new();
-        for key in told.of(&path) {
+        for key in told.of(&written.path) {
             *before.entry(key.clone()).or_default() += 1;
         }
         let mut now = Vec::new();
@@ -261,9 +273,14 @@ fn keep_new(scans: &mut [Written], told: &mut Told, left: &mut Left) {
                 }
             }
         }
-        told.set(&path, now);
+        if !complete {
+            for (key, count) in before {
+                now.extend(std::iter::repeat_n(key, count));
+            }
+        }
+        told.set(&written.path, now);
     }
-    told.set(FAILURES, failures);
+    told.set(Path::new(FAILURES), failures);
 }
 
 /// Records what an edit tool's report tells, all of it.
@@ -277,7 +294,13 @@ fn remember(
     }
     let mut told = Told::open(vars, session)?;
     for written in scans {
-        told.set(&written.path.to_string_lossy(), hit_keys(written));
+        let mut keys = hit_keys(written);
+        if !written.complete() {
+            let mut heard = told.of(&written.path).to_vec();
+            heard.retain(|key| !keys.contains(key));
+            keys.extend(heard);
+        }
+        told.set(&written.path, keys);
     }
     told.save()
 }

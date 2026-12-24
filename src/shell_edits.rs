@@ -83,19 +83,19 @@ impl Told {
     }
 
     /// The files with a finding the agent heard of.
-    pub fn paths(&self) -> Vec<String> {
-        self.keys.keys().cloned().collect()
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.keys.keys().map(PathBuf::from).collect()
     }
 
-    pub fn of(&self, path: &str) -> &[String] {
-        self.keys.get(path).map_or(&[], Vec::as_slice)
+    pub fn of(&self, path: &Path) -> &[String] {
+        self.keys.get(&path_key(path)).map_or(&[], Vec::as_slice)
     }
 
-    pub fn set(&mut self, path: &str, keys: Vec<String>) {
+    pub fn set(&mut self, path: &Path, keys: Vec<String>) {
         if keys.is_empty() {
-            self.keys.remove(path);
+            self.keys.remove(&path_key(path));
         } else {
-            self.keys.insert(path.to_owned(), keys);
+            self.keys.insert(path_key(path), keys);
         }
     }
 
@@ -158,6 +158,12 @@ pub fn changed(vars: &BTreeMap<String, String>, call: &ShellCall) -> Result<Opti
         }
     }
     Ok(Some(Changed { paths, began }))
+}
+
+/// One spelling per file: on Windows git writes `/` and the hosts `\`.
+fn path_key(path: &Path) -> String {
+    let path: PathBuf = path.components().collect();
+    path.to_string_lossy().into_owned()
 }
 
 fn told_file(dir: &Path, session: Option<&str>) -> PathBuf {

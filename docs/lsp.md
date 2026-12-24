@@ -62,7 +62,7 @@ It does not see:
 - files that git ignores
 - what the command committed, in a repository without a reflog file (`core.logAllRefUpdates=false`, or the `reftable` format)
 - what a background command writes after the call returned
-- a bad line whose file has exactly the content of an older git object, such as a file put back to an earlier commit
+- a bad line whose file has exactly the content of an older git object, such as a copy of a committed file, or a file put back to an earlier commit
 - an uncommitted bad line, when the same command also left a merge, cherry-pick or rebase stopped halfway
 
 The push check still judges all of these that you commit.
