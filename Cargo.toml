@@ -1,6 +1,6 @@
 [package]
 name = "oncebitten"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2021"
 description = "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push"
 license = "Apache-2.0"
