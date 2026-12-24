@@ -2849,7 +2849,10 @@ fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
                 eprintln!("oncebitten setup: {}: {error:#}", step.describe());
                 failed = true;
                 // A config removed under a hook that stayed would refuse every push.
-                if matches!(step, setup::remove::Step::Push { .. }) {
+                if matches!(
+                    step,
+                    setup::remove::Step::Push { .. } | setup::remove::Step::Registered { .. }
+                ) {
                     return Ok(1);
                 }
             }

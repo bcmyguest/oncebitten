@@ -41,6 +41,9 @@ pub const PUSH_UNCHECKED: &str =
 /// install, or a hand-written call.
 const RUNNER_MARKERS: [&str; 4] = ["prek", "pre-commit", "oncebitten gate", GATE_ARGS];
 const GATE_ARGS: &str = "gate pre-push";
+const PUSH_EVENT: &str = "pre-push";
+/// Where prek lists the events it registered in a git config file.
+const PREK_KEY: &str = "prek.managedHook";
 /// Marks a git hook setup wrote itself.
 const OWN_HOOK_LINE: &str = "# Written by `oncebitten setup`: checks what this push sends.";
 /// The line of that hook that names the binary, up to its path.
@@ -502,6 +505,40 @@ fn push_paths(inputs: &Inputs, root: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((own, root.join(hook)))
 }
 
+/// The git events prek registered in this repository's git config, each with
+/// its file: from Git 2.54 on, `prek install` writes no hook file (prek 0.6).
+fn prek_registered(inputs: &Inputs, root: &Path) -> Vec<(PathBuf, String)> {
+    let paths = [
+        "rev-parse",
+        "--git-common-dir",
+        "--git-path",
+        "config.worktree",
+    ];
+    let Ok(lines) = check::git_paths(inputs, root, &paths) else {
+        return Vec::new();
+    };
+    let [common, private] = lines.as_slice() else {
+        return Vec::new();
+    };
+    [root.join(common).join("config"), root.join(private)]
+        .into_iter()
+        .filter(|file| file.is_file())
+        .flat_map(|file| {
+            let name = file.display().to_string();
+            // Exit 1 means the key is not set.
+            let events = check::git_paths(
+                inputs,
+                root,
+                &["config", "--file", &name, "--get-all", PREK_KEY],
+            );
+            events
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |event| (file.clone(), event))
+        })
+        .collect()
+}
+
 /// The pre-push hook step: present when git's pre-push hook runs prek,
 /// pre-commit or the gate, else the install command of whichever is on `PATH`,
 /// else a hook of our own when there is none to lose.
@@ -509,6 +546,10 @@ pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
     let (own, hook) = push_paths(inputs, root)?;
     if is_executable(&hook) && runs_any(&hook, &RUNNER_MARKERS) {
         return Ok(PushStep::Present(hook));
+    }
+    let mut registered = prek_registered(inputs, root).into_iter();
+    if let Some((file, _)) = registered.find(|(_, event)| event == PUSH_EVENT) {
+        return Ok(PushStep::Present(file));
     }
     if let Some(program) = [PREK, PRE_COMMIT]
         .into_iter()
