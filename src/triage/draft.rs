@@ -62,6 +62,16 @@ pub struct Draft {
     #[serde(default, deserialize_with = "empty_vec_as_none")]
     pub corpus: Option<Vec<DraftFile>>,
     pub rationale: String,
+    /// A command steer's trigger when the author names it; else it comes from `bad`.
+    #[serde(skip)]
+    pub trigger: Option<CommandTrigger>,
+}
+
+/// The shell tool glob and command regex of a steer rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandTrigger {
+    pub tool: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +163,17 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
             at: Some("stop"),
             message: draft.rationale.trim(),
             trigger: TriggerToml::Prompt { prompt },
+        });
+    }
+    if let Some(trigger) = &draft.trigger {
+        return Some(SteerToml {
+            action: "inform",
+            at: None,
+            message: draft.rationale.trim(),
+            trigger: TriggerToml::Tool {
+                tool: trigger.tool.clone(),
+                command: trigger.command.clone(),
+            },
         });
     }
     let event = steer_event(&draft.bad.content).ok()?;

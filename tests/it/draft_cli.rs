@@ -1,0 +1,258 @@
+use crate::support;
+
+use std::fs;
+
+use serde_json::{json, Value};
+use support::{both, code, stderr, stdout, Repo};
+
+const SENTENCE: &str = "Never use eval, use ast.literal_eval";
+const CODE: [&str; 11] = [
+    "draft",
+    "code",
+    SENTENCE,
+    "--lang",
+    "python",
+    "--pattern",
+    "eval($$$ARGS)",
+    "--bad",
+    "x = eval(text)",
+    "--fixed",
+    "x = ast.literal_eval(text)",
+];
+const COMMAND: [&str; 7] = [
+    "draft",
+    "command",
+    "Never run npm install, use pnpm add",
+    "--bad",
+    "npm install left-pad",
+    "--fixed",
+    "pnpm add left-pad",
+];
+
+/// The proposal id on the `accept` line the command prints.
+fn proposal(output: &std::process::Output) -> String {
+    stdout(output)
+        .split_whitespace()
+        .skip_while(|word| *word != "accept")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no accept line: {}", both(output)))
+        .to_owned()
+}
+
+fn status(repo: &Repo, id: &str) -> String {
+    let text = fs::read_to_string(repo.local_rule_dir(id).join("rule.toml")).unwrap();
+    text.lines()
+        .find(|line| line.starts_with("status"))
+        .unwrap()
+        .to_owned()
+}
+
+fn hook(repo: &Repo, event: &str, extra: Value) -> Value {
+    let mut payload = json!({
+        "session_id": "s",
+        "cwd": repo.project(),
+        "permission_mode": "default",
+        "hook_event_name": event,
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        payload[key] = value.clone();
+    }
+    let output = repo.run_with_stdin(&["steer", "--host", "claude"], &[], &payload.to_string());
+    assert_eq!(code(&output), 0, "{}", both(&output));
+    serde_json::from_slice(&output.stdout).unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_sentence_becomes_a_command_rule_that_blocks_after_a_yes() {
+    let repo = Repo::new();
+    let drafted = repo.run(&COMMAND, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    for part in [
+        "never-run-npm-install",
+        "matches: ",
+        "npm install left-pad",
+        "pnpm add left-pad",
+        "not active yet",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"proposed\""
+    );
+    let run = |command: &str| {
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        hook(&repo, "PreToolUse", input)
+    };
+    assert_eq!(run("npm install react"), Value::Null);
+
+    let id = proposal(&drafted);
+    let accept = format!("oncebitten proposals accept {id} --deny");
+    let secret = support::approval_secret(&run(&accept));
+    let accepted = repo.run(
+        &["proposals", "accept", &id, "--deny"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    let blocked = run("npm install react");
+    let output = &blocked["hookSpecificOutput"];
+    assert_eq!(output["permissionDecision"], "deny", "{blocked}");
+    let reason = output["permissionDecisionReason"].as_str().unwrap();
+    assert!(reason.contains("use pnpm add"), "{reason}");
+    assert_eq!(run("pnpm add react"), Value::Null);
+}
+
+#[test]
+fn a_code_rule_shows_what_it_finds_here_and_waits() {
+    let repo = Repo::new();
+    repo.write("app.py", "value = eval(raw)\n");
+    repo.write("text.py", "text = open(path).read()\n");
+    repo.commit_all("app");
+    let drafted = repo.run(&CODE, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let shown = stdout(&drafted);
+    assert!(shown.contains("already here: 1 hit in 1 file"), "{shown}");
+    assert!(shown.contains("app.py:1: eval(raw)"), "{shown}");
+    assert_eq!(status(&repo, "never-use-eval"), "status = \"proposed\"");
+    let corpus = repo.local_rule_dir("never-use-eval").join("corpus");
+    let names: Vec<_> = fs::read_dir(corpus)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["text.py"], "the repository's own clean file");
+}
+
+#[test]
+fn a_rule_that_fails_its_examples_is_refused_and_leaves_nothing() {
+    let repo = Repo::new();
+    let mut misses = CODE;
+    misses[6] = "exec($$$ARGS)";
+    let mut catches_fixed = CODE;
+    catches_fixed[10] = "x = eval(other)";
+    let mut catches_command = COMMAND;
+    catches_command[6] = "npm install --save left-pad";
+    for (args, why) in [
+        (&misses[..], "does not find the bad example"),
+        (&catches_fixed[..], "also finds fixtures/fixed.py"),
+        (&catches_command[..], "fails its examples"),
+    ] {
+        let refused = repo.run(args, &[]);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        assert!(stderr(&refused).contains(why), "{}", both(&refused));
+    }
+    assert!(!repo.local_rule_dir("never-use-eval").exists());
+    assert!(!repo.local_rule_dir("never-run-npm-install").exists());
+}
+
+#[test]
+fn a_clean_example_must_stay_clean() {
+    let repo = Repo::new();
+    let mut args = CODE.to_vec();
+    args.extend(["--clean", "y = eval(1)"]);
+    let refused = repo.run(&args, &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert!(stderr(&refused).contains("corpus/clean-1.py"));
+}
+
+#[test]
+fn a_code_rule_asks_for_clean_code_when_the_repository_has_none() {
+    let repo = Repo::new();
+    let refused = repo.run(&CODE, &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert!(stderr(&refused).contains("--clean"), "{}", both(&refused));
+}
+
+#[test]
+fn a_corrected_draft_replaces_the_waiting_one() {
+    let repo = Repo::new();
+    let first = repo.run(&COMMAND, &[]);
+    let mut wider = COMMAND.to_vec();
+    wider.extend(["--regex", "^npm\\b"]);
+    let second = repo.run(&wider, &[]);
+    assert_eq!(code(&second), 0, "{}", both(&second));
+    assert_eq!(proposal(&first), proposal(&second));
+    assert!(stdout(&second).contains("matches: ^npm\\b"));
+}
+
+#[test]
+fn a_rejected_draft_needs_a_new_name() {
+    let repo = Repo::new();
+    let id = proposal(&repo.run(&COMMAND, &[]));
+    let rejected = repo.run(&["proposals", "reject", &id, "--reason", "no"], &[]);
+    assert_eq!(code(&rejected), 0, "{}", both(&rejected));
+    let again = repo.run(&COMMAND, &[]);
+    assert_eq!(code(&again), 2, "{}", both(&again));
+    assert!(stderr(&again).contains("--id"), "{}", both(&again));
+    let mut renamed = COMMAND.to_vec();
+    renamed.extend(["--id", "pnpm-only"]);
+    assert_eq!(code(&repo.run(&renamed, &[])), 0);
+}
+
+#[test]
+fn every_supported_language_drafts() {
+    let repo = Repo::new();
+    for (lang, file) in [
+        ("python", "bad.py"),
+        ("rust", "bad.rs"),
+        ("javascript", "bad.js"),
+        ("typescript", "bad.ts"),
+        ("tsx", "bad.tsx"),
+    ] {
+        let id = format!("no-foo-{lang}");
+        let args = [
+            "draft",
+            "code",
+            "Never call foo",
+            "--lang",
+            lang,
+            "--pattern",
+            "foo()",
+            "--bad",
+            "foo()",
+            "--fixed",
+            "bar()",
+            "--clean",
+            "food()",
+            "--id",
+            &id,
+        ];
+        let drafted = repo.run(&args, &[]);
+        assert_eq!(code(&drafted), 0, "{lang}: {}", both(&drafted));
+        assert!(repo
+            .local_rule_dir(&id)
+            .join("fixtures")
+            .join(file)
+            .is_file());
+    }
+    let mut unknown = CODE;
+    unknown[4] = "cobol";
+    let refused = repo.run(&unknown, &[]);
+    assert_eq!(code(&refused), 2);
+    assert!(stderr(&refused).contains("cobol"), "{}", both(&refused));
+}
+
+#[test]
+fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
+    let repo = Repo::new();
+    let context = |prompt: &str| {
+        let answer = hook(&repo, "UserPromptSubmit", json!({"prompt": prompt}));
+        answer["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    for prompt in [
+        "Never use eval, use ast.literal_eval",
+        "Fix the test. From now on always run it first.",
+    ] {
+        assert!(context(prompt).contains("oncebitten draft"), "{prompt}");
+    }
+    for prompt in [
+        "Why does this never finish?",
+        "add a login page",
+        "<system-reminder>\nNever do this\n</system-reminder>",
+    ] {
+        assert_eq!(context(prompt), "", "{prompt}");
+    }
+}

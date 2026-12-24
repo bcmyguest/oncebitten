@@ -2,6 +2,34 @@
 
 Triage turns an evidence cluster into a queued result (see [triage.md](triage.md)). A verdict that names a rule-shaped mistake carries a drafted rule; oncebitten writes the draft as a proposed rule, replays it, and queues it for review. Proposals never become active by themselves.
 
+## Write a rule yourself
+
+`oncebitten draft` turns one sentence into a tested proposal. Your agent runs it for you, or you do; no model is called.
+
+```sh
+oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
+  --lang python --pattern 'datetime.utcnow()' \
+  --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
+
+oncebitten draft command "Never run npm install, use pnpm add" \
+  --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
+```
+
+| Part | Meaning |
+|---|---|
+| the sentence | The rule's description, and what the agent reads when it is blocked |
+| `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
+| `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
+| `--id <name>` | The rule's name. Default: the first words of the sentence |
+| `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
+| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
+| `code --check <file>` | A full ast-grep rule file instead of a pattern |
+| `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad` |
+
+The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. A code rule also needs a clean file: without `--clean` it takes a tracked file of at most 16 KiB that the rule leaves alone and that shares the most words with the bad example, and copies it into the rule's `corpus/`. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued. The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal.
+
+When you type a prompt with a sentence that starts with "never", "always", "from now on" or "going forward", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for prompts relayed by another agent.
+
 ## From cluster to proposal
 
 <p align="center">

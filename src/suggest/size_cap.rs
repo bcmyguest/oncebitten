@@ -110,6 +110,7 @@ impl SizeCap {
             require_changed: None,
             prompt: None,
             rubric: None,
+            trigger: None,
             files: Some(
                 self.extensions
                     .iter()

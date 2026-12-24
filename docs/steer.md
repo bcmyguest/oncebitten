@@ -164,6 +164,10 @@ The hook reads the host's payload from stdin, maps a pre-tool or prompt event to
 
 `oncebitten hooks install` writes the steer hook beside the capture hook for the same host and scope, and `hooks uninstall` removes both. It also writes the post-edit hook, which returns rule findings after a file write; see [lsp.md](lsp.md#post-edit-hook). The claude and codex plugin packages in `packaging/` install the steer hook on `UserPromptSubmit`, `PreToolUse`, `Stop` and `SessionStart`, beside the capture hook. The cursor and copilot plugins install only the capture hook. While a plugin's release binary is still downloading, its launcher drops the steer event and exits 0.
 
+## Stated rules
+
+When a prompt has a sentence that starts with "never", "always", "from now on" or "going forward", the hook tells the agent to offer `oncebitten draft`. See [Write a rule yourself](proposals.md#write-a-rule-yourself).
+
 ## Accepting a proposal
 
 When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Claude Code, so its permission prompt shows you the rule, and refuses the command on the other hosts. See [Who can accept](proposals.md#who-can-accept).
