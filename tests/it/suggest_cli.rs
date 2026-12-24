@@ -12,12 +12,12 @@ use tempfile::TempDir;
 const AGENTS: &str =
     "# Agents\n\nRun cargo fmt before a commit.\nWhen src/ changes, update CHANGELOG.md.\n";
 
-struct FakeHost {
+pub struct FakeHost {
     root: TempDir,
 }
 
 impl FakeHost {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let host = FakeHost {
             root: TempDir::new().unwrap(),
         };
@@ -35,7 +35,7 @@ impl FakeHost {
         self.root.path().join("calls")
     }
 
-    fn reply_with(&self, candidates: Value) {
+    pub fn reply_with(&self, candidates: Value) {
         let reply = json!({
             "type": "result",
             "is_error": false,
@@ -44,14 +44,14 @@ impl FakeHost {
         fs::write(self.calls().join("reply"), reply.to_string()).unwrap();
     }
 
-    fn env(&self) -> Vec<(String, String)> {
+    pub fn env(&self) -> Vec<(String, String)> {
         vec![
             ("PATH".into(), path_with(&self.bin())),
             ("FAKE_HOST_DIR".into(), self.calls().display().to_string()),
         ]
     }
 
-    fn call_count(&self) -> usize {
+    pub fn call_count(&self) -> usize {
         fs::read_dir(self.calls())
             .unwrap()
             .filter_map(Result::ok)
@@ -64,7 +64,7 @@ impl FakeHost {
         serde_json::from_str(&text).unwrap()
     }
 
-    fn stdin_of(&self, call: usize) -> String {
+    pub fn stdin_of(&self, call: usize) -> String {
         fs::read_to_string(self.calls().join(format!("stdin.{call}"))).unwrap()
     }
 }
@@ -124,11 +124,11 @@ fn file(name: &str, content: &str) -> Value {
     json!({ "name": name, "content": content })
 }
 
-fn candidate(source: &str, severity: &str, draft: Value) -> Value {
+pub fn candidate(source: &str, severity: &str, draft: Value) -> Value {
     json!({ "source": source, "evidence": "stated once in guidance", "severity": severity, "draft": draft })
 }
 
-fn diff_draft(id: &str, description: &str) -> Value {
+pub fn diff_draft(id: &str, description: &str) -> Value {
     json!({
         "id": id,
         "description": description,
@@ -174,7 +174,7 @@ fn judge_draft(id: &str, description: &str) -> Value {
     })
 }
 
-fn listed(repo: &Repo, host: &FakeHost) -> String {
+pub fn listed(repo: &Repo, host: &FakeHost) -> String {
     let out = run(repo, host, &["proposals", "list"]);
     assert_eq!(code(&out), 0, "{}", both(&out));
     stdout(&out)

@@ -183,6 +183,8 @@ fn an_agent_cannot_promote() {
         let output = repo.run(&["rules", "promote", "py-utcnow"], env);
         assert_eq!(code(&output), 2, "{}", both(&output));
         assert!(stderr(&output).contains(HINT), "{}", both(&output));
+        let named = stderr(&output).contains("CLAUDECODE is set");
+        assert_eq!(named, !env.is_empty(), "{}", both(&output));
     }
     let rule = load_rule(&repo.rule_dir("py-utcnow")).unwrap();
     assert_eq!(rule.mode, Mode::Warn);

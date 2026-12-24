@@ -368,6 +368,8 @@ pub struct Suggest {
     pub host: Option<TriageTarget>,
     /// Candidates queued per run, at most.
     pub max_candidates: usize,
+    /// Lets `suggest --fixes` send merged fix pull requests to the host.
+    pub fixes: bool,
     /// Repo-relative guidance files; a `*` matches file names in one directory.
     pub guidance: Vec<String>,
 }
@@ -377,6 +379,7 @@ impl Default for Suggest {
         Suggest {
             host: None,
             max_candidates: DEFAULT_SUGGEST_MAX_CANDIDATES,
+            fixes: false,
             guidance: owned(DEFAULT_GUIDANCE_FILES),
         }
     }
