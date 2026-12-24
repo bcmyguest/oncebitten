@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 
 use crate::config;
-use crate::evidence;
+use crate::evidence::{self, Cluster};
 use crate::host::{self, Host};
 use crate::proposals::{self, Due};
 use crate::redact::redact;
@@ -82,12 +82,50 @@ impl Provenance {
         }
     }
 
+    fn of(capture: &config::Capture, source: Option<&str>) -> Self {
+        Provenance::new(
+            capture.relayed_prompt_markers.clone(),
+            capture.person_markers.clone(),
+            source,
+        )
+    }
+
+    /// The part of `prompt` a person wrote, or `None` when a relay wrote it all.
+    fn typed(&self, prompt: &str) -> Option<String> {
+        let words = if signal::is_relayed(prompt, &self.relay_markers) {
+            signal::person_words(prompt, &self.relay_markers, &self.person_markers)
+        } else {
+            let words = signal::before_relay(prompt, &self.relay_markers);
+            if words.len() == prompt.len() {
+                return Some(words.to_owned());
+            }
+            words.to_owned()
+        };
+        (!words.is_empty()).then_some(words)
+    }
+
     /// Whether a prompt can correct the agent. The prompt that opens a session
     /// sets a task, so it counts only when it states a rule.
-    fn can_correct(&self, event: &store::NewEvent, opens_session: bool) -> bool {
-        let states_rule =
-            !signal::matched_phrases(&event.summary, signal::STATED_RULE_PHRASES).is_empty();
+    fn can_correct(&self, prompt: &str, opens_session: bool) -> bool {
+        let states_rule = !signal::matched_phrases(prompt, signal::STATED_RULE_PHRASES).is_empty();
         !(self.agent_prompts || (opens_session && (self.agent_brief || !states_rule)))
+    }
+
+    /// Whether a stored correction still is one under today's rules. A stored
+    /// prompt may be cut, so the lexicon is asked only about a relay's prompt.
+    fn still_corrects(
+        &self,
+        store: &Store,
+        event: &store::StoredEvent,
+        lexicon: &[String],
+    ) -> Result<bool> {
+        let Some(typed) = self.typed(&event.summary) else {
+            return Ok(false);
+        };
+        if typed != event.summary && signal::matched_phrases(&typed, lexicon).is_empty() {
+            return Ok(false);
+        }
+        Ok(self.can_correct(&typed, store.opens_session(event)?))
     }
 }
 
@@ -153,17 +191,10 @@ fn record<P: AsRef<str>>(
         return Ok(None);
     };
     let mut relayed_only = false;
-    if event.kind == signal::KIND_PROMPT
-        && signal::is_relayed(&event.summary, &provenance.relay_markers)
-    {
-        let words = signal::person_words(
-            &event.summary,
-            &provenance.relay_markers,
-            &provenance.person_markers,
-        );
-        relayed_only = words.is_empty();
-        if !relayed_only {
-            event.summary = words;
+    if event.kind == signal::KIND_PROMPT {
+        match provenance.typed(&event.summary) {
+            Some(words) => event.summary = words,
+            None => relayed_only = true,
         }
     }
     // The history holds redacted commands, so the signals must compare redacted ones.
@@ -177,7 +208,10 @@ fn record<P: AsRef<str>>(
     if event.kind == signal::KIND_PROMPT
         && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
         && (relayed_only
-            || !provenance.can_correct(&event, !store.has_prompt(&event.host, &event.session_id)?))
+            || !provenance.can_correct(
+                &event.summary,
+                !store.has_prompt(&event.host, &event.session_id)?,
+            ))
     {
         signals.retain(|s| s.kind != signal::USER_CORRECTION);
     }
@@ -227,21 +261,11 @@ pub fn run_from_process(host: &str) -> Result<()> {
         .as_millis() as i64;
     let inputs = config::Inputs::from_process()?;
     let loaded = config::load_for_hook(&inputs)?;
-    let lexicon: Vec<String> = loaded
-        .config
-        .capture
-        .correction_phrases
-        .into_iter()
-        .chain(loaded.config.capture.extra_correction_phrases)
-        .collect();
-    let test_commands = loaded.config.capture.test_commands;
+    let lexicon = lexicon(&loaded.config.capture);
+    let test_commands = loaded.config.capture.test_commands.clone();
     let ttl_days = loaded.config.evidence.ttl_days;
     let source = std::env::var(PROMPT_SOURCE_ENV).ok();
-    let provenance = Provenance::new(
-        loaded.config.capture.relayed_prompt_markers,
-        loaded.config.capture.person_markers,
-        source.as_deref(),
-    );
+    let provenance = Provenance::of(&loaded.config.capture, source.as_deref());
     let recorded = run_provenanced(
         host,
         &payload,
@@ -255,10 +279,10 @@ pub fn run_from_process(host: &str) -> Result<()> {
     if let (Some(event_id), true) = (recorded, loaded.config.capture.error_output) {
         keep_error_output(&db, event_id, host, &payload)?;
     }
-    if let (Some(event_id), true) = (recorded, loaded.config.triage.background) {
-        if let Err(error) =
-            start_background_triage(&db, event_id, &loaded.config.triggers, &inputs.vars, ts)
-        {
+    if let Some(event_id) = recorded {
+        let config = &loaded.config;
+        let own = config.triage.background.then_some(&config.triggers);
+        if let Err(error) = start_background_triage(&db, event_id, own, &inputs.vars, ts) {
             eprintln!("oncebitten capture: background triage not started: {error:#}");
         }
     }
@@ -274,15 +298,41 @@ pub fn keep_error_output(db: &Path, event_id: i64, host: &str, payload: &str) ->
     Ok(())
 }
 
+fn lexicon(capture: &config::Capture) -> Vec<String> {
+    let phrases = capture.correction_phrases.iter();
+    phrases
+        .chain(&capture.extra_correction_phrases)
+        .cloned()
+        .collect()
+}
+
+/// Whether every prompt of a user-correction cluster is one that capture would
+/// no longer count under `capture`, such as a peer message or a task brief.
+fn is_noise(store: &Store, cluster: &Cluster, capture: &config::Capture) -> Result<bool> {
+    if cluster.class != signal::USER_CORRECTION {
+        return Ok(false);
+    }
+    let provenance = Provenance::of(capture, None);
+    let lexicon = lexicon(capture);
+    for occurrence in &cluster.occurrences {
+        if provenance.still_corrects(store, &occurrence.event, &lexicon)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Starts one detached `oncebitten triage --queue` per cluster this event
 /// brought to its threshold, while the day's budget lasts. Each spawn first
 /// claims a `started` row, counted and inserted atomically against the budget;
 /// a failed spawn rewrites it to `spawn-failed`. A spawn past the budget
 /// records `skipped: budget` and starts nothing. Capture never waits for the child.
+/// `triggers` is `None` when the event's own repository starts no triage; the
+/// queues of other repositories still move.
 fn start_background_triage(
     db: &Path,
     event_id: i64,
-    triggers: &config::Triggers,
+    triggers: Option<&config::Triggers>,
     vars: &BTreeMap<String, String>,
     now: i64,
 ) -> Result<()> {
@@ -292,6 +342,9 @@ fn start_background_triage(
         .and_then(|repo| config::repo_root(Path::new(&repo)))
     {
         remember_worktree(&store, &root);
+    }
+    if triggers.is_none() && store.budget_skipped()?.is_empty() {
+        return Ok(());
     }
     let settings = RefCell::new(HashMap::<PathBuf, Option<Rc<config::Config>>>::new());
     let config_of = |repo: &Path| {
@@ -309,7 +362,10 @@ fn start_background_triage(
             .clone()
     };
     let clusters = evidence::load(&store)?;
-    let new = proposals::due_in(&store, &clusters, event_id, triggers)?;
+    let new = match triggers {
+        Some(triggers) => proposals::due_in(&store, &clusters, event_id, triggers)?,
+        None => Vec::new(),
+    };
     let mut due = proposals::pickup(&store, &clusters, &|repo| {
         Some(config_of(repo)?.triggers.clone())
     })?;
@@ -318,12 +374,15 @@ fn start_background_triage(
     if due.is_empty() {
         return Ok(());
     }
+    let by_id: HashMap<&str, &Cluster> = clusters.iter().map(|c| (c.id.as_str(), c)).collect();
+    due.sort_by_key(|item| by_id.get(item.cluster.as_str()).map(|c| priority(c)));
+    let mut noise: Vec<Due> = Vec::new();
     let day = store::local_day_start_ms(now)?;
     let exe = crate::hooks::current_exe()?;
-    let already_skipped: HashSet<String> = store
+    let already_skipped: HashMap<String, bool> = store
         .budget_skipped()?
         .into_iter()
-        .map(|run| run.cluster)
+        .map(|run| (run.cluster, run.not_correction))
         .collect();
     let mut runs = proposals::runs_by_repo(&store, &clusters, day)?;
     let mut due: Vec<(usize, String, Due)> = due
@@ -340,7 +399,8 @@ fn start_background_triage(
             continue;
         };
         let triage = &config.triage;
-        let waiting = already_skipped.contains(&item.cluster);
+        let marked = already_skipped.get(&item.cluster);
+        let waiting = marked.is_some();
         if waiting && !store::within_budget(spent, triage.max_per_day) {
             continue;
         }
@@ -350,7 +410,19 @@ fn start_background_triage(
         if paused && !paused_hosts.contains_key(asked) {
             paused_hosts.insert(asked, store.usage_paused(asked, now)?);
         }
-        let (claimed, refusal) = if paused_hosts.get(asked) == Some(&true) {
+        let limited = paused_hosts.get(asked) == Some(&true);
+        if let Some(cluster) = by_id
+            .get(item.cluster.as_str())
+            .filter(|_| waiting && !limited)
+        {
+            if is_noise(&store, cluster, &config.capture)? {
+                if marked == Some(&false) {
+                    noise.push(item);
+                }
+                continue;
+            }
+        }
+        let (claimed, refusal) = if limited {
             (None, store::TriageOutcome::SkippedLimit)
         } else {
             let max = triage.max_per_day;
@@ -383,10 +455,21 @@ fn start_background_triage(
             store.set_triage_outcome(run, store::TriageOutcome::SpawnFailed)?;
         }
     }
-    Ok(())
+    let noise: Vec<(&str, &str)> = noise
+        .iter()
+        .map(|item| (item.cluster.as_str(), item.host.as_str()))
+        .collect();
+    store.record_not_corrections(&noise, now)
 }
 
-/// Puts the item to start next last: the earliest one of the repository with the
+/// The order clusters of one repository start in, first to last: failures and
+/// corrections seen in several sessions first, then the newest.
+fn priority(cluster: &Cluster) -> Reverse<(usize, Option<i64>)> {
+    let newest = cluster.occurrences.iter().map(|o| o.event.ts).max();
+    Reverse((cluster.sessions(), newest))
+}
+
+/// Puts the item to start next last: the first one of the repository with the
 /// fewest runs today. While a host is out of usage the item it refused least
 /// goes first, so one refused cluster cannot hold up the others.
 fn sort_due(due: &mut [(usize, String, Due)], runs: &HashMap<String, i64>, paused: bool) {
