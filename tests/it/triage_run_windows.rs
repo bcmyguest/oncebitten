@@ -27,6 +27,15 @@ fn main() {
 }
 "#;
 
+/// Writes its own pid to the file its argument names, then outlives any test.
+const SLEEPER: &str = r#"
+fn main() {
+    let file = std::env::args().nth(1).unwrap();
+    std::fs::write(file, std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
+"#;
+
 fn inv(program: &Path, args: Vec<String>) -> Invocation {
     Invocation {
         program: program.to_string_lossy().into_owned(),
@@ -47,10 +56,10 @@ fn alive(pid: u32) -> bool {
     String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
 }
 
-fn build_dumper(dir: &Path) -> PathBuf {
-    let src = dir.join("dumper.rs");
-    let exe = dir.join("dumper.exe");
-    fs::write(&src, DUMPER).unwrap();
+fn build(dir: &Path, name: &str, source: &str) -> PathBuf {
+    let src = dir.join(format!("{name}.rs"));
+    let exe = dir.join(format!("{name}.exe"));
+    fs::write(&src, source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let status = Command::new(rustc)
         .arg(&src)
@@ -67,21 +76,28 @@ fn a_timeout_kills_the_grandchild_behind_a_cmd_wrapper() {
     let dir = TempDir::new().unwrap();
     let pid_file = dir.path().join("pid.txt");
     let cmd = dir.path().join("fake-host.cmd");
-    let script = format!(
-        "@echo off\r\npowershell -NoProfile -Command \"$p = Start-Process ping -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden; $p.Id | Out-File -Encoding ascii '{}'; $p.WaitForExit()\"\r\n",
-        pid_file.display()
-    );
-    fs::write(&cmd, script).unwrap();
+    let sleeper = build(dir.path(), "sleeper", SLEEPER);
+    fs::write(
+        &cmd,
+        format!(
+            "@echo off\r\n\"{}\" \"{}\"\r\n",
+            sleeper.display(),
+            pid_file.display()
+        ),
+    )
+    .unwrap();
     let work = TempDir::new().unwrap();
-    let err = run::ProcessRunner
-        .run(&inv(&cmd, vec![]), work.path(), Duration::from_secs(8))
-        .unwrap_err();
-    assert!(matches!(err, RunError::Timeout), "{err:?}");
-    let pid: u32 = fs::read_to_string(&pid_file)
-        .expect("fake host never recorded the grandchild pid")
-        .trim()
-        .parse()
-        .unwrap();
+    // A loaded machine can time out before the grandchild starts, which proves nothing: allow more.
+    let pid = [2, 8, 32]
+        .into_iter()
+        .find_map(|secs| {
+            let err = run::ProcessRunner
+                .run(&inv(&cmd, vec![]), work.path(), Duration::from_secs(secs))
+                .unwrap_err();
+            assert!(matches!(err, RunError::Timeout), "{err:?}");
+            fs::read_to_string(&pid_file).ok()?.parse::<u32>().ok()
+        })
+        .expect("the grandchild never recorded its pid");
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(pid) && Instant::now() < deadline {
         sleep(Duration::from_millis(200));
@@ -99,7 +115,7 @@ fn a_timeout_kills_the_grandchild_behind_a_cmd_wrapper() {
 #[test]
 fn a_realistic_call_reaches_a_cmd_wrapper_byte_for_byte() {
     let dir = TempDir::new().unwrap();
-    let dumper = build_dumper(dir.path());
+    let dumper = build(dir.path(), "dumper", DUMPER);
     let cmd = dir.path().join("fake-host.cmd");
     fs::write(
         &cmd,
