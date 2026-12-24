@@ -401,6 +401,31 @@ fn an_exception_counts_once_it_is_committed() {
 }
 
 #[test]
+fn the_uncommitted_local_baseline_hides_no_match_of_a_shared_rule() {
+    let repo = pushed_repo();
+    repo.write(FILE, BAD);
+    repo.commit_all("bad");
+    let entry = serde_json::json!({ "entries": [{
+        "rule": RULE,
+        "path": FILE,
+        "sha256": oncebitten::proof::text_sha256("datetime.datetime.utcnow()"),
+        "count": 1,
+    }]});
+    let local = ".oncebitten/baseline.local.json";
+    repo.write(local, &entry.to_string());
+
+    refused(&push_feature(&repo), FOUND);
+
+    fs::rename(
+        repo.project().join(local),
+        repo.project().join(".oncebitten/baseline.json"),
+    )
+    .unwrap();
+    repo.commit_all("the same entry, committed");
+    passed(&push_feature(&repo));
+}
+
+#[test]
 fn local_rules_judge_a_commit_that_holds_none() {
     let repo = Repo::new();
     repo.add_local_example(RULE, "active");

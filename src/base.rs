@@ -124,9 +124,13 @@ pub fn load_pushed(inputs: &Inputs, repo: &Path, commit: &str) -> Result<Option<
         commit::short(commit)
     );
     let mut base = load_commit(inputs, repo, commit, &problem, Layering::Machine)?;
-    base.baseline
-        .entries
-        .extend(baseline::read_all_local(repo).map_err(Failure::CouldNotRun)?);
+    // Only a local rule's entries belong in that uncommitted file.
+    let local = baseline::read_all_local(repo).map_err(Failure::CouldNotRun)?;
+    base.baseline.entries.extend(
+        local
+            .into_iter()
+            .filter(|entry| entry.rule.starts_with(baseline::LOCAL_PREFIX)),
+    );
     let own = exceptions::read(repo).map_err(Failure::CouldNotRun)?;
     for exception in own {
         let local = exception.rule.starts_with(baseline::LOCAL_PREFIX);
