@@ -236,7 +236,7 @@ fn hooks_install_adds_and_uninstall_removes_the_post_edit_hook() {
         .iter()
         .find(|group| group["hooks"][0]["command"] == "oncebitten post-edit --host claude")
         .unwrap_or_else(|| panic!("{value}"));
-    assert_eq!(group["matcher"], "Edit|Write|MultiEdit");
+    assert_eq!(group["matcher"], "Edit|Write|MultiEdit|Bash|PowerShell");
 
     let again = repo.run(
         &["hooks", "install", "--host", "claude", "--scope", "project"],

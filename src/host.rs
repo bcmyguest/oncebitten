@@ -17,6 +17,8 @@ pub const COMMAND_TOOLS: &[&str] = &["bash", "shell"];
 /// Lowercase names of the tools that change a file: `Edit`, `Write`, `MultiEdit`
 /// (Claude Code, Cursor) and `edit`, `write` (pi, Copilot, opencode).
 pub const EDIT_TOOLS: &[&str] = &["edit", "write", "multiedit"];
+/// Lowercase names of the shell tools that may write files, Claude Code's `PowerShell` too.
+const SHELL_TOOLS: &[&str] = &["bash", "shell", "powershell"];
 const PATH_TOOLS: &[&str] = &["edit", "write", "multiedit", "read"];
 const SESSION_KEYS: &[&str] = &["session_id", "sessionId", "sessionID", "conversation_id"];
 const EVENT_KEYS: &[&str] = &["hook_event_name", "hookEventName"];
@@ -48,6 +50,9 @@ const PROMPT_EVENTS: &[&str] = &[
 /// Events after a tool ran: Claude Code, Codex and Cursor `PostToolUse`,
 /// opencode `tool.execute.after`, pi `tool_result`.
 const POST_TOOL_EVENTS: &[&str] = &["posttooluse", "tool.execute.after", "tool_result"];
+/// Claude Code's event for a command that exits with a non-zero status.
+const FAILED_TOOL_EVENT: &str = "posttoolusefailure";
+const CALL_KEYS: &[&str] = &["tool_use_id", "toolUseId", "toolCallId"];
 const SESSION_START_EVENT: &str = "sessionstart";
 const STOP_EVENT: &str = "stop";
 
@@ -288,12 +293,7 @@ pub fn normalize_boundary(payload: &str) -> Result<Option<BoundaryInput>> {
 pub fn normalize_steer(payload: &str) -> Result<Option<SteerInput>> {
     let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
     let event_name = first_string(&value, EVENT_KEYS).map(|name| name.to_ascii_lowercase());
-    let is_tool = match event_name.as_deref() {
-        Some(name) => PRE_TOOL_EVENTS.contains(&name),
-        // Copilot's native payloads carry no event name: a tool name without a
-        // result is its preToolUse.
-        None => value["toolName"].is_string() && value["toolResult"].is_null(),
-    };
+    let is_tool = is_pre_tool(&value, event_name.as_deref());
     let is_prompt = match event_name.as_deref() {
         Some(name) => PROMPT_EVENTS.contains(&name),
         None => !is_tool && value["initialPrompt"].is_null() && prompt_text(&value).is_some(),
@@ -341,12 +341,10 @@ pub struct EditInput {
 /// the files it wrote. Every other payload maps to `None`.
 pub fn normalize_edit(payload: &str) -> Result<Option<EditInput>> {
     let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
-    let post_tool = match first_string(&value, EVENT_KEYS) {
-        Some(name) => POST_TOOL_EVENTS.contains(&name.to_ascii_lowercase().as_str()),
-        // Copilot payloads may carry no event name: a result marks postToolUse.
-        None => value["toolResult"].is_object() || value["tool_result"].is_object(),
-    };
-    if !post_tool || matches!(classify(&value), Some(Outcome::ToolError)) {
+    let event_name = first_string(&value, EVENT_KEYS).map(|name| name.to_ascii_lowercase());
+    if !is_post_tool(&value, event_name.as_deref())
+        || matches!(classify(&value), Some(Outcome::ToolError))
+    {
         return Ok(None);
     }
     let Some(tool) = first_string(&value, TOOL_KEYS) else {
@@ -368,6 +366,70 @@ pub fn normalize_edit(payload: &str) -> Result<Option<EditInput>> {
         })
         .collect();
     Ok(Some(EditInput { tool, paths }))
+}
+
+/// A shell command, before or after it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCall {
+    pub session: Option<String>,
+    /// The host's id of the call, or its input where the host names no id (Copilot, Cursor).
+    pub call: Option<String>,
+    pub cwd: Option<String>,
+    /// The host reports it with its own event for failed calls.
+    pub failed: bool,
+}
+
+/// The shell command a pre-tool payload announces.
+pub fn shell_before(payload: &str) -> Result<Option<ShellCall>> {
+    shell_call(payload, is_pre_tool)
+}
+
+/// The shell command a post-tool payload reports, whatever its exit status.
+pub fn shell_after(payload: &str) -> Result<Option<ShellCall>> {
+    shell_call(payload, |value, name| {
+        name == Some(FAILED_TOOL_EVENT) || is_post_tool(value, name)
+    })
+}
+
+fn shell_call(
+    payload: &str,
+    wanted: fn(&Value, Option<&str>) -> bool,
+) -> Result<Option<ShellCall>> {
+    let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
+    let event_name = first_string(&value, EVENT_KEYS).map(|name| name.to_ascii_lowercase());
+    let shell = first_string(&value, TOOL_KEYS)
+        .is_some_and(|tool| SHELL_TOOLS.contains(&tool.to_ascii_lowercase().as_str()));
+    Ok(
+        (shell && wanted(&value, event_name.as_deref())).then(|| ShellCall {
+            session: first_string(&value, SESSION_KEYS),
+            call: first_string(&value, CALL_KEYS).or_else(|| Some(tool_input(&value).to_string())),
+            cwd: cwd(&value),
+            failed: event_name.as_deref() == Some(FAILED_TOOL_EVENT),
+        }),
+    )
+}
+
+/// The session a payload names.
+pub fn session(payload: &str) -> Result<Option<String>> {
+    let value: Value = serde_json::from_str(payload).context("hook payload is not JSON")?;
+    Ok(first_string(&value, SESSION_KEYS))
+}
+
+fn is_pre_tool(value: &Value, event_name: Option<&str>) -> bool {
+    match event_name {
+        Some(name) => PRE_TOOL_EVENTS.contains(&name),
+        // Copilot's native payloads carry no event name: a tool name without a
+        // result is its preToolUse.
+        None => value["toolName"].is_string() && value["toolResult"].is_null(),
+    }
+}
+
+fn is_post_tool(value: &Value, event_name: Option<&str>) -> bool {
+    match event_name {
+        Some(name) => POST_TOOL_EVENTS.contains(&name),
+        // Copilot payloads may carry no event name: a result marks postToolUse.
+        None => value["toolResult"].is_object() || value["tool_result"].is_object(),
+    }
 }
 
 /// The tool's input object. Copilot's camelCase payload sends it as a JSON

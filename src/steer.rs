@@ -20,6 +20,7 @@ use crate::drafting;
 use crate::fires;
 use crate::hooks;
 use crate::host::{self, Boundary, Host};
+use crate::post_edit;
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
@@ -28,6 +29,7 @@ use crate::rule::{
 };
 use crate::rules::{self, Failure};
 use crate::shell;
+use crate::shell_edits;
 use crate::store::{self, Store};
 use crate::workdir::Here;
 
@@ -770,7 +772,15 @@ pub fn run_from_process(host: &str) -> Result<()> {
     }
     read.context("cannot read hook payload from stdin")?;
     let host = Host::parse(host)?;
-    if let Some(output) = run(host, &payload, &Inputs::from_process()?)? {
+    let inputs = Inputs::from_process()?;
+    if post_edit::supported(host) {
+        if let Err(error) = shell_edits::begin(&inputs.vars, &payload) {
+            eprintln!(
+                "oncebitten steer: the files this command changes will not be checked: {error:#}"
+            );
+        }
+    }
+    if let Some(output) = run(host, &payload, &inputs)? {
         println!("{output}");
     }
     Ok(())

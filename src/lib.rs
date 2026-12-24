@@ -53,6 +53,7 @@ pub mod rule;
 pub mod rules;
 pub mod setup;
 pub mod shell;
+pub mod shell_edits;
 pub mod signal;
 pub mod sources;
 pub mod spellings;

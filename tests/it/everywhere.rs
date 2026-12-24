@@ -585,6 +585,32 @@ fn a_missing_source_leaves_the_check_after_an_edit_on() {
 }
 
 #[test]
+fn a_missing_source_leaves_the_check_after_a_shell_command_on() {
+    let repo = Repo::new();
+    repo.add_local_example("py-no-print", "active");
+    with_a_missing_source(&repo);
+    let call = |recorded: &str, hook: &str| {
+        let mut payload: Value = serde_json::from_str(recorded).unwrap();
+        payload["session_id"] = json!("s");
+        payload["cwd"] = json!(repo.project());
+        payload["tool_use_id"] = json!("call");
+        let args = [hook, "--host", "claude"];
+        repo.run_with_stdin(&args, &[], &payload.to_string())
+    };
+    call(include_str!("../fixtures/claude/PreToolUse.json"), "steer");
+    repo.write("a.py", "print(1)\n");
+    let output = call(
+        include_str!("../fixtures/claude/PostToolUse.json"),
+        "post-edit",
+    );
+    assert!(
+        stdout(&output).contains("a.py:1: local/py-no-print"),
+        "{}",
+        both(&output)
+    );
+}
+
+#[test]
 fn the_gate_and_check_do_not_read_them() {
     let repo = Repo::new();
     accept(&repo, &repo.project());

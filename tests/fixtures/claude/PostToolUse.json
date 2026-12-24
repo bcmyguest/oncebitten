@@ -1,0 +1,29 @@
+{
+  "session_id": "26afb603-9e65-4f78-ad5b-530510591062",
+  "transcript_path": null,
+  "cwd": "/work/project",
+  "prompt_id": "64a02c89-da6e-42f2-b942-d1cf9b8bb67a",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "echo hi >> a.js",
+    "description": "Append hi to a.js"
+  },
+  "tool_response": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "toolu_01VUi1tapqWF7SjtWCzjboaw",
+  "duration_ms": 911
+}

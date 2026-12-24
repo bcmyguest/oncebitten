@@ -975,7 +975,27 @@ fn host_hook(
                 return ok(check, format!("unsupported: {why}"));
             }
             Ok(Some(path)) => match hooks::has_hook(kind, host, &path) {
-                Ok(true) => return ok(check, format!("hook in {}", path.display())),
+                Ok(true) => {
+                    if kind == HookKind::PostEdit && !hooks::sees_shell(host, &path).unwrap_or(true)
+                    {
+                        let scope = match scope {
+                            Scope::User => "user",
+                            Scope::Project => "project",
+                        };
+                        return warn(
+                            check,
+                            format!(
+                                "the hook in {} is from an older version and does not run after a shell command",
+                                path.display()
+                            ),
+                            format!(
+                                "oncebitten hooks install --host {} --scope {scope}",
+                                host.name()
+                            ),
+                        );
+                    }
+                    return ok(check, format!("hook in {}", path.display()));
+                }
                 Ok(false) => {}
                 Err(error) => errors.push(format!("{error:#}")),
             },

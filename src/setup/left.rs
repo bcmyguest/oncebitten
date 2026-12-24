@@ -10,6 +10,7 @@ use anyhow::Result;
 use super::{created, plan_push, push_paths, PushStep};
 use crate::approval;
 use crate::config::{self, Inputs, Platform};
+use crate::shell_edits;
 use crate::sources;
 use crate::store::{self, Store};
 
@@ -69,6 +70,10 @@ pub fn records(inputs: &Inputs) -> Result<Vec<(PathBuf, &'static str)>> {
         (
             approval::grants_dir(&db),
             "questions about turning a rule on",
+        ),
+        (
+            shell_edits::dir(&inputs.vars)?,
+            "when a shell command started, and hashes of the findings an agent was told",
         ),
         (
             created::record_path(&inputs.vars)?,
