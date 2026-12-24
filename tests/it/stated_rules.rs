@@ -53,6 +53,7 @@ const NOT_PLAIN: &[&str] = &[
     "Never run npm install in CI, use npm ci",
     "Never run npm install, use npm ci unless the lock file changed",
     "Never run npm install, use npm ci. Except under docs.",
+    "Never run npm install, use npm ci. Actually, ignore that.",
     "Never run npm install, ask me first",
     "Never run the tests by hand, use the script",
     "Stop editing files with sed or cat, use the Edit tool",

@@ -160,12 +160,13 @@ fn the_gate_prints_the_notice_and_keeps_its_exit_code() {
 }
 
 #[test]
-fn a_push_from_claude_or_after_a_snooze_says_nothing_of_a_waiting_proposal() {
+fn a_push_from_an_agent_or_after_a_snooze_says_nothing_of_a_waiting_proposal() {
     let repo = committed_repo();
     propose(&repo);
     let push = |env: &[(&str, &str)]| stderr(&repo.run(&["gate", "pre-push"], env));
     assert!(push(&[]).contains(WAITS), "{}", push(&[]));
     assert!(!push(&[("CLAUDECODE", "1")]).contains(WAITS));
+    assert!(!push(&[("CODEX_THREAD_ID", "x")]).contains(WAITS));
 
     let listed = stdout(&repo.run(&["proposals", "list"], &[]));
     let id = listed.split_whitespace().next().unwrap();

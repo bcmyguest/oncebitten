@@ -239,7 +239,7 @@ A match is shown as `possible duplicate of <id> (<reason>)` in `proposals list`,
 2 rule proposals waiting: oncebitten proposals list
 ```
 
-The notice leaves out snoozed proposals, and prints nothing in a shell that Claude Code runs (`CLAUDECODE` set): there the session-start notice has said it. It never changes the gate's exit code, and the gate never creates the evidence store.
+The notice leaves out snoozed proposals, and prints nothing in a shell that Claude Code or Codex runs (`CLAUDECODE` or `CODEX_THREAD_ID` set): there the session-start notice has said it. It never changes the gate's exit code, and the gate never creates the evidence store.
 
 ## Session-start notice
 

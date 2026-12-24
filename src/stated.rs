@@ -34,8 +34,11 @@ const NOT_A_COMMAND: &str = concat!(
     r"when|if|unless|while|before|after|without|from|by|as|and|or|not|again|ever|here|now|today|yet|",
     r"first|there|directly|manually|something|anything|else|is|are)(?:\s|$)",
 );
-/// An exception after the sentence, which the rule could not know.
-const EXCEPTION: &str = r"(?i)\b(?:except|unless|only|but|however|apart from|other than)\b";
+/// An exception or a retraction after the sentence, which the rule could not know.
+const EXCEPTION: &str = concat!(
+    r"(?i)\b(?:except|unless|only|but|however|apart from|other than|",
+    r"actually|ignore|forget|never ?mind|scratch that)\b",
+);
 const PROGRAM: &str = r"^(?:[\w.~-]*/)*[a-z][\w.+-]*$";
 const MAX_WORDS: usize = 6;
 /// Commands of this repository asked for the programs an agent runs here.

@@ -54,8 +54,8 @@ use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
-/// Set in every shell that Claude Code runs.
-const CLAUDE_SHELL_VAR: &str = "CLAUDECODE";
+/// One of these is set in every shell that Claude Code or Codex runs.
+const NOTICED_SHELL_VARS: [&str; 2] = ["CLAUDECODE", "CODEX_THREAD_ID"];
 /// This preset checks the whole crate, so one old hit would refuse every push.
 /// How long the exception a refused push suggests lasts.
 const EXCEPTION_DAYS: i64 = 30;
@@ -2345,7 +2345,10 @@ fn decided_line(decision: &Decision) -> String {
 /// The proposals notice for the gate. It never fails the gate and never
 /// creates a store that does not exist yet. Claude Code heard of them at session start.
 fn proposals_notice(inputs: &Inputs) -> Option<String> {
-    if inputs.vars.contains_key(CLAUDE_SHELL_VAR) {
+    if NOTICED_SHELL_VARS
+        .iter()
+        .any(|name| inputs.vars.contains_key(*name))
+    {
         return None;
     }
     proposals::notice_line(proposals::unsnoozed_here(inputs).ok()?.len())
