@@ -656,7 +656,8 @@ pub fn plan_push(inputs: &Inputs, root: &Path, share: bool) -> Result<PushStep> 
     })
 }
 
-/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it.
+/// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it:
+/// setup through `npx` leaves no command on `PATH`, only the launcher's cached binary.
 /// It refuses the push when that binary does not know `--git-hook`.
 fn push_script(exe: &Path) -> String {
     let exe = exe.display().to_string().replace('\\', "/");
@@ -703,11 +704,16 @@ fn is_push_script(text: &str) -> bool {
     rest(&text) == rest(&push_script(Path::new(BIN_NAME)))
 }
 
-/// How a person adds the gate to a hook setup leaves alone.
+/// How a person adds the gate to a hook setup leaves alone: one line that finds
+/// the binary the way `push_script` does.
 pub fn push_by_hand(hook: &Path) -> String {
+    let exe = hooks::current_exe().unwrap_or_else(|_| PathBuf::from(BIN_NAME));
+    let quoted = |path: String| path.replace('\'', r"'\''");
     format!(
-        "add this line to {0}: command -v oncebitten >/dev/null || echo 'oncebitten is no longer installed: install it again, or delete this line from {0}' >&2; oncebitten {GATE_ARGS} || exit 1",
-        hook.display()
+        "add this line to {}: ob=$(command -v oncebitten) || ob='{}'; [ -x \"$ob\" ] || echo 'oncebitten is no longer installed: install it again, or delete this line from {}' >&2; \"$ob\" {GATE_ARGS} || exit 1",
+        hook.display(),
+        quoted(exe.display().to_string().replace('\\', "/")),
+        quoted(hook.display().to_string())
     )
 }
 

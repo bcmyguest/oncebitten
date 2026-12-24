@@ -17,6 +17,7 @@ use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
+use crate::hooks;
 use crate::known::{self, Past, WrittenAt};
 use crate::needs;
 use crate::precision;
@@ -544,10 +545,16 @@ pub fn describe(id: &str, validity: &Validity) -> String {
     match validity {
         Validity::Valid => format!("{id}: proof is valid"),
         Validity::Missing => {
-            format!("{id}: no replay proof (proof.json); run oncebitten replay {id}")
+            format!(
+                "{id}: no replay proof (proof.json); run {} replay {id}",
+                hooks::command_name()
+            )
         }
         Validity::Stale(reason) => {
-            format!("{id}: stale replay proof: {reason}; run oncebitten replay {id}")
+            format!(
+                "{id}: stale replay proof: {reason}; run {} replay {id}",
+                hooks::command_name()
+            )
         }
         Validity::NotProven(reason) => format!("{id}: replay proof not accepted: {reason}"),
     }

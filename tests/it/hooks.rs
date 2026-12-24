@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use oncebitten::hooks::{install, settings_path, uninstall, Scope};
+use oncebitten::config::Platform;
+use oncebitten::hooks::{install, pasteable, settings_path, uninstall, Scope};
 use oncebitten::host::Host;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -251,5 +252,29 @@ mod absolute_exe {
         assert_eq!(written.matches("/usr/bin/oncebitten").count(), 3);
         assert!(hooks::uninstall(Host::Claude, &path).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn a_printed_path_is_quoted_for_the_shell_only_when_needed() {
+    for (exe, platform, shown) in [
+        ("/c/0.9.0/oncebitten", Platform::Unix, "/c/0.9.0/oncebitten"),
+        (
+            "/bob's/oncebitten",
+            Platform::Unix,
+            r"'/bob'\''s/oncebitten'",
+        ),
+        (
+            r"C:\Users\RUNNER~1\oncebitten.exe",
+            Platform::Windows,
+            "C:/Users/RUNNER~1/oncebitten.exe",
+        ),
+        (
+            r"C:\Bob O'Hara\oncebitten.exe",
+            Platform::Windows,
+            "& 'C:/Bob O''Hara/oncebitten.exe'",
+        ),
+    ] {
+        assert_eq!(pasteable(exe, platform), shown);
     }
 }

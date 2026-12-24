@@ -136,7 +136,12 @@ fn the_gate_prints_the_notice_and_keeps_its_exit_code() {
     let before_pr = repo.run(&["gate", "pr", "--base", "main"], &[]);
     assert!(!stderr(&before_push).contains(NOTICE));
     propose(&repo);
-    let after_push = repo.run(&["gate", "pre-push"], &[]);
+    // With no oncebitten on PATH, the push stage names the binary by its full path.
+    let built = std::path::Path::new(env!("CARGO_BIN_EXE_oncebitten"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(built.parent().unwrap().to_owned());
+    let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).unwrap();
+    let after_push = repo.run(&["gate", "pre-push"], &[("PATH", path.to_str().unwrap())]);
     let after_pr = repo.run(&["gate", "pr", "--base", "main"], &[]);
     assert_eq!(
         code(&after_push),

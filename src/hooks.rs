@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
 
 use crate::config::Platform;
+use crate::engine::native;
 use crate::host::{Host, ALL_HOSTS};
 
 const SETTINGS_DIR: &str = ".claude";
@@ -45,6 +47,7 @@ const POST_EDIT_SCRIPT_FILE: &str = "oncebitten-post-edit.js";
 const PI_POST_EDIT_TEMPLATE: &str = include_str!("../packaging/pi/oncebitten-post-edit.js");
 const COMMAND_PLACEHOLDER: &str = "__ONCEBITTEN_COMMAND__";
 const PI_AGENT_DIR_VAR: &str = "PI_CODING_AGENT_DIR";
+static COMMAND_NAME: OnceLock<String> = OnceLock::new();
 pub const ALL_HOOK_KINDS: [HookKind; 3] = [HookKind::Capture, HookKind::Steer, HookKind::PostEdit];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +148,38 @@ pub fn install_target(
 pub fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("cannot locate the oncebitten executable")?;
     dunce::canonicalize(&exe).with_context(|| format!("cannot resolve {}", exe.display()))
+}
+
+/// How the commands this run prints name oncebitten: `oncebitten`, or the full
+/// path of this binary in a pre-push gate when `PATH` has none.
+pub fn command_name() -> &'static str {
+    COMMAND_NAME.get().map_or(BIN_NAME, String::as_str)
+}
+
+/// Makes the commands a git hook prints run for a person who has no
+/// `oncebitten` on `PATH`, as after `npx oncebitten setup`.
+pub fn name_for_git_hook() {
+    if native::find_on_path(BIN_NAME).is_some() {
+        return;
+    }
+    if let Ok(exe) = current_exe() {
+        COMMAND_NAME.get_or_init(|| pasteable(&exe.display().to_string(), Platform::current()));
+    }
+}
+
+/// `exe` as the first word of a command, quoted only when it must be: no
+/// quoting serves both PowerShell and Git Bash.
+pub fn pasteable(exe: &str, platform: Platform) -> String {
+    let exe = match platform {
+        Platform::Unix => exe.to_owned(),
+        Platform::Windows => exe.replace('\\', "/"),
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-:~+@".contains(c);
+    match platform {
+        _ if exe.chars().all(plain) => exe,
+        Platform::Unix => format!("'{}'", exe.replace('\'', r"'\''")),
+        Platform::Windows => format!("& '{}'", exe.replace('\'', "''")),
+    }
 }
 
 pub fn capture_command(exe: &Path, host: Host, shell: Shell) -> String {

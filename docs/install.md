@@ -24,7 +24,7 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>].
 | Presets | Inside a git repository, tries each preset `oncebitten init` picks on the tracked files, and enables in `.oncebitten/config.toml` those that pass. A preset stays off when its tool is not on `PATH`, in `.venv/bin` (Windows: `.venv\Scripts`) or in `node_modules/.bin`, when the tool fails, when today's code breaks the rule, or when git tracks files in that directory. The plan then names the rule, the reason and the command that turns it on. The trial runs `ruff`, also with `--dry-run`. `rust-no-unwrap` and `py-acyclic-siblings` always stay off, because trying them can run the repository's own code: cargo runs build scripts, and import-linter loads the contract types that its config names. `oncebitten init --preset <id>` turns one on. A preset that the config already lists stays on, with a warning when it would refuse a push. |
 | `git status` | Adds `.oncebitten/` to the repository's `info/exclude`, unless git tracks files there or the gate is in a shared config. `--share` takes the line out, and so does `oncebitten proposals deliver <id> --to pr`. |
 | Gate hook | Only with `--share`: adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
-| Pre-push hook | Writes `.git/hooks/pre-push`, or `pre-push.legacy` beside the hook of prek or pre-commit, which run that file too. It is a short script that runs the gate on the commits the push sends; delete the file to stop it. It runs the `oncebitten` on `PATH`. When that copy is older than the script needs, the push is refused, and the message names the copy, its version, the version needed and the command that replaces it. With `--share`, or when the shared config already holds the gate, `setup` runs `prek install --hook-type pre-push` instead, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`; they rename a hook you already have to `pre-push.legacy` and still run it. Otherwise `setup` leaves your hook as it is and writes no file into a `core.hooksPath` directory: the last line of the output then says that pushes from this machine are not checked and gives the line to add. A pre-push hook that calls `oncebitten gate` counts as installed, and so does the hook of prek or pre-commit when their config holds the gate. |
+| Pre-push hook | Writes `.git/hooks/pre-push`, or `pre-push.legacy` beside the hook of prek or pre-commit, which run that file too. It is a short script that runs the gate on the commits the push sends; delete the file to stop it. It runs the `oncebitten` on `PATH`, else the binary that ran `setup`: after `npx oncebitten setup` that is the one in the launcher's cache, and the commands the hook prints then start with its full path. When the copy on `PATH` is older than the script needs, the push is refused, and the message names the copy, its version, the version needed and the command that replaces it. With `--share`, or when the shared config already holds the gate, `setup` runs `prek install --hook-type pre-push` instead, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`; they rename a hook you already have to `pre-push.legacy` and still run it. Otherwise `setup` leaves your hook as it is and writes no file into a `core.hooksPath` directory: the last line of the output then says that pushes from this machine are not checked and gives the line to add, which finds the binary the same way. A pre-push hook that calls `oncebitten gate` counts as installed, and so does the hook of prek or pre-commit when their config holds the gate. |
 | Review agent | Looks for CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot among the newest 300 line comments on GitHub, and sets `reviews.agents` in `.oncebitten/config.toml` to those it finds. `--review-agent <name>` picks one, `--review-agent none` declines. A config that already sets the key is left alone. Without a signed-in `gh` it says so and the other steps go on. See [review-comments.md](review-comments.md#your-review-agent). |
 
 The plan also says how many times a day oncebitten may run your own agent in the background, on your account, to draft rules, and which setting turns that off (`triage.background`, see [configuration.md](configuration.md)).
@@ -221,7 +221,7 @@ The templates in `templates/` install a pinned release with `install.sh`. The pr
 oncebitten setup --remove [--dry-run] [--yes]
 ```
 
-Run it in each repository you set up, then remove the package. It prints what it will take out and asks once:
+Run it in each repository you set up, then remove the package, then for npm the cache folder. It prints what it will take out and asks once:
 
 | Part | What `--remove` does |
 | --- | --- |
@@ -236,7 +236,20 @@ A second run finds nothing to remove. Exit 0 when done or declined, 1 when somet
 
 Then remove the package the way it came: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
 
-Removed the package first? Pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run the command. A hook entry whose `rev` is v0.8.3 or older only says that `oncebitten` was not found.
+With npm or `npx`, delete the cache folder last. It holds the binaries that the launcher downloaded:
+
+```sh
+rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/oncebitten"
+```
+
+On Windows the folder is `%LOCALAPPDATA%\oncebitten\cache`. If you set `ONCEBITTEN_CACHE_DIR`, delete the version folders, such as `0.9.0`, in that directory.
+
+Removed the package first? What happens depends on how you installed it:
+
+- npm: the hooks that `setup` wrote still check pushes and still run in your agents, because they use the binary in the cache folder. A gate shared with `oncebitten-gate-system` refuses pushes instead. Run `npx oncebitten setup --remove` in each repository, then delete the cache folder.
+- Any other way, or npm with the cache folder deleted: pushes are refused, and the message names the hook and how to remove it. To take out the rest as well, install oncebitten again and run `setup --remove`.
+
+A hook entry whose `rev` is v0.8.3 or older only says that `oncebitten` was not found.
 
 ## From source
 

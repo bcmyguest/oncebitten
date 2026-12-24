@@ -9,6 +9,7 @@ use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
 use crate::held;
 use crate::hits;
+use crate::hooks;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
 use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
@@ -827,10 +828,11 @@ pub fn notice(store: &Store, repo: &Path) -> Result<Option<String>> {
 }
 
 pub fn notice_line(waiting: usize) -> Option<String> {
+    let name = hooks::command_name();
     match waiting {
         0 => None,
-        1 => Some(format!("1 rule proposal waiting: {LIST_HINT}")),
-        n => Some(format!("{n} rule proposals waiting: {LIST_HINT}")),
+        1 => Some(format!("1 rule proposal waiting: {name} proposals list")),
+        n => Some(format!("{n} rule proposals waiting: {name} proposals list")),
     }
 }
 
