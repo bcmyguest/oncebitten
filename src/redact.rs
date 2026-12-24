@@ -92,8 +92,11 @@ const ARGUMENTS: &str = r#"(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\\r?\n|[^|;&\n"'])*?"#;
 /// The password after a flag. `80:80` after `-p` is a port mapping, as in
 /// `docker run --name mysql -p3306:3306`.
 const PASSWORD: &str = r#"(?:["']?[\d.-]*\d:[\d.:-]+(?:/\w+)?(?:[\s"']|$)|(?P<value>"[^"]*"?|'[^']*'?|(?:\\[^"'\n]|[^\s"'`;|&\\])+))"#;
-const MYSQL: &str = r"\b(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?";
-const MONGO: &str = r"\bmongo(?:sh|dump|restore|export|import|stat|top|files)?";
+/// Between two words of one command: a line end counts only after a backslash.
+const GAP: &str = r"(?:[ \t]|\\\r?\n)";
+/// A program as a word or in a `bin` directory: `/var/lib/mysql` is data.
+const MYSQL: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\./)?(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?"#;
+const MONGO: &str = r#"(?:^|[\s;&|("'`=])(?:[^\s"'`;|&(]*bin[/\\]|\./)?mongo(?:sh|dump|restore|export|import|stat|top|files)?"#;
 const LOGIN: &str =
     r"\b(?:docker|podman|nerdctl|buildah|skopeo|crane|oras|helm\s+registry|az\s+acr)\s+login";
 const CURL_USER: &str = r"(?:-[fgikjlLnNOsSv]*[uU]|--(?:proxy-)?user)[\s=]*";
@@ -107,22 +110,22 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})".to_string(),
         r#"(?i)\bcookie:[ \t]*(?P<value>[^"'\n&|]+)"#.to_string(),
         r#"://[^\s/:@"']*:(?P<value>[^\s/@"']+)@"#.to_string(),
-        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}[^\s:"']+:(?P<value>[^\s"']+)"#),
-        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}"[^:"]+:(?P<value>[^"]+)"#),
-        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}'[^:']+:(?P<value>[^']+)"#),
+        format!(r#"\bcurl\b{ARGUMENTS}{GAP}{CURL_USER}[^\s:"']+:(?P<value>[^\s"']+)"#),
+        format!(r#"\bcurl\b{ARGUMENTS}{GAP}{CURL_USER}"[^:"]+:(?P<value>[^"]+)"#),
+        format!(r#"\bcurl\b{ARGUMENTS}{GAP}{CURL_USER}'[^:']+:(?P<value>[^']+)"#),
         // Attached only: after `mysql -p` comes the database.
-        format!(r"{MYSQL}\s(?:{ARGUMENTS}\s)?'-p(?P<value>[^']+)"),
-        format!(r#"{MYSQL}\s(?:{ARGUMENTS}\s)?"-p(?P<value>[^"]+)"#),
-        format!(r"{MYSQL}\s(?:{ARGUMENTS}\s)?-p{PASSWORD}"),
+        format!(r"{MYSQL}{GAP}(?:{ARGUMENTS}{GAP})?'-p(?P<value>[^']+)"),
+        format!(r#"{MYSQL}{GAP}(?:{ARGUMENTS}{GAP})?"-p(?P<value>[^"]+)"#),
+        format!(r"{MYSQL}{GAP}(?:{ARGUMENTS}{GAP})?-p{PASSWORD}"),
         // `mongosh -p --host db` asks for the password.
-        format!(r"{MONGO}\s(?:{ARGUMENTS}\s)?-p(?:\s+-|\s*{PASSWORD})"),
-        format!(r"{LOGIN}\s(?:{ARGUMENTS}\s)?-p\s*{PASSWORD}"),
-        format!(r"\bredis-cli\s(?:{ARGUMENTS}\s)?-a\s*{PASSWORD}"),
+        format!(r"{MONGO}{GAP}(?:{ARGUMENTS}{GAP})?-p(?:{GAP}+-|{GAP}*{PASSWORD})"),
+        format!(r"{LOGIN}{GAP}(?:{ARGUMENTS}{GAP})?-p{GAP}*{PASSWORD}"),
+        format!(r"\bredis-cli{GAP}(?:{ARGUMENTS}{GAP})?-a{GAP}*{PASSWORD}"),
         // Only its own options before `-p`: after `sshpass -e ssh`, `-p` is a port.
-        format!(r"\bsshpass(?:\s+-(?:[vhe]|[fdP]\s*\S+))*\s+-p\s*{PASSWORD}"),
-        format!(r"\s--(?:[a-z0-9]+-)*(?:pass|pwd)[\s=]+{FLAG_VALUE}"),
+        format!(r"\bsshpass(?:\s+-(?:[vhe]|[fdP]\s*\S+))*{GAP}+-p{GAP}*{PASSWORD}"),
+        format!(r"\s--(?:[a-z0-9]+-)*(?:pass|pwd)(?:=|{GAP}+){FLAG_VALUE}"),
         format!(r"\bMYSQL_PWD={VALUE}"),
-        format!(r"(?i)--[a-z0-9-]*{NAME}\s+{FLAG_VALUE}"),
+        format!(r"(?i)--[a-z0-9-]*{NAME}{GAP}+{FLAG_VALUE}"),
         format!(r#"(?i){NAME}(?:\\?["'])?\s*=\s*(?:\\["'])?{VALUE}"#),
         // A colon without a space is a path (`token::parse`), not an assignment.
         format!(r#"(?i){NAME}(?:\\?["'])?\s*:\s+(?:\\["'])?{VALUE}"#),

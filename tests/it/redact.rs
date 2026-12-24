@@ -204,6 +204,11 @@ fn flags_that_only_look_like_a_password_stay() {
         "docker run --name mongo -p '27017:27017' mongo:7",
         "docker run --name mongo -p 27017-27019:27017-27019 mongo:7",
         "mongosh -u admin -p --authenticationDatabase admin",
+        "mongosh -u admin -p\nls -la",
+        "cd mongo\nmkdir -p data",
+        "find /var/lib/mysql -perm 644",
+        "find /srv/mongo -path x",
+        "tool --password\nls -la",
         "kubectl logs mongo -p -c app",
         "docker login example.com && docker run -p 80:80 app",
         "mysql -u root -p app",
@@ -319,4 +324,22 @@ fn opening_an_old_store_tightens_it_and_keeps_its_events() {
         assert_eq!(mode(file), 0o600, "{}", file.display());
     }
     assert_eq!(writer.session_history("claude", "s", 10).unwrap().len(), 2);
+}
+
+#[test]
+fn a_password_goes_wherever_the_program_is_named() {
+    for command in [
+        "/usr/bin/mysql -uroot -pHunter2 app",
+        "docker exec db /opt/mysql/bin/mysql -pHunter2",
+        "sudo mysqldump -pHunter2 app",
+        "(mysql -pHunter2 app)",
+        "x=$(mongosh -u a -p Hunter2)",
+        "mysql \\\n-pHunter2 app",
+        "mongosh -u a -p \\\n  Hunter2",
+        "cd /tmp\nmysql -pHunter2 app",
+    ] {
+        let kept = redact(command);
+        assert!(!kept.contains("Hunter2"), "{command}: {kept}");
+        assert!(kept.contains("[redacted]"), "{command}: {kept}");
+    }
 }
