@@ -606,6 +606,7 @@ enum ConfigAction {
 fn main() -> Result<()> {
     pipe::exit_quietly_when_closed();
     let cli = Cli::parse();
+    hooks::name_for_person();
     match cli.command {
         Command::Capture { host } => {
             if let Err(err) = capture::run_from_process(&host) {
@@ -1175,14 +1176,15 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         }
         println!("then show it to the user, and when they agree run:");
     }
-    println!("  oncebitten proposals accept {}{flag}", queued.proposal);
+    let name = hooks::command_name();
+    println!("  {name} proposals accept {}{flag}", queued.proposal);
     // A rule without a setting is an error there and no news here.
     if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
         println!(
             "or write the linter's setting into {}, after a look at the change:",
             edit.file
         );
-        println!("  oncebitten proposals linter {}", queued.proposal);
+        println!("  {name} proposals linter {}", queued.proposal);
     }
     Ok(())
 }
@@ -1840,7 +1842,10 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
                 _ => println!("; existing hits baselined in {}", path.display()),
             }
             if rule.may_block() || rule.effect() == Effect::Warns {
-                println!("to make it block, run in your own terminal: oncebitten rules promote {qualified}");
+                println!(
+                    "to make it block, run in your own terminal: {} rules promote {qualified}",
+                    hooks::command_name()
+                );
             }
             replaced.map_or(Ok(()), |(result, old)| report_replaced(result, &old))
         }
@@ -1873,7 +1878,7 @@ fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Resul
             }
         }
         Err(failure) => {
-            eprintln!("the new rule is on, and {old} is still on too; retire it: oncebitten rules retire {old} --reason \"<why>\"");
+            eprintln!("the new rule is on, and {old} is still on too; retire it: {} rules retire {old} --reason \"<why>\"", hooks::command_name());
             exit_could_not_run(failure)
         }
     }
@@ -2416,7 +2421,7 @@ fn run_rules(action: RulesAction) -> Result<()> {
         RulesAction::Retire { id, reason } => {
             // `retire` refuses an empty reason, so nobody is asked about one.
             if !reason.trim().is_empty() {
-                ask_before_off(&inputs, Off::Retire, &id);
+                ask_before_off(&inputs, Off::Retire(Some(&reason)), &id);
             }
             match lifecycle::retire(&inputs, &id, &reason) {
                 Ok(file) => println!("retired {id} in {}", file.display()),
@@ -2428,7 +2433,8 @@ fn run_rules(action: RulesAction) -> Result<()> {
             if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
                 eprintln!(
                     "error: {why}. Only a person can make a rule block. Ask the user to run \
-                     this in their own terminal: oncebitten rules promote {id}"
+                     this in their own terminal: {} rules promote {id}",
+                    hooks::command_name()
                 );
                 std::process::exit(2)
             }
@@ -2463,13 +2469,13 @@ fn run_rules(action: RulesAction) -> Result<()> {
 
 /// Exits 2 unless a person says yes to turning the active rule `id` off. What
 /// is not on, or cannot be changed here, is left to the command itself.
-fn ask_before_off(inputs: &Inputs, off: Off, id: &str) {
+fn ask_before_off(inputs: &Inputs, off: Off<'_>, id: &str) {
     if let Err(error) = person_turns_off(inputs, off, id) {
         exit_could_not_run(Failure::CouldNotRun(error));
     }
 }
 
-fn person_turns_off(inputs: &Inputs, off: Off, id: &str) -> Result<()> {
+fn person_turns_off(inputs: &Inputs, off: Off<'_>, id: &str) -> Result<()> {
     let Some(rule) = lifecycle::turns_off(inputs, id) else {
         return Ok(());
     };
@@ -2576,9 +2582,6 @@ fn run_check(base: &str) -> Result<()> {
 
 fn run_gate(stage: GateStage) -> Result<()> {
     let inputs = Inputs::from_process()?;
-    if matches!(stage, GateStage::PrePush { .. }) {
-        hooks::name_for_git_hook();
-    }
     let (stage, base, format) = match &stage {
         GateStage::PrePush {
             git_hook: Some(remote),
@@ -3313,21 +3316,22 @@ fn print_left(inputs: &Inputs, others: Result<Vec<PathBuf>>) -> Result<()> {
     for (path, holds) in &records {
         println!("still there: {} ({holds})", path.display());
     }
+    let name = hooks::command_name();
     println!("to remove the rest, in this order:");
     match others {
         Ok(repos) => {
             for repo in repos {
                 println!(
-                    "  in {}, whose pushes still run oncebitten: oncebitten setup --remove",
+                    "  in {}, whose pushes still run oncebitten: {name} setup --remove",
                     repo.display()
                 );
             }
         }
         Err(error) => eprintln!("cannot read which other repositories run oncebitten: {error:#}"),
     }
-    println!("  in any other repository you set up: oncebitten setup --remove");
+    println!("  in any other repository you set up: {name} setup --remove");
     if !records.is_empty() {
-        println!("  the records, of every repository: oncebitten setup --remove --purge");
+        println!("  the records, of every repository: {name} setup --remove --purge");
     }
     let exe = hooks::current_exe()?;
     for command in setup::left::program_commands(inputs, &exe, Platform::current()) {

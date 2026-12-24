@@ -19,6 +19,7 @@ use crate::config::Inputs;
 use crate::drafting;
 use crate::engine::astgrep::{self, Scanner};
 use crate::engine::native;
+use crate::hooks;
 use crate::pattern_advice::Setting;
 use crate::proposals::{ProposalRow, State};
 use crate::rule::{self, Check};
@@ -406,12 +407,13 @@ impl Edit {
             ),
         ];
         if self.state == State::Waiting {
+            let name = hooks::command_name();
             lines.push(format!(
-                "  to have both: oncebitten proposals accept {}",
+                "  to have both: {name} proposals accept {}",
                 self.proposal
             ));
             lines.push(format!(
-                "  to keep only the setting: oncebitten proposals reject {} --reason \"{} covers it\"",
+                "  to keep only the setting: {name} proposals reject {} --reason \"{} covers it\"",
                 self.proposal, self.tool
             ));
         }

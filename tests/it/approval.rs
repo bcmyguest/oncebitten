@@ -8,7 +8,7 @@ use oncebitten::proposals::State;
 use oncebitten::rule::load_rule;
 use oncebitten::store::{Kind, ProposalRow, Store};
 use serde_json::{json, Value};
-use support::{approval_secret, both, code, stderr, Repo};
+use support::{approval_secret, both, code, npx_bin, pasted_binary, stderr, Repo};
 
 const ID: &str = "c1";
 const ACCEPT: &str = "oncebitten proposals accept c1 --deny";
@@ -391,6 +391,59 @@ fn an_agent_cannot_turn_a_rule_off_without_a_yes() {
         let done = repo.run_with_yes(args);
         assert_eq!(code(&done), 0, "{}", both(&done));
         assert!(!is_active(&repo));
+    }
+}
+
+/// `PATH` under npx: its shim, and no other oncebitten.
+fn npx_path(repo: &Repo) -> String {
+    let shim = format!("oncebitten{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let others = std::env::split_paths(&path).filter(|dir| !dir.join(&shim).is_file());
+    let path = std::env::join_paths(std::iter::once(npx_bin(repo)).chain(others)).unwrap();
+    path.into_string().unwrap()
+}
+
+#[test]
+fn a_refusal_under_npx_names_this_binary_and_the_reason_given() {
+    let binary = pasted_binary();
+    let accepting = waiting();
+    let refused = accept(&accepting, &[("PATH", &npx_path(&accepting))]);
+    let wanted = format!("terminal: {binary} proposals accept {ID} --deny");
+    assert!(stderr(&refused).contains(&wanted), "{}", both(&refused));
+
+    for (args, wanted) in [
+        (
+            &RETIRE[..],
+            "rules retire local/no-sudo --reason 'in my way'",
+        ),
+        (
+            &["rules", "rollback", "no-sudo"],
+            "rules rollback local/no-sudo",
+        ),
+        (
+            &["rules", "promote", "local/no-sudo"],
+            "rules promote local/no-sudo",
+        ),
+        (
+            &[
+                "exception",
+                "add",
+                "no-sudo",
+                "--paths",
+                "a.py",
+                "--reason",
+                "a test",
+                "--expires",
+                "2999-01-01",
+            ],
+            "exception add local/no-sudo --paths a.py",
+        ),
+    ] {
+        let repo = sudo_blocked();
+        let refused = repo.run(args, &[("PATH", &npx_path(&repo))]);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        let wanted = format!("terminal: {binary} {wanted}");
+        assert!(stderr(&refused).contains(&wanted), "{}", both(&refused));
     }
 }
 

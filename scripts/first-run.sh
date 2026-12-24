@@ -15,8 +15,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ "${1:?$usage}" != --inside ]; then
     art="$(cd "$1" && pwd)"
-    exec docker run --rm -v "$art:/art:ro" -v "$root/install.sh:/first-run/install.sh:ro" \
-        -v "$root/scripts/first-run.sh:/first-run/scripts/first-run.sh:ro" ubuntu:24.04 bash -c '
+    exec docker run --rm -v "$art:/art:ro" -v "$root:/first-run:ro" ubuntu:24.04 bash -c '
             apt-get update -qq && apt-get install -qq -y git curl ca-certificates >/dev/null 2>&1
             exec bash /first-run/scripts/first-run.sh --inside /art'
 fi
@@ -147,6 +146,16 @@ echo a >a && save init
 step "setup beside your own hook: left alone" 0 oncebitten setup --yes
 shows "add this line to"
 [ -z "$(git status --porcelain)" ] || fail "setup shows in git status"
+# --share names the tag of this version, which only a release makes: this
+# checkout stands in for the repository on GitHub.
+git init -q "$work/hub"
+mkdir "$work/hub/packaging"
+cp "$root/.pre-commit-hooks.yaml" "$work/hub/"
+cp -r "$root/packaging/git" "$work/hub/packaging/"
+version="$(oncebitten --version)"
+(cd "$work/hub" && save hub && git tag "v${version##* }")
+git config --global "url.file://$work/hub.insteadOf" https://github.com/bcmyguest/oncebitten
+
 step "share the gate beside your own hook" 0 oncebitten setup --yes --share
 save "add the gate"
 step "push: both run" 0 git push origin main

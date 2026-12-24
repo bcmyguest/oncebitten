@@ -250,7 +250,7 @@ mod with_a_linter {
     use std::process::Output;
 
     use serde_json::{json, Value};
-    use support::{approval_secret, both, code, stderr, stdout, Repo};
+    use support::{approval_secret, both, code, npx_bin, pasted_binary, stderr, stdout, Repo};
 
     const PYPROJECT: &str = "[tool.ruff.lint]\nselect = [\"E\"]\n";
     const RUFF: &str = r#"#!/bin/sh
@@ -272,6 +272,7 @@ echo '[]'
         /// The stand-in goes first, before a ruff of this machine.
         path: String,
         id: String,
+        draft: String,
     }
 
     impl Project {
@@ -307,6 +308,11 @@ echo '[]'
     }
 
     fn drafted(ruff: &str) -> Project {
+        drafted_on(ruff, |_| String::new())
+    }
+
+    /// `first` names what comes before the usual `PATH`.
+    fn drafted_on(ruff: &str, first: fn(&Repo) -> String) -> Project {
         let repo = Repo::new();
         let root = repo.project();
         fs::write(root.join("pyproject.toml"), PYPROJECT).unwrap();
@@ -315,7 +321,7 @@ echo '[]'
         fs::create_dir_all(&bin).unwrap();
         fs::write(bin.join("ruff"), ruff).unwrap();
         fs::set_permissions(bin.join("ruff"), fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let path = format!("{}{}:/usr/bin:/bin", first(&repo), bin.display());
         repo.git(&["add", "app.py", "pyproject.toml"]);
         let output = repo.run(
             &[
@@ -340,7 +346,12 @@ echo '[]'
             .nth(1)
             .unwrap_or_else(|| panic!("no linter line: {shown}"));
         let id = id.trim().to_owned();
-        Project { repo, path, id }
+        Project {
+            repo,
+            path,
+            id,
+            draft: shown,
+        }
     }
 
     #[test]
@@ -379,6 +390,34 @@ echo '[]'
             assert!(shown.contains(part), "{part}: {shown}");
         }
         assert!(project.pyproject().contains("\"time.time\" = { msg ="));
+    }
+
+    #[test]
+    fn under_npx_every_printed_command_names_this_binary() {
+        let project = drafted_on(RUFF, |repo| format!("{}:", npx_bin(repo).display()));
+        let (binary, id) = (pasted_binary(), &project.id);
+        let refused = project.run(&[("CLAUDECODE", "1")]);
+        let written = project.run_with_yes();
+        for (shown, wanted) in [
+            (
+                &project.draft,
+                format!("\n  {binary} proposals linter {id}\n"),
+            ),
+            (
+                &stderr(&refused),
+                format!("terminal: {binary} proposals linter {id}\n"),
+            ),
+            (
+                &stdout(&written),
+                format!("have both: {binary} proposals accept {id}\n"),
+            ),
+            (
+                &stdout(&written),
+                format!("the setting: {binary} proposals reject {id} --reason "),
+            ),
+        ] {
+            assert!(shown.contains(&wanted), "{wanted}: {shown}");
+        }
     }
 
     #[test]

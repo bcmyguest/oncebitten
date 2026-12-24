@@ -223,7 +223,7 @@ impl Repo {
             .args(&args)
             .current_dir(self.project())
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", path_with_oncebitten())
             .env("HOME", self.root.path().join("home"))
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
             .env("XDG_DATA_HOME", self.root.path().join("data"))
@@ -249,13 +249,12 @@ impl Repo {
     }
 
     fn command(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
-        let path = std::env::var_os("PATH").unwrap_or_default();
         let mut command = Command::new(env!("CARGO_BIN_EXE_oncebitten"));
         command
             .args(args)
             .current_dir(cwd)
             .env_clear()
-            .env("PATH", path)
+            .env("PATH", path_with_oncebitten())
             .env("HOME", self.root.path().join("home"))
             .env("XDG_CONFIG_HOME", self.root.path().join("xdg-config"))
             .env("XDG_DATA_HOME", self.root.path().join("data"))
@@ -273,6 +272,14 @@ impl Repo {
         }
         command
     }
+}
+
+/// `PATH` as an install leaves it: the built oncebitten first.
+pub fn path_with_oncebitten() -> std::ffi::OsString {
+    let built = Path::new(env!("CARGO_BIN_EXE_oncebitten"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(built.parent().unwrap().to_owned());
+    std::env::join_paths(dirs.chain(std::env::split_paths(&path))).unwrap()
 }
 
 pub fn copy_dir(src: &Path, dest: &Path) {
@@ -394,4 +401,22 @@ pub fn approval_secret(answer: &serde_json::Value) -> String {
         .and_then(|rest| rest.split_once("; "))
         .unwrap();
     secret.to_owned()
+}
+
+/// The folder that npx puts on `PATH` for its own run, with its shim.
+pub fn npx_bin(repo: &Repo) -> PathBuf {
+    let bin = repo.root.path().join("npx/node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let shim = format!("oncebitten{}", std::env::consts::EXE_SUFFIX);
+    fs::write(bin.join(shim), "").unwrap();
+    bin
+}
+
+/// The built binary's full path, as a printed command names it.
+pub fn pasted_binary() -> String {
+    let exe = dunce::canonicalize(env!("CARGO_BIN_EXE_oncebitten")).unwrap();
+    oncebitten::hooks::pasteable(
+        &exe.display().to_string(),
+        oncebitten::config::Platform::current(),
+    )
 }
