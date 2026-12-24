@@ -1,7 +1,8 @@
 name: CI
 
 # fmt, clippy and the test suite on every push to main and every pull request;
-# the oncebitten gate on every pull request.
+# the oncebitten gate on every pull request; a stranger's first run, from the
+# release tarball in a clean container, on both.
 on:
   push:
     branches: [main]
@@ -86,6 +87,28 @@ jobs:
         run: cargo run --locked --bin oncebitten -- rules sync --frozen
       - name: oncebitten gate pr
         run: cargo run --locked --bin oncebitten -- gate pr --base "origin/${{ github.base_ref }}"
+
+  first-run:
+    name: first run (clean machine)
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build the release tarball
+        run: |
+          cargo build --release --locked --bin oncebitten --bin oncebitten-checker --target "$TARGET"
+          mkdir dist
+          tar -czf "dist/oncebitten-$TARGET.tar.gz" -C "target/$TARGET/release" oncebitten oncebitten-checker
+          cd dist && sha256sum "oncebitten-$TARGET.tar.gz" > "oncebitten-$TARGET.tar.gz.sha256"
+      - name: Install, set up, accept a rule, break it, see it blocked
+        run: scripts/first-run.sh dist
 
   packaging:
     name: packaging scripts

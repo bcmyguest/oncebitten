@@ -19,11 +19,12 @@ Integration tests build into one binary, `it`. Run one former file's tests by mo
 cargo test --test it steer_shell::
 ```
 
-Two scripts run a release binary end to end in a scratch repository. Neither runs in CI: the first needs `pre-commit`, the second signed-in agent hosts.
+These scripts run a release binary end to end in a scratch repository. CI runs `first-run.sh`; it does not run the other two, because `e2e.sh` needs `pre-commit` and `e2e-live.sh` needs signed-in agent hosts.
 
 ```sh
 cargo build --release
 scripts/e2e.sh        # rules, replay, check, gate, exceptions, steer, capture, proposals, doctor; no agent host
+scripts/first-run.sh <dir>  # a newcomer's first run from the release tarball in <dir>, in a clean container; needs Docker
 scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, accept, gate, steer deny; spends model calls
 ```
 
