@@ -1,6 +1,6 @@
 # oncebitten
 
-oncebitten turns a correction to a coding agent, or a mistake that repeats, into a tested rule. An accepted rule acts in the agent (`steer` before a command, `post-edit` after an edit), at `git push` (`gate pre-push`) and on a pull request (`gate pr`). A rule is a directory. Only a person can accept a rule.
+oncebitten turns a correction to a coding agent, or a mistake that repeats, into a tested rule. An accepted rule acts in the agent (`steer` before a command, `post-edit` after an edit), at `git push` (`gate pre-push`) and on a pull request (`gate pr`). A rule is a directory. A person accepts each rule.
 
 ## Commands
 
@@ -32,7 +32,7 @@ oncebitten turns a correction to a coding agent, or a mistake that repeats, into
 
 ## Rule layers
 
-Precedence, highest first: project `.oncebitten/rules/<id>/`, then sources in config order, then shipped examples (only those listed in `rules.use_examples`). A project rule with the id of a source rule needs `overrides = "<source>/<id>"` and a `reason`.
+Precedence, highest first: local `.oncebitten/rules.local/<id>/` (gitignored, this machine only, id `local/<id>`), then project `.oncebitten/rules/<id>/`, then sources in config order, then shipped examples (only those listed in `rules.use_examples`). A project rule with the id of a source rule needs `overrides = "<source>/<id>"` and a `reason`.
 
 ## Rule directory
 
