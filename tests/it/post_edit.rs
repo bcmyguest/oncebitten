@@ -288,3 +288,23 @@ fn hooks_install_writes_the_pi_post_edit_extension_and_notes_cursor_has_none() {
         both(&cursor)
     );
 }
+
+#[test]
+fn a_check_without_a_message_gives_the_rules_sentence_once() {
+    let repo = utcnow_repo();
+    let dir = repo.rule_dir("py-utcnow");
+    let text = std::fs::read_to_string(dir.join("check.yml")).unwrap();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with("message:"))
+        .collect();
+    std::fs::write(dir.join("check.yml"), kept.join("\n")).unwrap();
+    let sentence = oncebitten::rule::load_rule(&dir).unwrap().description;
+    repo.write("app.py", BAD);
+    let said = post_edit(&repo, "claude", &claude_write(&repo, "app.py"));
+    assert!(
+        said.contains(&format!("app.py:3: py-utcnow: {sentence}")),
+        "{said}"
+    );
+    assert_eq!(said.matches(&sentence).count(), 1, "{said}");
+}

@@ -1085,3 +1085,72 @@ fn pre_push_names_the_baseline_file_that_matched() {
     assert!(known(false, true).ends_with(&format!("matched {LOCAL}")));
     assert!(known(true, true).ends_with(&format!("matched {SHARED} and {LOCAL}")));
 }
+
+/// Git's empty tree, so `check` reads every file.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// A gated py-utcnow whose check has `message` in place of the shipped one.
+fn repo_with_message(message: &str) -> Repo {
+    let repo = Repo::new();
+    let file = repo.add_example("py-utcnow", "active").join("check.yml");
+    let text = fs::read_to_string(&file).unwrap();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with("message:"))
+        .collect();
+    fs::write(&file, format!("{}\n{message}", kept.join("\n"))).unwrap();
+    repo.write("src/app.py", BAD);
+    repo.commit_all("bad");
+    repo
+}
+
+fn sentence(repo: &Repo) -> String {
+    load_rule(&repo.rule_dir("py-utcnow")).unwrap().description
+}
+
+#[test]
+fn a_refused_push_gives_the_rules_sentence_when_the_check_has_no_message() {
+    let repo = repo_with_message("");
+    let sentence = sentence(&repo);
+    for args in [
+        &["gate", "pre-push"][..],
+        &["check", "--base", EMPTY_TREE][..],
+    ] {
+        let output = repo.run(args, &[]);
+        assert_eq!(code(&output), 1, "{}", both(&output));
+        let line = format!("py-utcnow: src/app.py:2: {sentence}");
+        assert!(stdout(&output).contains(&line), "{}", both(&output));
+        assert_eq!(both(&output).matches(&sentence).count(), 1);
+    }
+    let json = repo.run(&["gate", "pre-push", "--format", "json"], &[]);
+    assert!(stdout(&json).contains(&sentence), "{}", both(&json));
+}
+
+#[test]
+fn a_refused_push_gives_the_rules_sentence_beside_another_message() {
+    let repo = repo_with_message("message: found one\n");
+    let output = repo.run(&["gate", "pre-push"], &[]);
+    let line = format!("py-utcnow: {}", sentence(&repo));
+    assert!(stdout(&output).contains("app.py:2: found one"));
+    assert!(
+        stderr(&output).lines().any(|said| said == line),
+        "{}",
+        both(&output)
+    );
+}
+
+#[test]
+fn known_violations_are_said_not_to_count() {
+    let repo = repo_with_message("message: found one\n");
+    let update = repo.run(&["baseline", "update", "--yes"], &[]);
+    assert_eq!(code(&update), 0, "{}", both(&update));
+    repo.commit_all("baseline");
+    let output = repo.run(&["gate", "pre-push"], &[]);
+    assert!(
+        stderr(&output).contains(
+            "not counted, they were there before: 1 known violation(s) matched .oncebitten/baseline.json"
+        ),
+        "{}",
+        both(&output)
+    );
+}

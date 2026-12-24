@@ -83,7 +83,7 @@ pub fn run_rules<'a>(
         .filter(|resolved| runs(resolved, with_needs))
         .map(|resolved| Checked {
             id: resolved.id.clone(),
-            outcome: run_rule(resolved, repo, changed),
+            outcome: run_rule(resolved, repo, changed).or_message(&resolved.rule.description),
         })
         .collect()
 }
