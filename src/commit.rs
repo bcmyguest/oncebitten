@@ -123,7 +123,8 @@ impl<'a> Snapshot<'a> {
                     Check::AstGrep { .. } => scanned.remove(&index).unwrap_or(Outcome::Clean),
                     Check::Native { command } => self.run_program(resolved, command),
                     _ => check::run_rule(resolved, self.repo, &self.changed),
-                },
+                }
+                .or_message(&resolved.rule.description),
             })
             .collect();
         warnings.extend(self.checkout_note());

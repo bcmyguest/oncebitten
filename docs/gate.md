@@ -185,7 +185,7 @@ A shipped example from `rules.use_examples` needs no `proof.json`, also with `sa
 
 ## Baseline
 
-`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `<n> known violation(s) matched <file>` to stderr, with each baseline file that held one. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files, and in a linked worktree also the main checkout's local one; `gate pr` and `--ci` never read the local one.
+`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `not counted, they were there before: <n> known violation(s) matched <file>` to stderr, with each baseline file that held one. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files, and in a linked worktree also the main checkout's local one; `gate pr` and `--ci` never read the local one.
 
 ```json
 {

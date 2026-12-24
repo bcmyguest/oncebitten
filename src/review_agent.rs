@@ -28,6 +28,8 @@ pub const ALL: [Agent; 5] = [
 const NONE: &str = "none";
 const REPEATS_SHOWN: usize = 5;
 const SHOWN_CHARS: usize = 110;
+const NOT_ON_GITHUB: &str =
+    "nothing to do: setup looks for one on GitHub only, and does not know this repository's remote as GitHub";
 pub const VERSION_NOTE: &str = "note: an oncebitten older than this one stops on the `[reviews]` setting. Update teammates and the version pinned in .pre-commit-config.yaml.";
 
 static CODE_OR_MARKUP: LazyLock<Regex> = LazyLock::new(|| {
@@ -473,6 +475,14 @@ pub fn plan(inputs: &Inputs, root: &Path, asked: &[String]) -> Result<Step> {
         return step(State::Present(names(&agents, ", ")), Vec::new());
     }
     let configured = config::load(inputs).ok().and_then(|l| l.config.forge);
+    let kind = forge::select(
+        configured,
+        forge::origin_url(root).ok().flatten().as_deref(),
+    )
+    .ok();
+    if asked.is_empty() && kind != Some(forge::Kind::Github) {
+        return step(State::Skipped(NOT_ON_GITHUB.to_owned()), Vec::new());
+    }
     let read = recent(root, configured);
     if !asked.is_empty() {
         let (comments, uncounted) = match read {
@@ -484,7 +494,7 @@ pub fn plan(inputs: &Inputs, root: &Path, asked: &[String]) -> Result<Step> {
     match read {
         Err(error) => step(
             State::Skipped(format!(
-                "not looked for: {error:#}; later: oncebitten review-agent"
+                "nothing to do, unless a review agent comments on your pull requests: then run oncebitten review-agent (not looked for: {error:#})"
             )),
             Vec::new(),
         ),

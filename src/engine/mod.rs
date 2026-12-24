@@ -13,6 +13,20 @@ pub enum Outcome {
     CouldNotRun(String),
 }
 
+impl Outcome {
+    /// The same outcome, with `sentence` in each finding that has no message.
+    pub fn or_message(mut self, sentence: &str) -> Self {
+        if let Outcome::Fired(findings) = &mut self {
+            for finding in findings {
+                if finding.message.trim().is_empty() {
+                    finding.message = sentence.trim().to_owned();
+                }
+            }
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub path: Option<PathBuf>,
