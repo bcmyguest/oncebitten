@@ -81,11 +81,12 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    /// Occurrences in one agent session are correlated, so a session counts once.
+    /// Occurrences in one agent session are correlated, so a session counts
+    /// once, also when two hosts report it: Cursor runs Claude Code's hooks too.
     pub fn sessions(&self) -> usize {
         self.occurrences
             .iter()
-            .map(|o| (&o.event.host, &o.event.session_id))
+            .map(|o| &o.event.session_id)
             .collect::<BTreeSet<_>>()
             .len()
     }
@@ -199,14 +200,14 @@ pub fn reached_threshold(clusters: &[Cluster], event_id: i64) -> Vec<&Cluster> {
             let Some(trigger) = cluster.occurrences.iter().find(|o| o.event.id == event_id) else {
                 return false;
             };
-            let key = (&trigger.event.host, &trigger.event.session_id);
+            let session = &trigger.event.session_id;
             let before = cluster
                 .occurrences
                 .iter()
                 .filter(|o| o.event.id != event_id)
-                .map(|o| (&o.event.host, &o.event.session_id))
+                .map(|o| &o.event.session_id)
                 .collect::<BTreeSet<_>>();
-            !before.contains(&key) && before.len() < cluster.source.min_sessions()
+            !before.contains(session) && before.len() < cluster.source.min_sessions()
         })
         .collect()
 }

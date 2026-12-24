@@ -52,7 +52,9 @@ drops after a decision. `--since` filters on record time.
 
 | Text | JSON key | Meaning |
 | --- | --- | --- |
-| never run | `never_run` | triage never tried it, for example outside a repository |
+| never run | `never_run` | triage never tried it |
+| no repo recorded | `no_repo` | captured outside a git repository, so triage has no place to run |
+| not a correction | `not_correction` | a relayed message or a task brief under today's settings (see [triage.md](triage.md#sharing-the-day-between-repositories)) |
 | budget | `budget` | waits for a free run under `triage.max_per_day` |
 | usage limit | `usage_limit` | waits until the host has usage again |
 | error | `error` | its last run failed; `oncebitten proposals list --all` shows why |
@@ -89,6 +91,8 @@ times each active rule fired in this repository, all records
       "triage_runs": 1,
       "not_drafted": {
         "never_run": 0,
+        "no_repo": 0,
+        "not_correction": 0,
         "budget": 0,
         "usage_limit": 0,
         "error": 0,

@@ -23,7 +23,7 @@
 
 - text inside harness blocks such as `<system-reminder>`, `<agent-message>`, `<cross-session-message>` and `<pasted_content>`, inside fenced code blocks, and on `>` quoted lines;
 - a prompt that opens with a relay tag (`<cross-session-message>`, `<agent-message>`, `<task-notification>`), even when its close tag was cut off;
-- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]`, the frame ai-collab wraps peer messages in). Add the opening text of any other tool that sends prompts into your sessions; the list replaces the default, for example `relayed_prompt_markers = ["[ai-collab]", "[my-bot]"]`. A marker matches only at the start of the prompt. oncebitten drops such a frame whole, unless `capture.person_markers` names how the relay marks a person's own message (default: none). With `person_markers = ["[from-human]"]`, this frame counts as the prompt `no, use uv`:
+- a prompt that opens with a marker from `capture.relayed_prompt_markers` (default `[ai-collab]` and `[temmo]`, the frames temmo, formerly ai-collab, wraps peer messages in). Add the opening text of any other tool that sends prompts into your sessions; the list replaces the default, for example `relayed_prompt_markers = ["[ai-collab]", "[my-bot]"]`. A marker at the start of a later line ends the prompt there: the lines above it are the user's. oncebitten drops such a frame whole, unless `capture.person_markers` names how the relay marks a person's own message (default: none). With `person_markers = ["[from-human]"]`, this frame counts as the prompt `no, use uv`:
 
   ```text
   [my-bot] 1 new message

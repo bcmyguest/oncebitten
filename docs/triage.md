@@ -111,13 +111,15 @@ A skipped cluster gets one row and waits. The next `capture` in any repository, 
 
 ### Sharing the day between repositories
 
-The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster that has waited longest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs (see [configuration.md](configuration.md)).
+The cap covers the whole store. Each free run goes to the repository with the fewest runs today, and inside a repository to the cluster seen in the most sessions, then to the newest. With a cap of 10, a repository with 30 waiting clusters and one with 2 get 8 and 2 runs; with 30 and 20 they get 5 each. Each repository's own configuration decides whether its waiting clusters start: `triage.background`, `triage.max_per_day` and `triggers.session` are read there, not where `capture` runs (see [configuration.md](configuration.md)).
 
 A linked git worktree counts as part of its main repository. Its clusters are triaged in the main checkout, with that checkout's rules and configuration, and the draft is written there. An accepted local rule applies in the main checkout and its worktrees (see [rules.md](rules.md#local-rules)). `capture` stores the worktree's main checkout, so the queue survives when the worktree is deleted; worktrees deleted before this was stored stay without a repository. A submodule is its own repository, and so is a worktree of a bare repository.
 
+A stored user correction gets a run only when it still counts as one under today's capture settings (see [capture.md](capture.md)). Before a waiting correction starts, `capture` judges its prompts again; a cluster of relayed messages or task briefs is marked `skipped: not a correction` and starts nothing. Its events and signals stay, and each later pickup judges it again, so a changed setting such as `capture.person_markers` brings it back.
+
 ### Usage limits
 
-When claude's own error text says the account is out of usage (`hit your weekly limit`, `hit your 5-hour limit`, `hit your monthly spend limit` or `usage limit reached`), the run costs no budget and the cluster waits for another try. `capture` then starts one run an hour for that host until one returns an answer, taking the cluster the limit refused least often first. `oncebitten proposals list` prints `background triage waits for <host>: <error>` until then.
+When claude's own error text says the account is out of usage (`hit your weekly limit`, `hit your 5-hour limit`, `hit your monthly spend limit` or `usage limit reached`), the run costs no budget and the cluster waits for another try. `capture` then starts one run an hour for that host until the host replies with an answer or an ordinary error, taking the cluster the limit refused least often first. `oncebitten proposals list` prints `background triage waits for <host>: <error>` until then.
 
 Runs that started before the first refusal came back are refused too, so a new limit can start up to the day's remaining runs. All of them are refunded. A cluster still refused more than 8 days after its first refusal counts as `failed`, because a weekly limit ends sooner.
 

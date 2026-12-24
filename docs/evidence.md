@@ -26,7 +26,7 @@ Each signal maps to a class and a key. Signals with the same key form one cluste
 ## Dedupe and counts
 
 - Signals on one event are one occurrence. A `tool-failure` and the `repeat-failure` on the same event count once.
-- Occurrences in one session are correlated. `sessions` counts distinct (host, session id) pairs; that is the independent occurrence count.
+- Occurrences in one session are correlated. `sessions` counts distinct session ids; that is the independent occurrence count. One session reported by two hosts counts once, because Cursor also runs Claude Code's hooks.
 - A mined cluster is a candidate from 2 sessions, a stated cluster from 1: a user who says "never" needs to say it only once.
 - A review cluster is a candidate from 2 sessions; each pull request is one session. [review-comments.md](review-comments.md) covers how `review-comments` records themes.
 - A `commits` cluster is a candidate from 2 sessions and an `embedded` cluster from 3; a pull request or branch is one session, as is each main-line commit. [corrections.md](corrections.md) covers how `corrections` records themes.
