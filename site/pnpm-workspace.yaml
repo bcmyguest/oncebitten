@@ -2,3 +2,8 @@
 # `pnpm diagrams` needs it, and that script fetches it itself, so CI skips it.
 allowBuilds:
   puppeteer: false
+overrides:
+  # svgo 4.1.0, the latest, asks for ^6.0.0, which pulls a vulnerable domutils 3.
+  svgo>css-select: ^7.0.0
+  # svgo 4.1.0, the latest, asks for ^7.0.0; the fix is 8.1.0.
+  svgo>css-what: ^8.1.0
