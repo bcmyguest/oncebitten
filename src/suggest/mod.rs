@@ -30,6 +30,7 @@ use crate::registry::Resolved;
 use crate::review_agent;
 use crate::reviews::prove_or_wait;
 use crate::rule::{Check, Rule, Status, Trigger};
+use crate::rules::Home;
 use crate::signal::{Signal, SUGGESTION};
 use crate::store::{Capture, HitsRow, NewEvent, Store};
 use crate::triage::draft::{Draft, Engine};
@@ -746,12 +747,13 @@ pub fn queue(
     }
     let entry = Entry {
         host: EVENT_HOST,
+        home: Home::Repo(repo.to_path_buf()),
         name: &draft.id,
         summary: format!("{}: {}", candidate.source, draft.description),
         root_cause: root_cause(candidate),
         draft,
     };
-    let (cluster_id, recorded) = record_entry(store, inputs, repo, &entry, prove, now)?;
+    let (cluster_id, recorded) = record_entry(store, inputs, &entry, prove, now)?;
     if candidate.kind == Kind::Convention {
         record_cited_hits(store, &cluster_id, &candidate.violations)?;
     }
@@ -765,6 +767,7 @@ pub fn queue(
 pub(crate) struct Entry<'a> {
     /// Who drafted it: `suggest`, or `draft` for a rule a person asked for.
     pub host: &'static str,
+    pub home: Home,
     /// Names the evidence cluster: the same name is the same proposal.
     pub name: &'a str,
     pub summary: String,
@@ -776,7 +779,6 @@ pub(crate) struct Entry<'a> {
 pub(crate) fn record_entry(
     store: &Store,
     inputs: &Inputs,
-    repo: &Path,
     entry: &Entry<'_>,
     prove: &dyn Fn(&Rule) -> Replayed,
     now: i64,
@@ -787,7 +789,7 @@ pub(crate) fn record_entry(
         ts: now,
         host: entry.host.to_owned(),
         session_id: format!("suggest:{now}"),
-        repo: Some(proposals::repo_key(repo)),
+        repo: Some(proposals::home_key(&entry.home)),
         kind: SUGGESTION.to_owned(),
         tool: Some(engine),
         summary: entry.summary.clone(),
@@ -818,11 +820,15 @@ pub(crate) fn record_entry(
         draft: Some(entry.draft.clone()),
     };
     let in_repo = Inputs {
-        cwd: repo.to_path_buf(),
+        cwd: entry.home.path().to_path_buf(),
         vars: inputs.vars.clone(),
     };
     let prove = |rule: &Rule| prove_or_wait(rule, prove);
-    let recorded = proposals::record(store, &in_repo, cluster, &answer, &prove, now)?;
+    let record = match entry.home {
+        Home::Repo(_) => proposals::record,
+        Home::Everywhere(_) => proposals::record_everywhere,
+    };
+    let recorded = record(store, &in_repo, cluster, &answer, &prove, now)?;
     Ok((cluster_id, recorded))
 }
 

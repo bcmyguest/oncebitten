@@ -72,7 +72,7 @@ $ oncebitten rules list
 local/never-use-git-push-force  steer  active  local  blocks
 ```
 
-The rule works on your machine. To share it, see [docs/proposals.md](docs/proposals.md#delivery).
+The rule works on your machine, in this repository. From 0.12.0, `oncebitten draft command … --everywhere` makes it hold in [every directory you work in](docs/rules.md#rules-for-every-directory). To share it, see [docs/proposals.md](docs/proposals.md#delivery).
 
 | Command | What it does |
 |---|---|

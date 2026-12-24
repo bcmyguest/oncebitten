@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -7,13 +8,17 @@ use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Config, Inputs, Platform, Source};
 use crate::hooks;
 use crate::lockfile::{self, LockedSource, Lockfile};
-use crate::registry::{resolve_with, Layer, Layers, Resolved};
+use crate::registry::{
+    resolve_everywhere, resolve_with, Layer, Layers, Resolved, EVERYWHERE_PREFIX,
+};
 use crate::rule::Status;
 use crate::sources::{checkout_locked, git, is_cloned, sources_root, sync_source};
 
 const PROJECT_DIR: &str = ".oncebitten";
 const PROJECT_RULES: &str = "rules";
 const LOCAL_RULES: &str = "rules.local";
+/// Beside the user config file.
+const EVERYWHERE_RULES: &str = "rules";
 const LOCAL_IGNORE_LINES: [&str; 2] = ["rules.local/", crate::baseline::LOCAL_BASELINE_FILE];
 /// Under the sources root; a leading dot keeps it apart from source names.
 const SHIPPED_DIR: &str = ".shipped-examples";
@@ -23,6 +28,74 @@ static EXAMPLES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/examples");
 pub enum Failure {
     Invalid(Vec<anyhow::Error>),
     CouldNotRun(anyhow::Error),
+}
+
+/// What a drafted rule covers: one repository, or every directory of this account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Home {
+    Repo(PathBuf),
+    /// The person's config folder.
+    Everywhere(PathBuf),
+}
+
+impl Home {
+    pub fn everywhere(vars: &BTreeMap<String, String>) -> Result<Home> {
+        let file = config::user_config_path(vars)?;
+        let dir = file.parent().context("the user config has no folder")?;
+        Ok(Home::Everywhere(dir.to_path_buf()))
+    }
+
+    pub fn path(&self) -> &Path {
+        match self {
+            Home::Repo(dir) | Home::Everywhere(dir) => dir,
+        }
+    }
+
+    /// The home of a rule drafted here.
+    pub fn of_draft(inputs: &Inputs, everywhere: bool) -> Result<Home> {
+        match everywhere {
+            true => Home::everywhere(&inputs.vars),
+            false => repo_root(inputs).map(Home::Repo),
+        }
+    }
+
+    /// Where its drafts and accepted rules lie.
+    pub fn rules_dir(&self) -> PathBuf {
+        match self {
+            Home::Repo(repo) => repo.join(PROJECT_DIR).join(LOCAL_RULES),
+            Home::Everywhere(dir) => dir.join(EVERYWHERE_RULES),
+        }
+    }
+
+    /// The rules a new one must fit in with.
+    pub fn load(&self, inputs: &Inputs) -> Result<Vec<Resolved>, Failure> {
+        match self {
+            Home::Repo(_) => load(inputs, false),
+            Home::Everywhere(_) => strict(everywhere(&inputs.vars)),
+        }
+    }
+}
+
+/// Whether the rule directory `dir` is of a rule that applies everywhere.
+pub fn is_everywhere(vars: &BTreeMap<String, String>, dir: &Path) -> bool {
+    let real = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let of = dir.parent().map(real);
+    Home::everywhere(vars).is_ok_and(|home| of == Some(real(&home.rules_dir())))
+}
+
+/// The rules that apply everywhere, and what is wrong with those that do not load.
+pub fn everywhere(vars: &BTreeMap<String, String>) -> (Vec<Resolved>, Vec<anyhow::Error>) {
+    match Home::everywhere(vars) {
+        Ok(home) => resolve_everywhere(&home.rules_dir()),
+        Err(error) => (Vec::new(), vec![error]),
+    }
+}
+
+fn strict((rules, errors): (Vec<Resolved>, Vec<anyhow::Error>)) -> Result<Vec<Resolved>, Failure> {
+    match errors.is_empty() {
+        true => Ok(rules),
+        false => Err(Failure::Invalid(errors)),
+    }
 }
 
 pub fn sync(inputs: &Inputs) -> Result<()> {
@@ -163,6 +236,52 @@ pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
     load_with(inputs, ci, false).map(|(rules, _)| rules)
 }
 
+/// Every rule that applies in `inputs.cwd`: those that apply everywhere, then the
+/// repository's, if there is one.
+pub fn load_here(inputs: &Inputs) -> Result<Vec<Resolved>, Failure> {
+    let mut rules = strict(everywhere(&inputs.vars))?;
+    if rules.is_empty() || config::repo_root(&inputs.cwd).is_some() {
+        rules.extend(load(inputs, false)?);
+    }
+    Ok(rules)
+}
+
+/// The rules of `load_here` that load, for a summary.
+pub fn known_here(inputs: &Inputs) -> Vec<Resolved> {
+    let (mut rules, _) = everywhere(&inputs.vars);
+    if let Ok((own, _)) = load_skipping_broken(inputs) {
+        rules.extend(own);
+    }
+    rules
+}
+
+/// The rule that `name` means here. One that applies everywhere is found
+/// whatever is wrong with the repository or its neighbours.
+pub fn find(inputs: &Inputs, name: &str) -> Result<Resolved, Failure> {
+    let (rules, errors) = everywhere(&inputs.vars);
+    if name.starts_with(EVERYWHERE_PREFIX) {
+        return match named(&rules, name) {
+            Err(_) if !errors.is_empty() => Err(Failure::Invalid(errors)),
+            found => found.cloned(),
+        };
+    }
+    let anywhere = || named(&rules, &format!("{EVERYWHERE_PREFIX}{name}")).cloned();
+    if !rules.is_empty() && config::repo_root(&inputs.cwd).is_none() {
+        return anywhere();
+    }
+    named(&load(inputs, false)?, name)
+        .cloned()
+        .or_else(|error| anywhere().map_err(|_| error))
+}
+
+/// The rules among which `id`, a full id, is looked up.
+pub fn beside(inputs: &Inputs, id: &str) -> Result<Vec<Resolved>, Failure> {
+    match id.starts_with(EVERYWHERE_PREFIX) {
+        true => Ok(everywhere(&inputs.vars).0),
+        false => load(inputs, false),
+    }
+}
+
 /// The rule a person means by `name`: its id, or a local rule's name as `draft` prints it.
 pub fn named<'a>(rules: &'a [Resolved], name: &str) -> Result<&'a Resolved, Failure> {
     let local = format!("{LOCAL_PREFIX}{name}");
@@ -172,8 +291,8 @@ pub fn named<'a>(rules: &'a [Resolved], name: &str) -> Result<&'a Resolved, Fail
     })
 }
 
-/// Loads like `load`, but a rule that fails to load, or a listed example this
-/// version does not ship, is dropped and reported in the second element.
+/// Loads like `load`, but a rule that fails to load, a source that is not cloned, or a
+/// listed example this version does not ship, is dropped and reported in the second element.
 pub fn load_skipping_broken(
     inputs: &Inputs,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Failure> {
@@ -221,18 +340,20 @@ pub fn cloned(config: &Config, root: &Path) -> Result<Vec<(String, PathBuf)>> {
         .rules
         .sources
         .iter()
-        .map(|source| {
-            let dir = root.join(&source.name);
-            if !is_cloned(&dir) {
-                bail!(
-                    "source `{}` is not cloned; run {} rules sync",
-                    source.name,
-                    hooks::command_name()
-                );
-            }
-            Ok((source.name.clone(), dir))
-        })
+        .map(|source| clone_of(source, root))
         .collect()
+}
+
+fn clone_of(source: &Source, root: &Path) -> Result<(String, PathBuf)> {
+    let dir = root.join(&source.name);
+    if !is_cloned(&dir) {
+        bail!(
+            "source `{}` is not cloned; run {} rules sync",
+            source.name,
+            hooks::command_name()
+        );
+    }
+    Ok((source.name.clone(), dir))
 }
 
 /// Listing a shipped example in the config is what approves it.
@@ -271,7 +392,16 @@ fn load_with(
                 .map_err(Failure::CouldNotRun)?;
         }
     }
-    let sources = cloned(&loaded.config, &root).map_err(Failure::CouldNotRun)?;
+    let mut missing = Vec::new();
+    let sources = if skip_broken {
+        let listed = loaded.config.rules.sources.iter();
+        let found = listed.map(|source| clone_of(source, &root));
+        found
+            .filter_map(|found| found.map_err(|error| missing.push(error)).ok())
+            .collect()
+    } else {
+        cloned(&loaded.config, &root).map_err(Failure::CouldNotRun)?
+    };
     let project = repo.join(PROJECT_DIR).join(PROJECT_RULES);
     let (local, main_local) = if ci {
         (None, None)
@@ -286,9 +416,11 @@ fn load_with(
         sources,
         examples,
     };
-    let (mut rules, mut skipped) =
+    let (mut rules, broken) =
         resolve_with(&layers, main_local.as_deref(), skip_broken).map_err(Failure::Invalid)?;
     activate_examples(&mut rules);
+    let mut skipped = missing;
+    skipped.extend(broken);
     skipped.extend(loaded.skipped.into_iter().map(anyhow::Error::msg));
     Ok((rules, skipped))
 }
