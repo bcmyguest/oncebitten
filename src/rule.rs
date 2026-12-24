@@ -237,7 +237,8 @@ impl Rule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Checkout {
-    /// Not in a linked worktree.
+    /// Not in a linked worktree; a steer rule with a command trigger judges
+    /// the directory each command acts on instead.
     Main,
 }
 

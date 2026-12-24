@@ -55,3 +55,4 @@ pub mod steer;
 pub mod store;
 pub mod suggest;
 pub mod triage;
+pub mod workdir;

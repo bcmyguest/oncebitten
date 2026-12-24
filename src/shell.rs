@@ -2,6 +2,8 @@
 //! line, with each wrapper layer peeled off, and the text of commands whose
 //! program oncebitten cannot see. Pure: nothing runs.
 
+use crate::workdir::{add, End, Place, Walk};
+
 const MAX_DEPTH: usize = 8;
 const PLACEHOLDER: &str = "$()";
 /// Joins a here-document's delimiter to the index of its body in a word.
@@ -45,7 +47,7 @@ const OPAQUE_PROGRAMS: &[&str] = &[
     "cmd",
 ];
 /// `git` global options that take the next word as their value.
-const GIT_VALUE_OPTIONS: &[&str] = &[
+pub(crate) const GIT_VALUE_OPTIONS: &[&str] = &[
     "-C",
     "-c",
     "--git-dir",
@@ -256,6 +258,55 @@ pub struct Line {
     /// The text after a program that hides what it runs (`ssh`, `docker`,
     /// an interpreter, a program that is an expansion).
     pub opaque: Vec<String>,
+    /// Every text above with the directories its command acts on. A `git`
+    /// command that runs in another directory than the line starts in is also
+    /// here as `git -C <that directory> <subcommand>`.
+    pub acts: Vec<Act>,
+}
+
+/// One text of a [`Line`] and the places it acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Act {
+    pub text: String,
+    pub opaque: bool,
+    pub places: Vec<Place>,
+}
+
+impl Line {
+    fn command(&mut self, text: String) {
+        self.act(text.clone(), false);
+        push(&mut self.commands, text);
+    }
+
+    fn hidden(&mut self, text: String) {
+        self.act(text.clone(), true);
+        push(&mut self.opaque, text);
+    }
+
+    fn act(&mut self, text: String, opaque: bool) {
+        self.acts.push(Act {
+            text,
+            opaque,
+            places: Vec::new(),
+        });
+    }
+
+    /// Gives `places` to the texts from `from` on that have none yet.
+    fn place(&mut self, from: usize, places: &[Place]) {
+        for act in &mut self.acts[from..] {
+            if act.places.is_empty() {
+                act.places = places.to_vec();
+            }
+        }
+    }
+}
+
+/// A piece of a line in the order the shell runs it.
+enum Token {
+    Command(String, End),
+    /// A subshell or substitution starts and ends.
+    Open,
+    Close,
 }
 
 /// Splits `line` into simple commands across `;`, `&&`, `||`, `|`, `&`,
@@ -265,7 +316,7 @@ pub struct Line {
 /// an interpreter's input.
 pub fn parse(line: &str) -> Line {
     let mut out = Line::default();
-    parse_into(line, 0, &mut out);
+    parse_into(line, 0, &mut Walk::default(), &mut out);
     out
 }
 
@@ -283,41 +334,77 @@ pub fn word_starts(text: &str) -> impl Iterator<Item = &str> {
         .map(move |(at, _)| &text[at..])
 }
 
-fn parse_into(script: &str, depth: usize, out: &mut Line) {
+/// Lists the commands of `script`, which starts where `walk` is, and returns
+/// every place they act on.
+fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Vec<Place> {
     let chars: Vec<char> = script.chars().collect();
-    let mut segments = Vec::new();
+    let mut tokens = Vec::new();
     let mut bodies = Vec::new();
     let mut subs = Vec::new();
     Scanner {
         chars: &chars,
-        segments: &mut segments,
+        tokens: &mut tokens,
         bodies: &mut bodies,
         subs: &mut subs,
         skipped: Vec::new(),
     }
     .scan(0, false);
-    for segment in segments {
+    let mut places = Vec::new();
+    let mut outer = Vec::new();
+    for token in tokens {
+        let (segment, end) = match token {
+            Token::Open => {
+                let inner = walk.subshell();
+                outer.push(std::mem::replace(walk, inner));
+                continue;
+            }
+            Token::Close => {
+                if let Some(shell) = outer.pop() {
+                    *walk = shell;
+                    walk.after_subshell();
+                }
+                continue;
+            }
+            Token::Command(segment, end) => (segment, end),
+        };
         if segment.trim().is_empty() {
+            if end != End::Seq || !walk.continues() {
+                walk.finish(end);
+            }
             continue;
         }
         match shlex::split(&segment) {
             Some(words) => {
                 let (words, mut io) = split_redirections(words, &bodies);
                 io.subs = subs.clone();
-                unwrap(words, &io, depth, out);
+                walk.begin(&words, end);
+                add(&mut places, &unwrap(words, &io, depth, walk, out));
+                let text = segment.trim();
+                if text.ends_with('(') && !text.contains('=') {
+                    // The scanner ends `name()` at its `)`.
+                    walk.define();
+                } else if text.starts_with("function ") {
+                    walk.lose();
+                }
+                walk.finish(end);
             }
             None => {
                 let text = without_marks(segment.trim());
-                push(&mut out.commands, resolve(&text, None));
-                push(&mut out.commands, resolve(&text, Some(&subs)));
+                let from = out.acts.len();
+                out.command(resolve(&text, None));
+                out.command(resolve(&text, Some(&subs)));
+                walk.lose();
+                out.place(from, &walk.here());
+                add(&mut places, &walk.here());
             }
         }
     }
+    places
 }
 
 struct Scanner<'a> {
     chars: &'a [char],
-    segments: &'a mut Vec<String>,
+    tokens: &'a mut Vec<Token>,
     /// Here-document bodies, indexed by the number after [`BODY_MARK`].
     bodies: &'a mut Vec<String>,
     /// Substitutions' source text, indexed by the number after [`SUB_START`].
@@ -387,9 +474,13 @@ impl Scanner<'_> {
                     }
                     self.skipped.push((start, at));
                 }
-                '(' if current.trim().is_empty() => at = self.scan(at + 1, true),
+                '(' if current.trim().is_empty() => {
+                    self.tokens.push(Token::Open);
+                    at = self.scan(at + 1, true);
+                    self.tokens.push(Token::Close);
+                }
                 ')' if in_paren => {
-                    self.segments.push(current);
+                    self.tokens.push(Token::Command(current, End::Seq));
                     return at + 1;
                 }
                 '<' if next == Some('<') && chars.get(at + 2) == Some(&'<') => {
@@ -408,7 +499,15 @@ impl Scanner<'_> {
                     at += 1;
                 }
                 ';' | '\n' | '&' | '|' | ')' => {
-                    self.segments.push(std::mem::take(&mut current));
+                    let end = match (ch, next) {
+                        ('&', Some('&')) => End::And,
+                        ('|', Some('|')) => End::Or,
+                        ('|', _) => End::Pipe,
+                        ('&', _) => End::Background,
+                        _ => End::Seq,
+                    };
+                    self.tokens
+                        .push(Token::Command(std::mem::take(&mut current), end));
                     at += 1;
                     if ch != '\n' && matches!(chars.get(at), Some(';' | '&' | '|')) {
                         at += 1;
@@ -427,7 +526,7 @@ impl Scanner<'_> {
                 }
             }
         }
-        self.segments.push(current);
+        self.tokens.push(Token::Command(current, End::Seq));
         at
     }
 
@@ -465,12 +564,14 @@ impl Scanner<'_> {
         let body: Vec<char> = chars[start + 1..end.min(chars.len())].to_vec();
         let mut inner = Scanner {
             chars: &body,
-            segments: self.segments,
+            tokens: self.tokens,
             bodies: self.bodies,
             subs: self.subs,
             skipped: Vec::new(),
         };
+        inner.tokens.push(Token::Open);
         inner.scan(0, false);
+        inner.tokens.push(Token::Close);
         let source = format!("`{}`", inner.source(0, body.len()));
         self.mark(source, current);
         end + 1
@@ -479,7 +580,9 @@ impl Scanner<'_> {
     /// Scans the `$(`, `<(` or `>(` substitution at `start`, marks it in
     /// `current` and returns the index past its `)`.
     fn substitution(&mut self, start: usize, current: &mut String) -> usize {
+        self.tokens.push(Token::Open);
         let end = self.scan(start + 2, true);
+        self.tokens.push(Token::Close);
         let source = self.source(start, end);
         self.mark(source, current);
         end
@@ -624,7 +727,14 @@ fn sub_text(index: usize, subs: Option<&[String]>) -> &str {
 
 /// Lists one simple command, words without redirections, and peels its
 /// wrappers; `io` holds the redirections, which every peeled form keeps.
-fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
+/// Returns the places the command acts on, which all its forms share.
+fn unwrap(
+    mut words: Vec<String>,
+    io: &Io,
+    depth: usize,
+    walk: &mut Walk,
+    out: &mut Line,
+) -> Vec<Place> {
     while words
         .first()
         .is_some_and(|word| KEYWORDS.contains(&word.as_str()))
@@ -632,14 +742,34 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
         words.remove(0);
     }
     if words.is_empty() {
-        return;
+        return Vec::new();
     }
+    let from = out.acts.len();
+    let mut places = peel(words, io, depth, walk, out);
+    if places.is_empty() {
+        places = walk.here();
+    }
+    out.place(from, &places);
+    places
+}
+
+/// The work of [`unwrap`]; no places when the command acts where the shell is.
+fn peel(
+    mut words: Vec<String>,
+    io: &Io,
+    depth: usize,
+    walk: &mut Walk,
+    out: &mut Line,
+) -> Vec<Place> {
     emit(out, &words, io);
     let assignments = words.iter().take_while(|word| is_assignment(word)).count();
     if assignments == words.len() {
-        return;
+        walk.assign(&words);
+        return Vec::new();
     }
-    let mut words = words.split_off(assignments);
+    let rest = words.split_off(assignments);
+    let assigned = words;
+    let mut words = rest;
     if assignments > 0 {
         emit(out, &words, io);
     }
@@ -651,8 +781,8 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
     let args = &words[1..];
     let source = |text: &str| resolve(text, Some(&io.subs));
     if program.contains(['$', '`', SUB_START]) || depth >= MAX_DEPTH {
-        push(&mut out.opaque, resolve(&words.join(" "), None));
-        return;
+        out.hidden(resolve(&words.join(" "), None));
+        return Vec::new();
     }
     let program = program.to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
@@ -662,72 +792,112 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
             None if reads_stdin(args) => io.stdin.clone(),
             None => Vec::new(),
         };
+        let mut places = Vec::new();
         for script in scripts {
             if FOREIGN_SHELLS.contains(&program) {
-                push(&mut out.opaque, resolve(&script, None));
+                out.hidden(resolve(&script, None));
             }
-            parse_into(&source(&script), depth + 1, out);
+            let mut inner = walk.subshell();
+            inner.assign(&assigned);
+            let acted = parse_into(&source(&script), depth + 1, &mut inner, out);
+            add(&mut places, &acted);
         }
-        return;
+        return places;
     }
     if OPAQUE_PROGRAMS.contains(&program) {
         if !io.heredocs.is_empty() {
             for subs in forms(&words, io) {
                 let full = with_redirections(&words, io, subs) + &io.heredocs.concat();
-                push(&mut out.commands, full);
+                out.command(full);
             }
         }
-        push(&mut out.opaque, resolve(&args.join(" "), None));
+        out.hidden(resolve(&args.join(" "), None));
         for input in &io.stdin {
-            push(&mut out.opaque, resolve(input, None));
+            out.hidden(resolve(input, None));
         }
-        return;
+        return Vec::new();
     }
+    let script = |text: &str, walk: &Walk, out: &mut Line| {
+        parse_into(&source(text), depth + 1, &mut walk.subshell(), out)
+    };
     match program {
-        "eval" => parse_into(&source(&args.join(" ")), depth + 1, out),
-        "su" | "script" => {
-            if let Some(script) = option_value(args, 'c', "--command") {
-                parse_into(&source(&script), depth + 1, out);
-            }
+        "eval" => {
+            let mut inner = walk.subshell();
+            let places = parse_into(&source(&args.join(" ")), depth + 1, &mut inner, out);
+            walk.adopt(inner);
+            places
         }
+        "cd" | "pushd" | "popd" => walk.cd(program, args),
+        "export" => {
+            walk.assign(args);
+            Vec::new()
+        }
+        "su" | "script" => option_value(args, 'c', "--command")
+            .map(|text| script(&text, walk, out))
+            .unwrap_or_default(),
         "flock" => {
             let rest = skip_options(args, "wE", &["--timeout", "--wait", "--conflict-exit-code"]);
             match rest.get(1).map(String::as_str) {
-                Some("-c" | "--command") => {
-                    if let Some(script) = rest.get(2) {
-                        parse_into(&source(script), depth + 1, out);
-                    }
-                }
-                Some(_) => unwrap(rest[1..].to_vec(), io, depth + 1, out),
-                None => {}
+                Some("-c" | "--command") => rest
+                    .get(2)
+                    .map(|text| script(text, walk, out))
+                    .unwrap_or_default(),
+                Some(_) => unwrap(rest[1..].to_vec(), io, depth + 1, &mut walk.subshell(), out),
+                None => Vec::new(),
             }
         }
         "watch" => {
             let rest = skip_options(args, "nd", &["--interval"]);
-            parse_into(&source(&rest.join(" ")), depth + 1, out);
+            script(&rest.join(" "), walk, out)
         }
-        "find" => find_exec(args, io, depth, out),
+        "find" => find_exec(args, io, depth, walk, out),
         "git" => {
             let rest = git_subcommand(args);
             if rest.len() != args.len() {
                 let mut normal = vec!["git".to_owned()];
                 normal.extend_from_slice(rest);
                 for subs in forms(&normal, io) {
-                    push(&mut out.commands, render(&normal, subs));
+                    out.command(render(&normal, subs));
                 }
             }
+            let mut inner = walk.clone();
+            inner.assign(&assigned);
+            let (places, paths) = inner.git(&args[..args.len() - rest.len()], rest);
+            walk.learn(inner);
+            for path in paths {
+                let mut moved = vec!["git".to_owned(), "-C".to_owned(), path];
+                moved.extend_from_slice(rest);
+                out.act(render(&moved, None), false);
+            }
+            places
         }
         "command"
             if args
                 .first()
-                .is_some_and(|arg| arg.starts_with('-') && arg.contains(['v', 'V'])) => {}
+                .is_some_and(|arg| arg.starts_with('-') && arg.contains(['v', 'V'])) =>
+        {
+            Vec::new()
+        }
         _ => {
-            if let Some(launcher) = LAUNCHERS.iter().find(|launcher| launcher.name == program) {
-                let rest = launched(launcher, args);
-                if !rest.is_empty() {
-                    unwrap(rest.to_vec(), io, depth + 1, out);
-                }
+            let Some(launcher) = LAUNCHERS.iter().find(|launcher| launcher.name == program) else {
+                return Vec::new();
+            };
+            let rest = launched(launcher, args);
+            if rest.is_empty() {
+                return Vec::new();
             }
+            let options = &args[..args.len() - rest.len()];
+            // These run a builtin in this shell; every other launcher starts a process.
+            if matches!(program, "builtin" | "command" | "time") {
+                return unwrap(rest.to_vec(), io, depth + 1, walk, out);
+            }
+            let mut inner = walk.clone();
+            inner.launch(program, options);
+            inner.assign(&assigned);
+            inner.assign(options);
+            let places = unwrap(rest.to_vec(), io, depth + 1, &mut inner, out);
+            walk.learn(inner);
+            places
         }
     }
 }
@@ -736,9 +906,9 @@ fn unwrap(mut words: Vec<String>, io: &Io, depth: usize, out: &mut Line) {
 /// each with `$()` for a substitution and, when there is one, with its source.
 fn emit(out: &mut Line, words: &[String], io: &Io) {
     for subs in forms(words, io) {
-        push(&mut out.commands, render(words, subs));
+        out.command(render(words, subs));
         if !io.redirections.is_empty() {
-            push(&mut out.commands, with_redirections(words, io, subs));
+            out.command(with_redirections(words, io, subs));
         }
     }
 }
@@ -1005,7 +1175,8 @@ fn launched<'a>(launcher: &Launcher, args: &'a [String]) -> &'a [String] {
     &args[(at + launcher.positional).min(args.len())..]
 }
 
-fn find_exec(args: &[String], io: &Io, depth: usize, out: &mut Line) {
+fn find_exec(args: &[String], io: &Io, depth: usize, walk: &Walk, out: &mut Line) -> Vec<Place> {
+    let mut places = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
         if matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
@@ -1015,10 +1186,18 @@ fn find_exec(args: &[String], io: &Io, depth: usize, out: &mut Line) {
                 .cloned()
                 .collect();
             if !command.is_empty() {
-                unwrap(command, io, depth + 1, out);
+                let mut inner = walk.subshell();
+                if word.ends_with("dir") {
+                    inner.elsewhere();
+                }
+                add(
+                    &mut places,
+                    &unwrap(command, io, depth + 1, &mut inner, out),
+                );
             }
         }
     }
+    places
 }
 
 fn git_subcommand(args: &[String]) -> &[String] {
