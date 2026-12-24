@@ -6,6 +6,7 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 
 use crate::config::Platform;
+use crate::redact::redact;
 
 const APP_DIR: &str = "oncebitten";
 const SOURCES_DIR: &str = "sources";
@@ -53,11 +54,10 @@ pub fn git_bytes(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> 
         .output()
         .with_context(|| format!("running git {}", args.join(" ")))?;
     if !output.status.success() {
-        bail!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let failed = format!("git {}: {}", args.join(" "), stderr.trim());
+        // A remote's URL can hold a password.
+        bail!("{}", redact(&failed));
     }
     Ok(output.stdout)
 }

@@ -648,3 +648,18 @@ fn a_secret_in_the_repository_text_is_neither_sent_nor_printed() {
         assert!(text.contains("DB_PASSWORD=[redacted] [redacted]"), "{text}");
     }
 }
+
+#[test]
+fn a_key_block_without_an_end_hides_only_the_rest_of_its_file() {
+    let repo = repo();
+    let begin = ["-----BEGIN ", "OPENSSH PRIVATE KEY-----"].concat();
+    repo.write("AGENTS.md", &format!("{AGENTS}A key starts with {begin}\n"));
+    repo.commit_all("fix: keep this subject");
+    let host = FakeHost::new();
+
+    let dry = run(&repo, &host, &["suggest", "--dry-run"]);
+
+    let text = stdout(&dry);
+    assert!(text.contains("A key starts with [redacted]"), "{text}");
+    assert!(text.contains("fix: keep this subject"), "{text}");
+}

@@ -105,6 +105,7 @@ pub fn judge_sources(
         return judged(Outcome::Clean, 0);
     }
     let sources = &without_tokens(sources);
+    let rubric = &tokens(rubric);
     let input = render(sources);
     if input.len() > MAX_INPUT_BYTES {
         return could_not_run(format!(
@@ -113,7 +114,7 @@ pub fn judge_sources(
         ));
     }
     let answer = match model {
-        needs::HS_DECIDE => decide::ask(&settings.decide_url, &tokens(rubric), sources),
+        needs::HS_DECIDE => decide::ask(&settings.decide_url, rubric, sources),
         _ => ask(rubric, &input),
     };
     match answer {

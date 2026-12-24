@@ -1807,6 +1807,11 @@ fn run_deliver(
     let delivered = delivery::deliver(store, inputs, id, to, push_with, &prove, &forge::backend)?;
     if !push {
         println!("{}", delivered.preview);
+    } else if !delivered.pushed && delivered.push_hint.is_none() {
+        println!(
+            "nothing sent; the commit and its branch were taken back, so you can deliver again"
+        );
+        return Ok(());
     } else if !delivered.pushed {
         println!("nothing sent; the commit stays on this machine");
     }

@@ -1088,6 +1088,41 @@ fn a_push_names_an_upstream_branch_with_another_name() {
 }
 
 #[test]
+fn a_push_without_an_upstream_goes_where_push_default_current_says() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["checkout", "-q", "-b", "topic"]);
+    world.git(&repo, &["config", "push.default", "current"]);
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap();
+
+    let origin = world.root.path().join("origin.git");
+    assert_eq!(world.git(&origin, &["rev-parse", "topic"]), done.commit);
+}
+
+#[test]
+fn a_failed_push_does_not_print_the_password_of_the_remote() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    let url = "https://user:hunter2@localhost:1/o/r.git";
+    world.git(&repo, &["config", "branch.main.pushRemote", url]);
+    let fake = FakeForge::new("gh");
+
+    let error = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap_err();
+
+    let error = format!("{error:#}");
+    assert!(error.contains("localhost:1"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[test]
 fn a_push_without_a_target_stops_before_the_commit() {
     let world = World::new(true);
     let cluster = world.propose();
@@ -1132,6 +1167,12 @@ fn a_rules_repo_push_shows_the_pull_request_and_a_no_opens_none() {
     assert!(fake.calls().is_empty());
     let remote = world.root.path().join("rules.git");
     assert_eq!(world.git(&remote, &["log", "--all", "--format=%s"]), "init");
+
+    fake.set("reply", "https://github.com/o/rules/pull/3\n");
+    let again = world
+        .deliver(&cluster.id, Some(Target::RulesRepo), true, &never, &fake)
+        .unwrap();
+    assert!(again.pushed);
 }
 
 #[test]

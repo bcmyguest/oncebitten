@@ -20,5 +20,5 @@ R[copy the rule dir into the writable source clone, branch oncebitten/propose-id
 V -->|--push| Q{Send it?}
 V -->|no --push| N[print the push command for rules-repo]
 Q -->|yes, or --yes| Y[git push; rules-repo also opens a PR]
-Q -->|no| Z[nothing sent; print the push command]
+Q -->|no| Z[nothing sent; pr prints the push command, rules-repo takes the commit back]
 

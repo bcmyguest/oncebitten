@@ -24,9 +24,9 @@ use crate::store::{DeliveryRow, HitsRow, Kind, State, Store};
 const BRANCH_PREFIX: &str = "oncebitten/propose-";
 /// How many earlier commits the preview lists.
 const EARLIER_SHOWN: usize = 50;
-/// The push remote, the ref its push setting names, the tracking ref, and the upstream remote.
+/// The branch, the push remote, the ref its push setting names, the tracking ref, and the upstream remote.
 const PUSH_FIELDS: &str =
-    "--format=%(push:remotename)%09%(push:remoteref)%09%(push)%09%(upstream:remotename)";
+    "--format=%(refname)%09%(push:remotename)%09%(push:remoteref)%09%(push)%09%(upstream:remotename)";
 const REMEDY: &str = "replace it with a placeholder such as `<token>` and deliver again";
 const WRITABLE_KEY: &str = "rules.sources[].writable";
 
@@ -171,7 +171,9 @@ pub fn deliver(
         proof,
         preview: String::new(),
     };
-    record(store, id, &delivered)?;
+    if committed.target == Target::Pr || push.is_none() {
+        record(store, id, &delivered)?;
+    }
     let request = match committed.target {
         Target::RulesRepo if push.is_some() => Some(new_pr(inputs, &committed, &message)?),
         _ => None,
@@ -181,30 +183,45 @@ pub fn deliver(
         Some(ask) => ask(&delivered.preview)?,
         None => false,
     };
-    let workdir = committed.workdir.display();
     if send {
+        record(store, id, &delivered)?;
         let opened = publish(inputs, &config, &committed, request.as_ref(), forge_for)?;
         delivered.pushed = true;
         delivered.pr_url = opened.or(delivered.pr_url);
         record(store, id, &delivered)?;
-    } else if committed.target == Target::RulesRepo {
-        delivered.push_hint = Some(format!(
-            "git -C {workdir} push -u origin {}",
-            committed.branch
-        ));
-    } else if push.is_some() {
-        if let Some(to) = &committed.push_to {
+    } else if request.is_some() {
+        drop_branch(inputs, &committed)?;
+        delivered.branch = None;
+    } else if committed.target == Target::RulesRepo || push.is_some() {
+        delivered.push_hint = committed.push_to.as_ref().map(|to| {
             let args = to.args(&committed.commit).join(" ");
-            delivered.push_hint = Some(format!("git -C {workdir} {}", redact(&args)));
-        }
+            format!("git -C {} {}", committed.workdir.display(), redact(&args))
+        });
     }
     Ok(delivered)
+}
+
+/// Takes back a `rules-repo` commit the person did not send, so the rule can be
+/// delivered again: the clone returns to its earlier checkout without the branch.
+fn drop_branch(inputs: &Inputs, committed: &Committed) -> Result<()> {
+    for args in [
+        ["checkout", "--quiet", "-"].as_slice(),
+        ["branch", "--quiet", "-D", &committed.branch].as_slice(),
+    ] {
+        sources::git(&inputs.vars, &committed.workdir, args)
+            .with_context(|| format!("nothing was sent; removing `{}`", committed.branch))?;
+    }
+    Ok(())
 }
 
 /// Fails when a file of the rule may hold a secret. The proof covers these
 /// files, so the person changes them; the error never quotes the secret.
 fn refuse_secrets(dir: &Path) -> Result<()> {
     let mut found = Vec::new();
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    if redact(&name) != name {
+        found.push("the rule's id".to_owned());
+    }
     find_secrets(dir, &mut found)?;
     if !found.is_empty() {
         bail!(
@@ -619,14 +636,21 @@ fn current_branch(inputs: &Inputs, repo: &Path) -> Result<String> {
 fn push_target(inputs: &Inputs, repo: &Path, branch: &str) -> Result<Option<PushTo>> {
     let full = format!("refs/heads/{branch}");
     let fields = sources::git(&inputs.vars, repo, &["for-each-ref", PUSH_FIELDS, &full])?;
-    let mut fields = fields.split('\t');
+    let mut fields = fields.split('\t').skip(1);
     let mut field = || fields.next().unwrap_or_default().to_owned();
     let (remote, mapped, tracking, upstream) = (field(), field(), field(), field());
+    // Git leaves the remote empty when no setting names one, and then pushes to origin.
+    let explicit = !remote.is_empty();
+    let remote = if explicit {
+        remote
+    } else {
+        "origin".to_owned()
+    };
     let target = if !mapped.is_empty() {
         mapped
     } else if let Some(name) = tracking.strip_prefix(&format!("refs/remotes/{remote}/")) {
         format!("refs/heads/{name}")
-    } else if remote != upstream {
+    } else if explicit && remote != upstream {
         full
     } else {
         return Ok(None);
