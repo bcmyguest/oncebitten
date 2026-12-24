@@ -42,6 +42,14 @@ const HINTS: &[&str] = &[
     "cookie",
     "://",
     "curl",
+    "mysql",
+    "mariadb",
+    "mongo",
+    "redis-cli",
+    "sshpass",
+    " login",
+    "-pass",
+    "pwd",
     "ghp_",
     "gho_",
     "ghu_",
@@ -79,6 +87,16 @@ const NAME: &str =
 const VALUE: &str = r#"(?P<value>"[^"]*"?|'[^']*'?|[^\s"'`;|&=\\][^\s"'`;|&\\]*)"#;
 /// `VALUE` after a flag, where a leading dash starts the next flag.
 const FLAG_VALUE: &str = r#"(?P<value>"[^"]*"?|'[^']*'?|[^\s"'`;|&=\\-][^\s"'`;|&\\]*)"#;
+/// The rest of one command: its words, quoted or not, up to a pipe, `;` or `&`.
+const ARGUMENTS: &str = r#"(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\\r?\n|[^|;&\n"'])*?"#;
+/// The password after a flag. `80:80` after `-p` is a port mapping, as in
+/// `docker run --name mysql -p3306:3306`.
+const PASSWORD: &str = r#"(?:[\d.]*\d:[\d.:-]+(?:/\w+)?(?:[\s"']|$)|(?P<value>"[^"]*"?|'[^']*'?|(?:\\[^"'\n]|[^\s"'`;|&\\])+))"#;
+const MYSQL: &str = r"\b(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?";
+const MONGO: &str = r"\bmongo(?:sh|dump|restore|export|import|stat|top|files)?";
+const LOGIN: &str =
+    r"\b(?:docker|podman|nerdctl|buildah|skopeo|crane|oras|helm\s+registry|az\s+acr)\s+login";
+const CURL_USER: &str = r"(?:-[fgikjlLnNOsSv]*[uU]|--(?:proxy-)?user)[\s=]*";
 const QUOTED: &str = r#"(?P<value>"[^"]*"?|'[^']*'?)"#;
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| compile(&TOKENS.join("|")));
@@ -89,7 +107,18 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)\bbearer\s+(?P<value>[A-Za-z0-9._~+/=-]{16,})".to_string(),
         r#"(?i)\bcookie:[ \t]*(?P<value>[^"'\n&|]+)"#.to_string(),
         r#"://[^\s/:@"']*:(?P<value>[^\s/@"']+)@"#.to_string(),
-        r#"\bcurl\b[^|;&\n]*?\s(?:-u|--user)[\s=]*["']?[^\s:"']+:(?P<value>[^\s"']+)"#.to_string(),
+        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}[^\s:"']+:(?P<value>[^\s"']+)"#),
+        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}"[^:"]+:(?P<value>[^"]+)"#),
+        format!(r#"\bcurl\b{ARGUMENTS}\s{CURL_USER}'[^:']+:(?P<value>[^']+)"#),
+        // Attached only: after `mysql -p` comes the database.
+        format!(r#"{MYSQL}\s(?:{ARGUMENTS}\s)?["']?-p{PASSWORD}"#),
+        format!(r"{MONGO}\s(?:{ARGUMENTS}\s)?-p\s*{PASSWORD}"),
+        format!(r"{LOGIN}\s(?:{ARGUMENTS}\s)?-p\s*{PASSWORD}"),
+        format!(r"\bredis-cli\s(?:{ARGUMENTS}\s)?-a\s*{PASSWORD}"),
+        // Only its own options before `-p`: after `sshpass -e ssh`, `-p` is a port.
+        format!(r"\bsshpass(?:\s+-(?:[vhe]|[fdP]\s*\S+))*\s+-p\s*{PASSWORD}"),
+        format!(r"\s--(?:[a-z0-9]+-)*(?:pass|pwd)[\s=]+{FLAG_VALUE}"),
+        format!(r"\bMYSQL_PWD={VALUE}"),
         format!(r"(?i)--[a-z0-9-]*{NAME}\s+{FLAG_VALUE}"),
         format!(r#"(?i){NAME}(?:\\?["'])?\s*=\s*(?:\\["'])?{VALUE}"#),
         // A colon without a space is a path (`token::parse`), not an assignment.
@@ -156,7 +185,9 @@ fn compile(pattern: &str) -> Regex {
 /// `<token>` names a secret without holding it, so it stays.
 fn hide_value(found: &Captures) -> String {
     let whole = found.get(0).expect("group 0 is the match");
-    let value = found.name("value").expect("every pattern has a value");
+    let Some(value) = found.name("value") else {
+        return whole.as_str().to_string();
+    };
     let bare = value.as_str().trim_start_matches(['"', '\'']);
     if bare.is_empty() || bare.starts_with(['$', '<']) || bare.starts_with(REDACTED) {
         return whole.as_str().to_string();

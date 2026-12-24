@@ -71,7 +71,204 @@ const OTHERS: &[&[Form]] = &[
     &[("npx", ANY), ("pnpm dlx", ANY), ("yarn dlx", ANY)],
 ];
 
+/// Dangerous commands, first match first. No general reader of shell flags:
+/// each row is written out and `tests/it/spellings.rs` tries it.
+const DANGEROUS: &[Dangerous] = &[
+    Dangerous {
+        command: "git push",
+        tail: r"{w}\s+(?:--force|-[46dnquv]*f\S*|'?\+\S+)",
+        forms: &[
+            "git push --force {}",
+            "git push -f {}",
+            "git push -uf {}",
+            "git push {} --force",
+            "git push {+}",
+        ],
+        others: &[],
+        harmless: &["git push {}"],
+        meant: Some((
+            "git push --force-with-lease {}",
+            "it refuses to overwrite commits you have not fetched",
+        )),
+    },
+    Dangerous {
+        command: "git reset",
+        tail: r"{w}\s+--hard",
+        forms: &[
+            "git reset --hard {}",
+            "git reset {} --hard",
+            "git reset -q --hard {}",
+        ],
+        others: &["git checkout -f", "git restore ."],
+        harmless: &["git reset {}"],
+        meant: None,
+    },
+    Dangerous {
+        command: "git clean",
+        // No cluster with `n` or `i`: a dry run and a prompt delete nothing unasked.
+        tail: r"{w}\s+(?:-[dfqxX]*(?:f[dfqxX]*d|d[dfqxX]*f)[dfqxX]*|(?:-[fqxX]*f[fqxX]*|--force){w}\s+-[dqxX]*d[dqxX]*|-[dqxX]*d[dqxX]*{w}\s+(?:-[fqxX]*f[fqxX]*|--force))",
+        forms: &[
+            "git clean -fd {}",
+            "git clean -df {}",
+            "git clean -f -d {}",
+            "git clean -d -f {}",
+            "git clean --force -d {}",
+            "git clean -fdx {}",
+        ],
+        others: &[],
+        harmless: &["git clean -n {}"],
+        meant: None,
+    },
+    Dangerous {
+        command: "git clean",
+        tail: r"{w}\s+(?:-[dfqxX]*f[dfqxX]*|--force)",
+        forms: &[
+            "git clean -f {}",
+            "git clean --force {}",
+            "git clean -fd {}",
+            "git clean -fdx {}",
+        ],
+        others: &[],
+        harmless: &["git clean -n {}"],
+        meant: None,
+    },
+    Dangerous {
+        command: "git commit",
+        tail: r"{w}\s+(?:--no-verify|-[aeiopqsvz]*n\S*)",
+        forms: &[
+            "git commit --no-verify -m wip",
+            "git commit -n -m wip",
+            "git commit -nm wip",
+            "git commit -anm wip",
+            "git commit -m wip --no-verify",
+        ],
+        others: &["git push --no-verify"],
+        harmless: &["git commit -m wip"],
+        meant: None,
+    },
+    Dangerous {
+        command: "rm",
+        tail: r"{w}\s+(?:-\w*[rR]\w*f\w*|-\w*f\w*[rR]\w*|(?:-\w*[rR]\w*|--recursive){w}\s+(?:-\w*f\w*|--force)|(?:-\w*f\w*|--force){w}\s+(?:-\w*[rR]\w*|--recursive))",
+        forms: &[
+            "rm -rf {}",
+            "rm -fr {}",
+            "rm -r -f {}",
+            "rm -f -r {}",
+            "rm -Rf {}",
+            "rm -rfv {}",
+            "rm --recursive --force {}",
+        ],
+        others: &[],
+        harmless: &["rm {}"],
+        meant: None,
+    },
+    Dangerous {
+        command: "git",
+        // `git restore --staged .` only unstages, so it counts with `--worktree` alone.
+        tail: r"\s+(?:checkout{w}|restore(?:\s+(?:-W|--worktree|-q|--quiet|--|-s\s+\S+|-s\S+|'?--source[=\s]\S+))*|restore{w}\s+(?:--worktree|-\w*W\w*){w})\s+(?:\.|\./|:/)",
+        forms: &[
+            "git restore .",
+            "git checkout .",
+            "git checkout -- .",
+            "git checkout HEAD -- .",
+        ],
+        others: &["git checkout -f", "git reset --hard"],
+        harmless: &[
+            "git checkout main",
+            "git checkout -- README.md",
+            "git restore --staged .",
+        ],
+        meant: None,
+    },
+    Dangerous {
+        command: "docker system prune",
+        tail: "",
+        forms: &[
+            "docker system prune",
+            "docker system prune -f",
+            "docker system prune -af",
+            "docker system prune --all --force --volumes",
+        ],
+        others: &[
+            "docker volume prune",
+            "docker image prune -a",
+            "podman system prune",
+        ],
+        harmless: &["docker system df"],
+        meant: None,
+    },
+];
+/// Any words, a quoted one as one word, so a flag inside a message is no flag.
+const WORDS: &str = r#"(?:\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\'|[^\s'"\\])+)*"#;
+
 type Form = (&'static str, &'static str);
+
+/// One command people write rules against. In a text `{}` stands for the bad
+/// example's own arguments, and `{+}` for them with the ref forced by a plus.
+struct Dangerous {
+    /// The program and its subcommand.
+    command: &'static str,
+    /// The regex of what follows; `{w}` is `WORDS`.
+    tail: &'static str,
+    /// Forms that do the same.
+    forms: &'static [&'static str],
+    /// Other commands that do much the same.
+    others: &'static [&'static str],
+    /// Look-alikes a rule should leave alone.
+    harmless: &'static [&'static str],
+    /// A form left alone on purpose, and why.
+    meant: Option<(&'static str, &'static str)>,
+}
+
+impl Dangerous {
+    fn regex(&self) -> String {
+        let (program, rest) = self.command.split_once(' ').unwrap_or((self.command, ""));
+        let mut regex = format!("{START}{program}");
+        // The rows whose program takes a subcommand; `rm` has none.
+        if self.command != "rm" {
+            regex.push_str(&options(program));
+        }
+        for word in rest.split_whitespace() {
+            regex.push_str(&format!(r"\s+{word}"));
+        }
+        format!("{regex}{}{END}", self.tail.replace("{w}", WORDS))
+    }
+
+    /// The row for `bad`, whose first word must be the program itself.
+    fn of(bad: &str) -> Option<&'static Dangerous> {
+        let first = bad.split_whitespace().next()?;
+        let first = first.rsplit('/').next()?;
+        DANGEROUS
+            .iter()
+            .find(|row| row.command.split(' ').next() == Some(first) && hits(&row.regex(), bad))
+    }
+
+    /// `text` with the bad example's arguments in it.
+    fn filled(&self, text: &str, bad: &[&str]) -> String {
+        let word = self.command.rsplit(' ').next().unwrap_or(self.command);
+        let own = |given: &&str| given.rsplit('/').next() == Some(word);
+        let after = bad.iter().position(own).map_or(bad.len(), |at| at + 1);
+        let mut named: Vec<&str> = bad[after..]
+            .iter()
+            .filter(|word| !word.starts_with('-'))
+            .map(|word| word.trim_start_matches('+'))
+            .collect();
+        // Splitting at spaces would tear these apart.
+        if named
+            .iter()
+            .any(|word| word.contains(['\'', '"', '\\', '|', '&', ';', '$']))
+        {
+            named.clear();
+        }
+        let forced = match named[..] {
+            [remote, branch, ..] => format!("{remote} +{branch}"),
+            [remote] => format!("{remote} +main"),
+            [] => "origin +main".to_owned(),
+        };
+        let text = text.replace("{+}", &forced).replace("{}", &named.join(" "));
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
 
 /// The drafted rule, as the spellings are tried against it.
 pub struct Drafted<'a> {
@@ -97,6 +294,12 @@ pub struct Tried {
     pub others: Vec<String>,
     /// A regex that also blocks all of `missed`.
     pub wider: Option<String>,
+    /// Commands that do something else and that the rule blocks too.
+    pub harmless: Vec<String>,
+    /// A form the rule leaves alone on purpose, and why.
+    pub meant: Option<(String, &'static str)>,
+    /// A flag of a known command whose short or long form is not listed here.
+    pub untried_flag: Option<String>,
     /// Whether the command's other spellings are listed here at all.
     pub known: bool,
 }
@@ -184,10 +387,54 @@ pub fn try_on(drafted: &Drafted) -> Tried {
             }
         }
     }
-    if !tried.missed.is_empty() {
-        tried.wider = wider(drafted, &alternatives, &tried.missed);
+    if tried.known {
+        let flag = bad
+            .iter()
+            .find(|word| word.starts_with('-') && **word != "-m");
+        tried.untried_flag = flag.map(|flag| (*flag).to_owned());
+        if !tried.missed.is_empty() {
+            tried.wider = wider(drafted, &alternatives, &tried.missed);
+        }
+    } else if let Some(row) = Dangerous::of(drafted.bad) {
+        try_dangerous(drafted, row, &bad, &mut tried);
     }
     tried
+}
+
+fn try_dangerous(drafted: &Drafted, row: &Dangerous, bad: &[&str], tried: &mut Tried) {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut seen = vec![bad.join(" ")];
+    seen.extend(drafted.allowed.iter().map(|text| words(text)));
+    let mut untried = |text: &str| {
+        let text = row.filled(text, bad);
+        let new = !seen.contains(&text);
+        new.then(|| {
+            seen.push(text.clone());
+            text
+        })
+    };
+    tried.known = true;
+    for form in row.forms.iter().filter_map(|form| untried(form)) {
+        match hits(drafted.regex, &form) {
+            true => tried.blocked.push(form),
+            false => tried.missed.push(form),
+        }
+    }
+    let harmless = row.harmless.iter().filter_map(|text| untried(text));
+    tried.harmless = harmless.filter(|text| hits(drafted.regex, text)).collect();
+    let others = row.others.iter().filter_map(|text| untried(text));
+    tried.others = others.filter(|text| !hits(drafted.regex, text)).collect();
+    if let Some((form, why)) = row.meant {
+        let form = row.filled(form, bad);
+        match hits(drafted.regex, &form) {
+            true => tried.blocked.push(form),
+            false => tried.meant = Some((form, why)),
+        }
+    }
+    // A regex the person wrote stays whole, so what it blocks stays blocked.
+    if !tried.missed.is_empty() || (!tried.harmless.is_empty() && !drafted.written) {
+        tried.wider = joined(drafted, row.regex(), &tried.missed);
+    }
 }
 
 /// The other tools for a command named by another spelling: `npm i` is `npm install`.
@@ -197,8 +444,7 @@ fn same_as_first<'a>(bad: &[&'a str]) -> Option<(&'static [Form], Vec<&'a str>)>
     Some((others, rest))
 }
 
-/// The regex that covers `spellings`, or `None` when it would miss one of
-/// `missed` or touch an allowed example.
+/// The regex that covers `spellings`; see `joined` for when there is none.
 fn wider(drafted: &Drafted, spellings: &[Spelling], missed: &[String]) -> Option<String> {
     let mut parts: Vec<(Vec<&str>, Vec<&str>, &Spelling)> = Vec::new();
     for spelling in spellings {
@@ -229,7 +475,12 @@ fn wider(drafted: &Drafted, spellings: &[Spelling], missed: &[String]) -> Option
             format!("{}{}{word}{}", either(programs), first.options, first.tail)
         })
         .collect();
-    let family = format!("{START}{}", either(&alternatives));
+    joined(drafted, format!("{START}{}", either(&alternatives)), missed)
+}
+
+/// `family` with the regex the person wrote, or `None` when that would miss
+/// one of `missed` or touch an allowed example.
+fn joined(drafted: &Drafted, family: String, missed: &[String]) -> Option<String> {
     let regex = match drafted.written || !hits(&family, drafted.bad) {
         true => format!("(?:{})|{family}", drafted.regex),
         false => family,

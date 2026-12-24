@@ -142,6 +142,77 @@ fn commands_without_a_secret_stay_as_they_are() {
 }
 
 #[test]
+fn passwords_given_as_command_flags_are_hidden() {
+    for text in [
+        "mysql -u root -pHunter2secret db",
+        "mysql -uroot -p'Hunter2 secret' db",
+        "mysql -uroot \"-pHunter2\" db",
+        "mysql -e 'select 1; select 2' -pHunter2",
+        "mysql -u root \\\n  -pHunter2 db",
+        "/usr/bin/mysqldump -h db -pHunter2 --all-databases > all.sql",
+        "mariadb-dump -pHunter2 app",
+        "docker exec db mysql -uroot -pHunter2",
+        "docker run -p 80:80 app && mysqladmin -pHunter2 ping",
+        "docker run --name mysql -p3306:3306 mysql:8 mysql -pHunter2",
+        "bash -c \"mysql -pHunter2 db\"",
+        "mysql -u root --password=Hunter2 db",
+        "createuser --password Hunter2",
+        "redis-cli --pass Hunter2 ping",
+        "redis-cli -a Hunter2 ping",
+        "mongosh -u root -p Hunter2",
+        "docker login -u ada -p Hunter2 example.com",
+        "sshpass -p Hunter2 ssh -p 22 example.com",
+        "sshpass -v -pHunter2 ssh example.com",
+        "PGPASSWORD=Hunter2 psql -h db",
+        "MYSQL_PWD=Hunter2 mysql db",
+        "curl -u ada:Hunter2 example.com",
+        "curl -uada:Hunter2 example.com",
+        "curl -sSu ada:Hunter2 example.com",
+        "curl -u 'ada:my Hunter2' example.com",
+        "curl -H 'a: b; c' --user ada:Hunter2 example.com",
+        "curl --proxy-user ada:Hunter2 example.com",
+        "psql postgres://ada:Hunter2@db/app",
+    ] {
+        assert_hidden(text);
+    }
+    assert_eq!(
+        redact("mysql -u root -pHunter2secret db"),
+        "mysql -u root -p[redacted] db"
+    );
+    assert_eq!(
+        redact("sshpass -p Hunter2 ssh -p 22 example.com"),
+        "sshpass -p [redacted] ssh -p 22 example.com"
+    );
+}
+
+#[test]
+fn flags_that_only_look_like_a_password_stay() {
+    for text in [
+        "mkdir -p dir",
+        "mkdir -p mysql/data && ls -la",
+        "ssh -p 22 example.com",
+        "sshpass -e ssh -p 22 example.com",
+        "sshpass -f file ssh -p 22 example.com",
+        "docker run -p 80:80 app",
+        "docker run --name mysql -p 3306:3306 mysql:8",
+        "docker run --name mysql -p3306:3306 mysql:8",
+        "docker run --name mongo -p 127.0.0.1:27017:27017 mongo",
+        "docker login example.com && docker run -p 80:80 app",
+        "mysql -u root -p app",
+        "mysql -h db -P3306 app",
+        "mysql -uroot -p\"$PASS\" app",
+        "psql -p 5432 app",
+        "curl -sS -o out:put example.com",
+        "docker run -u 1000:1000 app",
+        "tool --bypass cache --pass-through x",
+        "cp -pr a b",
+        "npx playwright test -p chromium",
+    ] {
+        assert_eq!(redact(text), text);
+    }
+}
+
+#[test]
 fn a_captured_secret_is_never_stored_and_the_repeat_still_counts() {
     let tmp = TempDir::new().unwrap();
     let db = tmp.path().join("events.db");

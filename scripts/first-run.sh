@@ -86,7 +86,7 @@ shows "next: tell your agent one rule in one sentence: \"$sentence\""
 grep -q "post-edit" "$HOME/.claude/settings.json" || fail "setup installed no post-edit hook"
 
 step "draft a rule" 0 oncebitten draft code "$sentence" --id no-utcnow --lang python \
-    --pattern 'datetime.utcnow()' \
+    --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
     --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
 accept="$(sed -n 's/^ *\(oncebitten proposals accept .*\)/\1/p' <<<"$out")"
 [ -n "$accept" ] || fail "draft printed no accept command"
@@ -100,6 +100,7 @@ save "the fixed way"
 step "push the fixed way" 0 git push origin main
 
 printf 'from datetime import datetime\n\ndeleted = datetime.utcnow()\n' >mistake.py
+printf 'import datetime\n\ndeleted = datetime.datetime.utcnow()\n' >qualified.py
 edit="{\"session_id\":\"s\",\"cwd\":\"$PWD\",\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PWD/mistake.py\"},\"tool_response\":{}}"
 step "make the mistake: the agent is told" 0 oncebitten post-edit --host claude <<<"$edit"
 shows "mistake.py:3"
@@ -108,6 +109,7 @@ shows "$sentence"
 save "the mistake"
 step "push the mistake: refused" 1 git push origin main
 shows "no-utcnow: mistake.py:3"
+shows "no-utcnow: qualified.py:3"
 [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD~1)" ] || fail "the mistake reached the remote"
 
 walked=$(($(now_ms) - started))

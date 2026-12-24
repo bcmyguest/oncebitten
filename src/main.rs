@@ -318,9 +318,9 @@ enum DraftRule {
         /// python, rust, javascript, typescript or tsx
         #[arg(long)]
         lang: String,
-        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`
+        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`; repeatable, and any of them is the mistake
         #[arg(long, required_unless_present = "check", conflicts_with = "check")]
-        pattern: Option<String>,
+        pattern: Vec<String>,
         /// A full ast-grep rule file, when one pattern is not enough
         #[arg(long)]
         check: Option<PathBuf>,
@@ -338,7 +338,7 @@ enum DraftRule {
         /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag)
         #[arg(long)]
         regex: Option<String>,
-        /// Also block the same tool's other spellings, which a draft without this lists: `pip3` and `python -m pip` for `pip`
+        /// Also block the same tool's other spellings, which a draft without this lists: `pip3` for `pip`, `-f` for `git push --force`
         #[arg(long)]
         wider: bool,
     },
@@ -1071,15 +1071,15 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         DraftRule::Code {
             examples,
             lang,
-            pattern: Some(pattern),
+            pattern,
+            check: None,
             paths,
             ignore,
-            ..
         } => (
             examples,
             Look::Pattern {
                 language: lang,
-                pattern,
+                patterns: pattern,
                 paths,
                 ignores: ignore,
             },
@@ -1100,7 +1100,6 @@ fn run_draft(rule: DraftRule) -> Result<()> {
                 },
             )
         }
-        DraftRule::Code { .. } => anyhow::bail!("name what to find with --pattern or --check"),
         DraftRule::Command {
             examples,
             regex,

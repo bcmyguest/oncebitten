@@ -8,7 +8,7 @@ Triage turns an evidence cluster into a queued result (see [triage.md](triage.md
 
 ```sh
 oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
-  --lang python --pattern 'datetime.utcnow()' \
+  --lang python --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
   --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
 
 oncebitten draft command "Never run npm install, use pnpm add" \
@@ -22,8 +22,8 @@ oncebitten draft command "Never run npm install, use pnpm add" \
 | `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
-| `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx` |
-| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html) |
+| `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
+| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
@@ -47,7 +47,22 @@ to block the same tool's other spellings too, draft the wider rule in its place:
   oncebitten draft command 'Never run pip install, use uv add' --bad 'pip install requests' --fixed 'uv add requests' --wider
 ```
 
-Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool. oncebitten knows other spellings for `pip`, `npm`, `npx`, `yarn` and `pnpm`; for any other command it says that it tried none.
+Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool.
+
+A table holds the commands whose forms oncebitten knows. It is no general reader of shell flags:
+
+| Command | Forms it tries |
+|---|---|
+| `pip`, `npm`, `npx`, `yarn`, `pnpm` | other names of the program and the subcommand (`pip3`, `npm i`); not the short or long form of a flag such as `-g`, and it says so |
+| `git push --force` | `-f`, `-f` in a cluster such as `-uf`, the flag last, `+ref` |
+| `git reset --hard` | the flag before and after the commit; it has no short form |
+| `git clean -f`, `git clean -fd` | `--force`, any order and cluster, `-fdx`; not a dry run |
+| `git commit --no-verify` | `-n`, `-nm`, `-anm`, the flag last |
+| `rm -rf` | `-fr`, `-r -f`, `-f -r`, `-Rf`, more letters, `--recursive --force` |
+| `git checkout .`, `git restore .` | each other, `git checkout -- .`, `git checkout HEAD -- .` |
+| `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes` |
+
+`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it and the `--wider` command leaves it alone. For a command that is not in the table, `draft` says that it tried no other form.
 
 `draft code` says what a pattern misses and which linter setting does the same job:
 
@@ -57,11 +72,15 @@ not caught: `time.time` imported under another name, as after `import time as t`
 ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."time.time".msg
 ```
 
-A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for `object.property`, `eval`, `alert` and `debugger` (ESLint). oncebitten prints the setting and never writes it.
+A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. One of them it can write down: `datetime.utcnow()` after `from datetime import datetime` is `datetime.datetime.utcnow()` after `import datetime`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for `object.property`, `eval`, `alert` and `debugger` (ESLint). oncebitten prints the setting and never writes it.
 
 A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
+
+### JavaScript and TypeScript
+
+A rule for `javascript`, `typescript` or `tsx` also covers the other two when each pattern reads as the same code there and the examples behave the same. The output counts the files: `also covers: 12 typescript files (.ts)`. Where the pattern is other code or none, as `$X as any` is in JavaScript, the output says `NOT covered` with the number of files and their endings. A `--check` file covers the languages it names; the output lists the rest.
 
 ## From cluster to proposal
 
