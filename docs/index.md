@@ -57,7 +57,7 @@ oncebitten lsp                    # opt-in language server: rule violations as d
 oncebitten rules promote <id>     # make a rule that only warns or reminds block; a person runs it
 oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of the base branch's active block rules
-oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json
+oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json; asks you first
 oncebitten setup [--dry-run] [--yes]   # hooks for every host found, presets, pre-push gate
 oncebitten hooks install --host claude --scope user   # capture, steer and post-edit hooks; also codex, cursor, copilot, opencode, pi, or all
 oncebitten hooks uninstall --host claude --scope user

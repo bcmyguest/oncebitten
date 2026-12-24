@@ -37,6 +37,8 @@ pub const TO_REF: &str = "PRE_COMMIT_TO_REF";
 /// The ref the framework is pushing; it sets no other when the push holds a root commit.
 const LOCAL_BRANCH: &str = "PRE_COMMIT_LOCAL_BRANCH";
 
+/// The baseline that judges a pull request, as its messages name it.
+const SHARED_BASELINE: &str = ".oncebitten/baseline.json";
 /// The warning when the base branch has no `.oncebitten/`.
 const NO_BASE_RULES: &str =
     "the base has no .oncebitten/, so no rule gated this pull request; rules it adds gate the next one";
@@ -84,6 +86,8 @@ pub struct Report {
     pub warn_only: BTreeSet<String>,
     /// Findings the baseline matched.
     pub known: usize,
+    /// The baseline files that matched them.
+    pub known_in: Vec<String>,
     /// Findings a live exception covered.
     pub excepted: usize,
     /// Exceptions past their `expires` date; they cover nothing.
@@ -251,7 +255,8 @@ pub fn run_with_forge(
         warn_proofs,
         checked,
         warn_only: check::warn_only(gated.iter().copied()),
-        known,
+        known: known.len(),
+        known_in: vec![SHARED_BASELINE.to_owned()],
         excepted: excepted + waived,
         expired: expired(exceptions, today),
         warnings,
@@ -325,7 +330,8 @@ fn pre_push(
         warn_proofs: check::warn_only(rules),
         checked,
         warn_only: check::warn_only(gated.iter().copied()),
-        known,
+        known: known.len(),
+        known_in: baseline::files_with(repo, &known.into_iter().collect()),
         excepted,
         expired: expired(exceptions, today),
         warnings,
@@ -964,19 +970,19 @@ fn range_paths(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String
 }
 
 /// Removes the findings `baseline` covers, given what the files held in the
-/// `past`. Returns the remaining outcomes and how many findings it removed.
+/// `past`. Returns the remaining outcomes, and the rule and path of each finding it removed.
 pub fn apply_baseline(
     checked: Vec<Checked>,
     gated: &[&Resolved],
     baseline: &Baseline,
     past: &Past,
     warnings: &mut Vec<String>,
-) -> (Vec<Checked>, usize) {
+) -> (Vec<Checked>, Vec<(String, String)>) {
     let checks: HashMap<&str, &Check> = gated
         .iter()
         .map(|resolved| (resolved.id.as_str(), &resolved.rule.check))
         .collect();
-    let mut known = 0;
+    let mut known = Vec::new();
     let checked = checked
         .into_iter()
         .map(|item| {
@@ -985,10 +991,21 @@ pub fn apply_baseline(
             else {
                 return item;
             };
-            let total = findings.len();
             let new =
                 known::new_findings(&item.id, file, findings.clone(), baseline, past, warnings);
-            known += total - new.len();
+            let paths = |findings: &[Finding]| -> Vec<String> {
+                let paths = findings.iter().filter_map(|found| found.path.as_deref());
+                paths
+                    .map(|path| baseline::relative(past.repo, path))
+                    .collect()
+            };
+            let mut left = paths(&new);
+            for path in paths(findings) {
+                match left.iter().position(|new| *new == path) {
+                    Some(at) => drop(left.swap_remove(at)),
+                    None => known.push((item.id.clone(), path)),
+                }
+            }
             Checked {
                 outcome: if new.is_empty() {
                     Outcome::Clean

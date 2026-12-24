@@ -77,7 +77,8 @@ expect 1 "gate pr ignores the exception its own branch adds" oncebitten gate pr 
 git rm -q .oncebitten/exceptions.toml && ci "drop exception"
 
 echo "== baseline"
-expect 0 "baseline update" oncebitten baseline update
+expect 2 "baseline update without a yes" oncebitten baseline update </dev/null
+expect 0 "baseline update" yes_to "oncebitten baseline update"; show 4
 git add -A && ci baseline
 expect 0 "git push passes with baseline" git push -q; show 4
 

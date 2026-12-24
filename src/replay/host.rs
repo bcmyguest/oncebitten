@@ -15,6 +15,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use super::openshell::CORPUS_IN_SANDBOX;
 use super::{Backend, RawRun, ReplaySpec};
 use crate::checker;
+use crate::rule::example_name;
 
 const POLL: Duration = Duration::from_millis(10);
 /// How long the checker may run while its memory use cannot be read.
@@ -45,11 +46,13 @@ pub const LIMITS: Limits = Limits {
 /// The path a rule's globs see for a fixture: the sandbox's, so a verdict does
 /// not depend on where the repository lives.
 pub fn shown(index: usize, file: &Path) -> String {
-    let name = file
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    format!("{CORPUS_IN_SANDBOX}/{index}-{name}")
+    format!("{CORPUS_IN_SANDBOX}/{}", shown_name(index, file))
+}
+
+/// The file name in [`shown`], without the folder.
+pub fn shown_name(index: usize, file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    format!("{index}-{}", example_name(&name))
 }
 
 /// Runs the checker binary on this machine under [`Limits`].

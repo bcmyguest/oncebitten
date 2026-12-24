@@ -92,7 +92,7 @@ fn baselined_finding_is_suppressed() {
     let repo = utcnow_repo();
     repo.write("src/old.py", BAD);
     repo.commit_all("old violation");
-    let update = repo.run(&["baseline", "update"], &[]);
+    let update = repo.run(&["baseline", "update", "--yes"], &[]);
     assert_eq!(code(&update), 0, "{}", both(&update));
     assert_eq!(
         post_edit(&repo, "claude", &claude_write(&repo, "src/old.py")),

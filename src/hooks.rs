@@ -915,6 +915,17 @@ fn is_post_edit_command(command: &str) -> bool {
     })
 }
 
+/// Whether `host` keeps its hooks in a JSON file that may hold other settings.
+pub fn shares_settings(host: Host) -> bool {
+    matches!(host, Host::Claude | Host::Codex | Host::Cursor)
+}
+
+/// Whether the settings file at `path` holds nothing but what an install starts from.
+pub fn is_bare(path: &Path) -> Result<bool> {
+    let value = load(path)?;
+    Ok(value == json!({}) || value == json!({"version": CURSOR_VERSION, "hooks": {}}))
+}
+
 fn load(path: &Path) -> Result<Value> {
     if !path.exists() {
         return Ok(json!({}));

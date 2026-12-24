@@ -361,3 +361,21 @@ fn bad_fixture_name_must_be_bad_plus_one_extension() {
     let message = error_of(&dir);
     assert!(message.contains("exactly one bad.*"), "{message}");
 }
+
+#[test]
+fn an_example_is_known_by_its_name_without_the_added_txt() {
+    use oncebitten::rule::{example_name, is_fixture_named, stored_name};
+    for (stored, name) in [
+        ("bad.js.txt", "bad.js"),
+        ("bad.txt", "bad.txt"),
+        ("bad.js", "bad.js"),
+        ("LICENSE.txt", "LICENSE.txt"),
+    ] {
+        assert_eq!(example_name(stored), name);
+    }
+    assert_eq!(stored_name("bad.js"), "bad.js.txt");
+    assert_eq!(stored_name("bad.txt"), "bad.txt");
+    assert_eq!(stored_name("bad.js.txt"), "bad.js.txt");
+    assert!(is_fixture_named("bad.js.txt", "bad"));
+    assert!(!is_fixture_named("bad.test.js.txt", "bad"));
+}
