@@ -608,3 +608,132 @@ fn a_cluster_the_limit_refused_goes_behind_one_it_has_not() {
     assert_eq!(started(&store, &small), 0);
     assert_eq!(started(&store, &repo.project()), 1);
 }
+
+/// Stores a prompt with the correction signal an older version gave it, and
+/// leaves its cluster waiting. Returns the cluster id.
+fn queue_correction(store: &Store, root: &Path, session: &str, ts: i64, prompt: &str) -> String {
+    let event = NewEvent {
+        ts,
+        host: "claude".into(),
+        session_id: session.into(),
+        repo: Some(root.to_string_lossy().into_owned()),
+        kind: signal::KIND_PROMPT.into(),
+        tool: None,
+        summary: prompt.into(),
+    };
+    let old = signal::Signal {
+        kind: signal::USER_CORRECTION,
+        detail: "do not".into(),
+    };
+    let id = store.record(&event, &[old]).unwrap().unwrap();
+    let clusters = evidence::load(store).unwrap();
+    let cluster = clusters
+        .into_iter()
+        .find(|c| c.occurrences.iter().any(|o| o.event.id == id))
+        .unwrap();
+    store
+        .record_triage(
+            &cluster.id,
+            Some("claude"),
+            ts,
+            TriageOutcome::SkippedBudget,
+        )
+        .unwrap();
+    cluster.id
+}
+
+/// Clusters that wait, each with whether the last pickup judged it no correction.
+fn waiting(store: &Store) -> Vec<(String, bool)> {
+    let runs = store.budget_skipped().unwrap();
+    runs.into_iter()
+        .map(|run| (run.cluster, run.not_correction))
+        .collect()
+}
+
+#[test]
+fn stored_prompts_that_are_no_corrections_get_no_run_until_the_settings_count_them() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let root = repo.project();
+    let at = queued_at();
+    let brief = queue_correction(&store, &root, "a", at, "Fix the parser. Do not push.");
+    let real = queue_correction(&store, &root, "a", at + 1, "do not skip the tests");
+    let frame = "[temmo] 1 new message\n- [from-human] body=\"no, use tabs\"";
+    let relayed = queue_correction(&store, &root, "a", at + 2, frame);
+
+    capture_prompt(&repo, &host.env(), &root);
+
+    assert_eq!(started(&store, &root), 1);
+    let mut left = waiting(&store);
+    left.sort();
+    let mut noise = vec![(brief.clone(), true), (relayed, true)];
+    noise.sort();
+    assert_eq!(left, noise);
+    assert!(!noise.iter().any(|(id, _)| *id == real));
+
+    write_user_config(&repo, "[capture]\nperson_markers = [\"[from-human]\"]\n");
+    capture_prompt(&repo, &host.env(), &plain_repo(&repo, "other"));
+
+    assert_eq!(started(&store, &root), 2);
+    assert_eq!(waiting(&store), [(brief, true)]);
+}
+
+#[test]
+fn the_queue_starts_with_several_sessions_then_the_newest() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let root = repo.project();
+    let at = queued_at();
+    let opener = |session: &str| {
+        let event = NewEvent {
+            ts: at,
+            host: "claude".into(),
+            session_id: session.into(),
+            repo: Some(root.to_string_lossy().into_owned()),
+            kind: signal::KIND_PROMPT.into(),
+            tool: None,
+            summary: "Add a test.".into(),
+        };
+        store.record(&event, &[]).unwrap();
+    };
+    for session in ["a", "b"] {
+        opener(session);
+    }
+    let old = queue_correction(&store, &root, "a", at + 1, "do not skip the tests");
+    queue_commands(&store, &root, &["cargo doc"]);
+    let new = queue_correction(&store, &root, "b", at + 2, "do not rename the module");
+
+    for (max, left) in [(1, vec![old.clone(), new]), (2, vec![old])] {
+        write_user_config(&repo, &format!("[triage]\nmax_per_day = {max}\n"));
+        capture_prompt(
+            &repo,
+            &host.env(),
+            &plain_repo(&repo, &format!("other{max}")),
+        );
+        let ids: Vec<String> = waiting(&store).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, left);
+    }
+}
+
+#[test]
+fn a_repository_with_background_triage_off_still_moves_other_queues() {
+    let repo = Repo::new();
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let store = Store::open(&events_db(&repo)).unwrap();
+    let off = plain_repo(&repo, "off");
+    fs::create_dir_all(off.join(".oncebitten")).unwrap();
+    fs::write(off.join(".oncebitten/config.toml"), BACKGROUND_OFF).unwrap();
+    let on = plain_repo(&repo, "on");
+    queue_commands(&store, &off, &["cargo doc"]);
+    queue_commands(&store, &on, &["npm publish"]);
+
+    capture_prompt(&repo, &host.env(), &off);
+
+    assert_eq!(started(&store, &off), 0);
+    assert_eq!(started(&store, &on), 1);
+}

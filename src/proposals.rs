@@ -13,7 +13,7 @@ use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
-use crate::store::{Outcome, Store};
+use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
 use crate::triage::draft::{command_trigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{classes_block, context_block, KnownClass};
@@ -100,7 +100,8 @@ fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf
         if dir.join(GIT_MARKER).exists() {
             return Some(config::main_repo(dir));
         }
-        let main = PathBuf::from(worktrees.get(&*dir.to_string_lossy())?);
+        // A Windows child cannot start in a stored verbatim path such as `\\?\C:\x`.
+        let main = dunce::simplified(Path::new(worktrees.get(&*dir.to_string_lossy())?)).to_owned();
         main.join(GIT_MARKER).exists().then_some(main)
     })
 }
@@ -259,7 +260,9 @@ fn triage_locked(
         return Ok(Ran::Skipped);
     }
     let answer = ask(cluster)?;
-    record(store, inputs, cluster, &answer, prove, now).map(Ran::Recorded)
+    record(store, inputs, cluster, &answer, prove, now)
+        .context(ANSWER_NOT_QUEUED)
+        .map(Ran::Recorded)
 }
 
 /// Queues one triage answer for `cluster`. A draft becomes a rule directory

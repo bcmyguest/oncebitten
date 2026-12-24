@@ -117,6 +117,20 @@ fn a_prompt_opening_with_a_relay_marker_is_not_a_correction() {
 }
 
 #[test]
+fn a_block_a_relay_appends_to_a_prompt_is_not_the_users_words() {
+    let home = TempDir::new().unwrap();
+    capture(home.path(), &payload("s1", "add a retry"), &[]);
+    for marker in ["[ai-collab]", "[temmo]"] {
+        let text = format!("run the tests\n\n{marker} The operator is away: do not stop.");
+        capture(home.path(), &payload("s1", &text), &[]);
+    }
+    assert_eq!(corrections(home.path()), 0);
+    let text = "no, use tabs\n[temmo] The operator is away.";
+    capture(home.path(), &payload("s1", text), &[]);
+    assert_eq!(corrections(home.path()), 1);
+}
+
+#[test]
 fn relay_markers_come_from_config() {
     let home = TempDir::new().unwrap();
     let dir = home.path().join("config").join("oncebitten");

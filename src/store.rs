@@ -224,6 +224,9 @@ pub enum TriageOutcome {
     Started,
     SkippedBudget,
     SkippedLimit,
+    /// The cluster's prompts are no corrections under today's settings; each
+    /// pickup judges it again.
+    SkippedNotCorrection,
     SpawnFailed,
 }
 
@@ -233,6 +236,7 @@ impl TriageOutcome {
             TriageOutcome::Started => "started",
             TriageOutcome::SkippedBudget => "skipped: budget",
             TriageOutcome::SkippedLimit => "skipped: usage limit",
+            TriageOutcome::SkippedNotCorrection => "skipped: not a correction",
             TriageOutcome::SpawnFailed => "spawn-failed",
         }
     }
@@ -250,6 +254,16 @@ pub const USAGE_LIMIT_PHRASES: &[&str] = &[
     "hit your 5-hour limit",
     "hit your monthly spend limit",
     "usage limit reached",
+];
+/// Error context of a run whose answer arrived but could not be queued.
+pub const ANSWER_NOT_QUEUED: &str = "the answer was not queued";
+/// Parts of a failed run's error that show the host was asked and replied.
+const HOST_REPLIED: [&str; 5] = [
+    "claude reported an error: ",
+    "claude result has no structured_output",
+    "host output is not a verdict: verdict ",
+    "the drafted bad fixture quotes no changed lines",
+    ANSWER_NOT_QUEUED,
 ];
 /// Outcome of a run from before claude's error text was kept. Its cause is
 /// unknown, so it is tried once more.
@@ -284,6 +298,8 @@ pub struct TriageRun {
     pub host: Option<String>,
     /// Times a usage limit refused the cluster.
     pub limited: i64,
+    /// The last pickup judged the cluster no correction.
+    pub not_correction: bool,
 }
 
 /// What a queue row holds: a drafted rule, or a triage finding without one.
@@ -1308,7 +1324,7 @@ impl Store {
     }
 
     /// Hosts out of usage: the latest `limited: ` run of each host that has
-    /// queued no answer from a later run.
+    /// replied to no later run, with a queued answer or an ordinary error.
     pub fn usage_limits(&self) -> Result<Vec<TriageFailure>> {
         let mut stmt = self.conn.prepare(
             "SELECT t.cluster, t.ts, t.host, t.outcome FROM triage_runs t \
@@ -1335,7 +1351,66 @@ impl Store {
                 })
             },
         )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut limits = Vec::new();
+        for limit in rows {
+            let limit = limit?;
+            if !self.replied_since(&limit)? {
+                limits.push(limit);
+            }
+        }
+        Ok(limits)
+    }
+
+    /// Whether a later run on the limited host failed with a reply that names no limit.
+    fn replied_since(&self, limit: &TriageFailure) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT outcome FROM triage_runs WHERE host IS ?1 AND substr(outcome, 1, ?3) = ?4 \
+             AND id > (SELECT MAX(id) FROM triage_runs WHERE host IS ?1 \
+               AND cluster = ?2 AND substr(outcome, 1, ?5) = ?6)",
+        )?;
+        let failed = stmt.query_map(
+            params![
+                limit.host,
+                limit.cluster,
+                TRIAGE_FAILED_PREFIX.len() as i64,
+                TRIAGE_FAILED_PREFIX,
+                TRIAGE_LIMITED_PREFIX.len() as i64,
+                TRIAGE_LIMITED_PREFIX,
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        for outcome in failed {
+            let outcome = outcome?;
+            if HOST_REPLIED.iter().any(|part| outcome.contains(part))
+                && !names_usage_limit(&outcome)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Marks each (cluster, host) as no correction; its events stay.
+    pub fn record_not_corrections(&self, clusters: &[(&str, &str)], ts: i64) -> Result<()> {
+        if clusters.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (cluster, host) in clusters {
+            self.record_triage(cluster, Some(host), ts, TriageOutcome::SkippedNotCorrection)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether the store holds nothing of the event's session from before it.
+    pub fn opens_session(&self, event: &StoredEvent) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM events \
+             WHERE host = ?1 AND session_id = ?2 AND id < ?3)",
+        )?;
+        let args = params![event.host, event.session_id, event.id];
+        Ok(stmt.query_row(args, |row| row.get(0))?)
     }
 
     /// Whether `host` is out of usage and a run in the last `LIMIT_PROBE_MS`
@@ -1378,11 +1453,11 @@ impl Store {
     /// text was kept. Any later run of the cluster drops it from this list.
     pub fn budget_skipped(&self) -> Result<Vec<TriageRun>> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.cluster, t.ts, t.host, l.limited FROM triage_runs t \
+            "SELECT t.cluster, t.ts, t.host, l.limited, t.outcome = ?6 FROM triage_runs t \
              JOIN (SELECT cluster, MAX(id) AS latest, \
                  SUM(substr(outcome, 1, ?4) = ?5) AS limited \
                FROM triage_runs GROUP BY cluster) l ON l.latest = t.id \
-             WHERE t.outcome IN (?1, ?2, ?3) OR substr(t.outcome, 1, ?4) = ?5 \
+             WHERE t.outcome IN (?1, ?2, ?3, ?6) OR substr(t.outcome, 1, ?4) = ?5 \
              ORDER BY t.ts, t.id",
         )?;
         let rows = stmt.query_map(
@@ -1392,6 +1467,7 @@ impl Store {
                 UNEXPLAINED_FAILURE,
                 TRIAGE_LIMITED_PREFIX.len() as i64,
                 TRIAGE_LIMITED_PREFIX,
+                TriageOutcome::SkippedNotCorrection.as_str(),
             ],
             |row| {
                 Ok(TriageRun {
@@ -1399,6 +1475,7 @@ impl Store {
                     ts: row.get(1)?,
                     host: row.get(2)?,
                     limited: row.get(3)?,
+                    not_correction: row.get(4)?,
                 })
             },
         )?;

@@ -19,11 +19,12 @@ Integration tests build into one binary, `it`. Run one former file's tests by mo
 cargo test --test it steer_shell::
 ```
 
-Two scripts run a release binary end to end in a scratch repository. Neither runs in CI: the first needs `pre-commit`, the second signed-in agent hosts.
+These scripts run a release binary end to end in a scratch repository. CI runs `first-run.sh`; it does not run the other two, because `e2e.sh` needs `pre-commit` and `e2e-live.sh` needs signed-in agent hosts.
 
 ```sh
 cargo build --release
 scripts/e2e.sh        # rules, replay, check, gate, exceptions, steer, capture, proposals, doctor; no agent host
+scripts/first-run.sh <dir>  # a newcomer's first run from the release tarball in <dir>, in a clean container; needs Docker
 scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, accept, gate, steer deny; spends model calls
 ```
 
@@ -52,6 +53,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/doctor.rs`: `oncebitten doctor` read-only checks. Reuses the config, lockfile, rule, proof, exception, hook and store loaders.
 - `src/forge.rs`: `Forge` trait (find open PR, open PR, read PR text) with `gh`, `glab` and `az repos` backends, chosen from the `forge` key or the `origin` remote. `tests/support/fake_forge.rs`: the `fake-forge` test binary, copied as `gh`, `glab` or `az`. `tests/it/forge.rs` covers it. `tests/support/fake_host.rs`: the `fake-host` test binary, copied as `claude` (`claude.cmd` on Windows); `tests/it/triage_cli_host.rs` runs the CLI against it.
 - `src/reviews.rs`: `review-comments <pr>`: themes from review comments read through `Forge::review_comments`, recorded as `review-comment` evidence, drafted as diff, ast-grep or judge proposals. `tests/it/review_comments.rs` covers it; `docs/review-comments.md` has the flow.
+- `src/review_agent.rs`: `review-agent [name]` and the review agent step of `setup`: the known agents by GitHub account id, their comments' prose, detection, the preview and the `reviews.agents` setting. `tests/it/review_agent.rs` covers it.
 - `src/harvest.rs`: `review-comments` without a PR number: `--since` parsing, the window from the cursor, and the order closed PRs are read in. `Forge::closed_prs` lists them; `Store::review_cursor` and `advance_review_cursor` keep the cursor. `tests/it/review_harvest.rs` covers it.
 - `src/corrections/`: `corrections <pr>|--range|--history`: `git.rs` (log, `-U0` diff, blame), `shape.rs` (edit classifier, normalised shapes, dropped calls), `mod.rs` (pairs and kinds), `learn.rs` (themes, evidence; no drafts), `cli.rs` (entry point and output). `tests/it/corrections.rs` covers it; `docs/corrections.md` has the flow.
 - `src/delivery.rs`: `proposals deliver` (PR commit or rules-repo branch). `tests/it/delivery.rs` covers it. `docs/proposals.md` has the flow.

@@ -108,7 +108,7 @@ fn signals_on_one_event_form_one_occurrence() {
 }
 
 #[test]
-fn the_same_session_id_on_two_hosts_is_two_sessions() {
+fn one_session_reported_by_two_hosts_is_one_session() {
     let store = Store::open_in_memory().unwrap();
     fail(&store, "s1", "/a", "make lint", 1);
     capture(
@@ -122,7 +122,7 @@ fn the_same_session_id_on_two_hosts_is_two_sessions() {
             2,
         ),
     );
-    assert_eq!(evidence::load(&store).unwrap()[0].sessions(), 2);
+    assert_eq!(evidence::load(&store).unwrap()[0].sessions(), 1);
 }
 
 #[test]
