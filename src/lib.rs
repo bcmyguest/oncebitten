@@ -19,6 +19,7 @@ pub mod gate;
 pub mod gate_json;
 pub mod gate_sarif;
 pub mod harvest;
+pub mod held;
 pub mod hits;
 pub mod hooks;
 pub mod host;

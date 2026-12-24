@@ -113,8 +113,12 @@ fn a_proposal_whose_rule_dir_is_gone_shows_as_missing() {
     let dir = store(&repo).proposal(&id).unwrap().unwrap().dir.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let list = repo.run(&["proposals", "list"], &[]);
+    let list = repo.run(&["proposals", "list", "--held"], &[]);
     let line = stdout(&list);
+    assert!(
+        line.contains("held back: its rule folder is gone"),
+        "{line}"
+    );
     assert!(line.contains("rule-dir-missing"), "{line}");
     assert!(!line.contains("unproven"), "{line}");
 

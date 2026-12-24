@@ -36,7 +36,7 @@ gets one block:
 | proven | drafts whose replay proof stands | proposals queue |
 | accepted from queue | drafts accepted through `proposals accept`; hand-written rules are not counted (`oncebitten rules list` shows them) | proposals queue |
 | rejected | drafts rejected | proposals queue |
-| waiting | drafts not yet decided | proposals queue |
+| waiting | drafts not yet decided, [held ones](proposals.md#held-drafts) included | proposals queue |
 | not drafted | undecided clusters at the threshold without a rule draft, by where each stopped | latest triage run and proposals queue |
 
 Rejecting a cluster or accepting one deletes its signal rows, so the signals count

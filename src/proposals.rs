@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
+use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
@@ -770,13 +771,17 @@ pub fn queued_in(key: &str, repo: &Path) -> bool {
     key == repo_key(repo) || key == repo_key(&config::main_repo(repo))
 }
 
-/// The rule proposals waiting in `repo`, oldest first. Findings do not count.
+/// The rule proposals waiting for a person in `repo`, oldest first. Findings and
+/// held drafts do not count.
 pub fn waiting(store: &Store, repo: &Path) -> Result<Vec<ProposalRow>> {
-    let mut rows = store.proposals()?;
-    rows.retain(|row| {
-        row.kind == Kind::Proposal && row.state == State::Waiting && queued_in(&row.repo, repo)
-    });
-    Ok(rows)
+    let mut out = Vec::new();
+    for row in store.proposals()? {
+        let waits = row.kind == Kind::Proposal && row.state == State::Waiting;
+        if waits && queued_in(&row.repo, repo) && held::reason(store, &row)?.is_none() {
+            out.push(row);
+        }
+    }
+    Ok(out)
 }
 
 /// `waiting` for the repository holding `inputs.cwd`. Empty outside a
