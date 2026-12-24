@@ -220,4 +220,5 @@ When a proposal is recorded, its rule runs over the tracked files as they are on
 - The forge is chosen as in [configuration.md](configuration.md) (`forge` key, else the `origin` remote). A forge CLI that is missing or exits non-zero is an error that carries its stderr.
 - The store records the target, commit and PR URL; `proposals list` and `proposals show` print them. Older databases gain the three columns on open.
 - The `Hits:` line and `existing hits will be baselined` line appear in the PR body when the proposal has hits. For `rules-repo` the line says that only the proposal's repo is baselined, by `oncebitten proposals accept <id>`.
+- The rule gates in CI from the first pull request after this one merges: `gate pr` judges with the base branch's rules ([gate.md](gate.md#rules-come-from-the-base-branch)).
 - Exit 0 delivered; 2 a finding, a rejected proposal, no target, or any failure.

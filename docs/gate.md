@@ -5,9 +5,9 @@
 | Command | Runs from | Rules load | Missing or stale proof |
 |---|---|---|---|
 | `oncebitten gate pre-push [--base <ref>] [--format text\|json\|sarif]` | the pre-push hook | as `check` does; a source that is not cloned exits 2 | a warning on stderr; the gate continues |
-| `oncebitten gate pr --base <ref> [--format text\|json\|sarif]` | CI, on a pull request | as `--ci`: `rules.lock` required, never fetches | exit 2 |
+| `oncebitten gate pr --base <ref> [--format text\|json\|sarif]` | CI, on a pull request | from the base branch (see [Rules come from the base branch](#rules-come-from-the-base-branch)); the checkout must also load as `--ci`, `rules.lock` required | exit 2 |
 
-The pre-push stage runs through the [pre-commit](https://pre-commit.com) framework; oncebitten installs no git hook of its own. [prek](https://github.com/j178/prek) 0.1.5 or later (`uv tool install prek`, then `prek install --hook-type pre-push`), `uvx prek install --hook-type pre-push` and `uvx pre-commit install --hook-type pre-push` (uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`) install the same hook; each blocked a violating push with `oncebitten-gate-system` and prek 0.5.0.
+The pre-push stage runs through the [pre-commit](https://pre-commit.com) framework; when neither prek nor pre-commit is on `PATH`, `oncebitten setup` writes a git hook that runs `oncebitten gate pre-push --git-hook <remote>` instead. That form reads the pushed refs from stdin as git gives them: it checks each ref from the commit the remote has, a new branch from its first commit the remote lacks, and skips deleted refs. [prek](https://github.com/j178/prek) 0.1.5 or later (`uv tool install prek`, then `prek install --hook-type pre-push`), `uvx prek install --hook-type pre-push` and `uvx pre-commit install --hook-type pre-push` (uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`) install the same hook; each blocked a violating push with `oncebitten-gate-system` and prek 0.5.0.
 
 ## Pre-push hook
 
@@ -47,9 +47,45 @@ Pin the install with `--rev <commit>` so the gate does not change under you. The
 
 `gate pr` needs `.oncebitten/rules.lock` committed, even with no sources: run `oncebitten rules sync` once and commit the file. A project with rule sources needs each clone at its locked commit before the gate runs: run `oncebitten rules sync --frozen` before `gate pr`. It checks out the locked commits, fetching one only when the clone lacks it. It never writes the lock and exits 2 when it cannot. Plain `rules sync` moves the lock to `rev` or `origin/HEAD`, so CI does not run it. The shipped templates and this repo's `ci.yml` run the frozen sync before the gate.
 
-The gate reads rules, proofs and the baseline from the pull request's own checkout, so a pull request can change what gates it. Review changes under `.oncebitten/` with that in mind.
-
 This repository runs the gate on its own pull requests: the `gate` job in `.github/workflows/ci.yml`, check name `oncebitten gate`.
+
+## Rules come from the base branch
+
+`gate pr` judges a pull request with the rules, `config.toml`, `rules.lock`, `baseline.json` and `exceptions.toml` of the commit `--base` names. An edit to any of them in the pull request takes effect after the merge, so deleting or weakening a rule, baselining a violation or adding an exception does not let that pull request's violation through. The gate prints one line per change to stderr:
+
+```
+note: this pull request removes the rule py-utcnow, which still gates here; it takes effect after the merge
+note: this pull request changes .oncebitten/baseline.json (+3 -0 entries); it takes effect after the merge
+```
+
+Rules come from the tip of the base branch, not from the merge base, so a branch cut before a rule existed is judged by that rule too. The checked paths still start at the merge base. `gate pre-push`, `check` and the hooks read your checkout: try a new rule with `oncebitten check` or `oncebitten gate pre-push --base origin/main`.
+
+The pull request's own `.oncebitten/` must also be fit to merge, because it judges the next pull request: it has to load, and each of its active rules needs a valid [proof](#proofs). Otherwise the gate exits 2. When the pull request changes a file under `.oncebitten/`, the gate loads and proves the committed version, exactly as the next gate will. `.oncebitten/`, `rules/`, everything in `rules/` and the four files must be regular files and directories: a symlink or submodule there exits 2, because its target could be a file any pull request can edit.
+
+| Pull request | Result |
+|---|---|
+| adds the first rules | no rule on the base, so none gates. The gate prints a warning, checks the new rules' proofs, and the next pull request is gated |
+| adds or activates a rule | the rule's proof is checked; its findings block from the next pull request on |
+| fixes code and weakens a rule for it | blocked. Merge the rule change first, then the code |
+| adds an exception or baseline entry, or retires a rule, for its own violation | blocked. Merge that change first, where a reviewer sees it alone |
+| renames a rule | reported as one rule removed and one added; the old one gates until the merge |
+| fixes a baselined violation and drops its entry | passes. The base's entry is unused, and gone after the merge |
+| renames a file with baselined violations | passes: the base's entries follow a rename that `git diff -M` detects. Exceptions name globs and do not follow |
+| removes a linter that a native rule runs | the rule cannot run, exit 2. Retire the rule first |
+| repairs a rule on the base whose proof is stale | passes: only the pull request's proofs count |
+
+Two pull requests that each pass can still merge into rules that do not load together: one adds a rule with `overrides = "shared/foo"`, the other moves `rules.lock` to a commit without `foo`. Require branches to be up to date before merging, or use a merge queue, so the gate sees the result of both.
+
+When the base's own rules do not load, every pull request exits 2 with `the rules of the base ... cannot be used`, the repair included. To recover, run `oncebitten gate pre-push` on the repair, which reads the checkout, then have somebody who may bypass the check merge it.
+
+A rule source is read at the commit the base's `rules.lock` pins, whatever the pull request does to the lock or the URL. When no clone in the data directory has that commit, the gate fetches it into a separate bare repository, `sources/.pinned.git`; when it cannot, it exits 2.
+
+What the base does not protect:
+
+- The CI job itself. A pull request can edit the workflow file that calls the gate, unless the job is defined outside the repository.
+- What a native rule reads from the checkout: the linter's configuration, such as `ruff.toml`, and any script. When the command names a file the pull request changes, the gate prints `warning: <id> runs <file>, which this pull request changes: review that change`.
+
+Require a review for both, for example with `CODEOWNERS` on `.github/workflows/`, `.oncebitten/` and the linter configuration.
 
 ## What it checks
 
@@ -67,7 +103,7 @@ It checks the paths that changed in a range of commits:
 
 The pre-commit framework sets `PRE_COMMIT_FROM_REF` (the remote's commit) and `PRE_COMMIT_TO_REF` (the local commit) in the pre-push stage. Source: `pre_commit/commands/run.py` and `_pre_push_ns` in `pre_commit/commands/hook_impl.py` (read in pre-commit 4.6.0). It leaves them unset when a push contains the repository's root commit; it then runs hooks on all files, and the gate falls back to `@{upstream}` or every tracked file.
 
-The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: a rule's `fixtures/bad.*` exists to violate it. `gate pre-push` runs active local rules; `gate pr` never reads the local layer (see [rules.md](rules.md#local-rules)). `rules.lock` and `baseline.json` stay in the range. Untracked files never count. Changed names arrive exactly as git writes them, leading spaces included; a name that is not UTF-8 makes the run could-not-run (exit 2) rather than skip the file. The engines read the files in the working tree, as pre-commit hooks do: a pre-push run with uncommitted edits to a changed path checks the edited file. CI checks out the pull request, so there the working tree equals `HEAD`.
+The gate drops paths under `.oncebitten/rules/` and `.oncebitten/rules.local/`: a rule's `fixtures/bad.*` exists to violate it. `gate pre-push` runs active local rules; `gate pr` never reads the local layer (see [rules.md](rules.md#local-rules)). `rules.lock` and `baseline.json` stay in the range. At `pr` this applies to a file a pull request adds there too: the notes above name each changed rule directory. Untracked files never count. Changed names arrive exactly as git writes them, leading spaces included; a name that is not UTF-8 makes the run could-not-run (exit 2) rather than skip the file. The engines read the files in the working tree, as pre-commit hooks do: a pre-push run with uncommitted edits to a changed path checks the edited file. CI checks out the pull request, so there the working tree equals `HEAD`.
 
 The `native` engine runs over the whole repository whatever the range, unless its command has `{files}`: then it sees the range's paths that match its `files` globs. A `diff` rule sees the range's paths.
 
@@ -75,7 +111,7 @@ Rules with `[needs]` (see [rules.md](rules.md#needs)) split by stage. `pr` runs 
 
 ## Proofs
 
-The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
+The gate needs a valid `proof.json` (see [rules.md](rules.md#proofs)) for each gated `ast-grep` and `diff` rule in the checkout; at `pr` those are the rules that gate after the merge. Ast-grep and diff rules need a proof. So does every active steer rule: the gate never runs it, but it acts in every agent session, so a stale or unproven one fails `pr` the same way (see [steer.md](steer.md#fixtures-and-proofs)). Native-linter and judge rules are exempt until replay can run their toolchain or model; the gate still runs them. A judge rule has no proof, so replay does not check its precision; a per-rule precision gate is planned.
 
 The proof's `dir_sha256` covers every file in the rule directory except `proof.json`, with `rule.toml` parsed, its `status` key removed and the rest re-serialised canonically. So `status = "proposed"` becomes `"active"` without invalidating the proof. Any other change to `rule.toml`, comments and layout aside, makes the proof stale.
 
@@ -123,7 +159,7 @@ Replaces `.oncebitten/baseline.json` with the violations that the active block r
 
 The file is pretty-printed JSON, entries sorted by `rule`, then `path`, then `sha256`, one key per line, ending in a newline. Running it twice on the same tree writes the same bytes, so a baseline change reads as a short diff.
 
-A pull request can edit the baseline. Review a change to `baseline.json` like a change to the rules.
+`gate pr` reads the base branch's file, so entries a pull request adds count after the merge ([Rules come from the base branch](#rules-come-from-the-base-branch)). Review a change to `baseline.json` like a change to the rules.
 
 A retired rule never runs, so `baseline update` drops its entries. A finding a live exception covers stays out of the baseline.
 
@@ -154,6 +190,8 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
   "version": 1,
   "stage": "pr",
   "range": { "from": "<merge-base sha>", "to": "HEAD" },
+  "rules_from": "<base commit sha>",
+  "rule_changes": ["removes the rule py-utcnow, which still gates here"],
   "exit_code": 1,
   "rules": [
     { "id": "py-utcnow", "outcome": "fired", "findings": [{ "path": "src/app.py", "line": 2, "message": "...", "text": "..." }] },
@@ -174,6 +212,8 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
 | `version` | format version, `1`; a breaking change raises it |
 | `stage` | `pre-push` or `pr` |
 | `range` | `{"from", "to"}` revisions of the checked diff, or the string `"all-tracked"` when pre-push found no base and checked every tracked file |
+| `rules_from` | the commit whose rules, config, baseline and exceptions judged the pull request; `null` at `pre-push`, which reads the checkout |
+| `rule_changes` | what the pull request changes in them, one string each, in effect after the merge; empty at `pre-push` |
 | `exit_code` | the process exit code (see [Exit codes](#exit-codes)) |
 | `rules` | every gated rule: those the gate ran, in run order, after the baseline, exceptions and PR attachments apply (a rule whose findings are all known or excepted is `clean`), then those the stage skipped |
 | `rules[].outcome` | `fired` (with `findings`), `could-not-run` (with `reason`), `clean`, or `skipped` (with `reason`, such as `needs model claude-p`: `pre-push` skips every rule with `[needs]`) |
@@ -193,7 +233,7 @@ A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif
 |---|---|
 | `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof and each skipped rule |
 | `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error`, `message.text`; `locations[0].physicalLocation` with `artifactLocation` (`uri`: the repo-relative path, `/`-separated, each segment percent-encoded as an RFC 3986 relative reference, so `my file.py` is `my%20file.py`; `uriBaseId`: `%SRCROOT%`, the repository root) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
-| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`) and a `warning` per gate warning; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
+| `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`), a `warning` per gate warning and a `note` per rule change; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push`, with `associatedRule.id`) and a `warning` per expired exception |
 | `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted` |
 
 Native-rule findings carry no path, so their results have no `locations`. GitHub code scanning does not display them: it needs at least one location per result ([SARIF support for code scanning, `result` object](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning#result-object)). The JSON format and the exit code still report them.
@@ -204,6 +244,6 @@ When the gate cannot start, the log has empty `rules` and `results`, `exitCode` 
 
 | Exit | Meaning |
 |---|---|
-| 0 | no new violation; for `pr`, every gated ast-grep and diff rule and every active steer rule has a valid proof that the gate's own rerun confirms |
+| 0 | no new violation; for `pr`, every active ast-grep, diff and steer rule in the checkout has a valid proof that the gate's own rerun confirms |
 | 1 | a gated rule fired on a violation that neither the baseline nor a live exception covers |
-| 2 | could not run: rules did not load, a git command failed, the baseline or `exceptions.toml` did not parse, a rule could not run, or (`pr` only) a proof is missing, stale or not accepted. 2 wins over 1. |
+| 2 | could not run: rules did not load (at `pr`, the base's or the checkout's), a git command failed, the baseline or `exceptions.toml` did not parse, a rule could not run, or (`pr` only) a proof is missing, stale or not accepted. 2 wins over 1. |

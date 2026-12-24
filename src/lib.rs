@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod attachments;
+pub mod base;
 pub mod baseline;
 pub mod capture;
 pub mod check;
@@ -45,6 +46,7 @@ pub mod setup;
 pub mod shell;
 pub mod signal;
 pub mod sources;
+pub mod starter;
 pub mod stats;
 pub mod steer;
 pub mod store;

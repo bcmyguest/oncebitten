@@ -9,6 +9,8 @@ use crate::config::Platform;
 
 const APP_DIR: &str = "oncebitten";
 const SOURCES_DIR: &str = "sources";
+/// A bare repository under the sources root for commits no clone holds; a leading dot keeps it apart from source names.
+const PINNED_DIR: &str = ".pinned.git";
 const GIT_CONFIG_GLOBAL: &str = "GIT_CONFIG_GLOBAL";
 
 pub fn sources_root(vars: &BTreeMap<String, String>, platform: Platform) -> Result<PathBuf> {
@@ -47,12 +49,7 @@ pub fn git(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Result
 
 /// Runs git and returns its stdout exactly as written.
 pub fn git_bytes(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir).args(args);
-    if let Some(config) = vars.get(GIT_CONFIG_GLOBAL) {
-        command.env(GIT_CONFIG_GLOBAL, config);
-    }
-    let output = command
+    let output = git_command(vars, dir, args)
         .output()
         .with_context(|| format!("running git {}", args.join(" ")))?;
     if !output.status.success() {
@@ -63,6 +60,51 @@ pub fn git_bytes(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> 
         );
     }
     Ok(output.stdout)
+}
+
+/// `git -C <dir> <args>`, with `GIT_CONFIG_GLOBAL` taken from `vars`.
+pub fn git_command(vars: &BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    if let Some(config) = vars.get(GIT_CONFIG_GLOBAL) {
+        command.env(GIT_CONFIG_GLOBAL, config);
+    }
+    command
+}
+
+/// A repository that holds `commit`: the clone of source `name`, or a shared bare
+/// one it is fetched into from `url`. The clone's checkout stays as it is.
+pub fn repository_with(
+    vars: &BTreeMap<String, String>,
+    root: &Path,
+    name: &str,
+    url: &str,
+    commit: &str,
+) -> Result<PathBuf> {
+    let clone = root.join(name);
+    if is_cloned(&clone) && has_commit(vars, &clone, commit) {
+        return Ok(clone);
+    }
+    let pinned = root.join(PINNED_DIR);
+    if !pinned.exists() {
+        fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+        git(vars, root, &["init", "--quiet", "--bare", PINNED_DIR])?;
+    }
+    if !has_commit(vars, &pinned, commit)
+        && git(vars, &pinned, &["fetch", "--quiet", url, commit]).is_err()
+    {
+        let refs = format!("+refs/heads/*:refs/pinned/{name}/*");
+        git(vars, &pinned, &["fetch", "--quiet", url, &refs])?;
+    }
+    if !has_commit(vars, &pinned, commit) {
+        bail!("{url} has no commit {commit}");
+    }
+    Ok(pinned)
+}
+
+fn has_commit(vars: &BTreeMap<String, String>, dir: &Path, commit: &str) -> bool {
+    let object = format!("{commit}^{{commit}}");
+    git(vars, dir, &["cat-file", "-e", &object]).is_ok()
 }
 
 pub fn sync_source(
@@ -97,13 +139,7 @@ pub fn checkout_locked(
     if !is_cloned(&dir) {
         clone_source(vars, root, name, url)?;
     }
-    if git(
-        vars,
-        &dir,
-        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-    )
-    .is_err()
-    {
+    if !has_commit(vars, &dir, commit) {
         fetch_commit(vars, &dir, commit)?;
     }
     git(vars, &dir, &["checkout", "--quiet", "--detach", commit])?;

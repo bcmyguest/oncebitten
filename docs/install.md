@@ -21,11 +21,24 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--scope user|project]
 | Hosts | Finds claude, codex, copilot, cursor, opencode and pi by their binary on `PATH` (`claude`, `codex`, `copilot`, `cursor-agent`, `opencode`, `pi`) or their user directory (`~/.claude`, `~/.codex`, `~/.copilot`, `~/.cursor`, `~/.config/opencode`, `~/.pi`), as `doctor` does. `--host` (repeatable) picks hosts, found or not. |
 | Plugins | Reads each host's plugin records. A hook the plugin runs is left to it, and `setup` warns when `hooks install` also wrote it. |
 | Hooks | Installs the capture, steer and post-edit hooks the plugin lacks, with the same code as `hooks install`, at user scope unless `--scope project`. A hook already present at either scope is left alone. |
-| Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. |
+| Presets | Inside a git repository, enables the presets `oncebitten init` picks in `.oncebitten/config.toml`. `rust-no-unwrap` checks the whole crate at every push, so it stays off while the scan below finds `.unwrap()` calls outside test code. |
 | Gate hook | Adds `oncebitten-gate-system` (when `oncebitten` is on `PATH`) or `oncebitten-gate-python` at `rev: v<version>` to the `repos:` list of `.pre-commit-config.yaml`, keeping its comments and layout. A config that already runs the gate (any `oncebitten-gate*` id, or an `entry:` that runs `oncebitten gate`) is left alone. A `prek.toml` is not edited: `setup` prints the entry to add. |
-| Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, or when the install fails, the last line of the output says that pushes from this machine are not checked and gives the command to run. A pre-push hook that prek or pre-commit wrote, or that calls `oncebitten gate`, counts as installed; `core.hooksPath` is followed. |
+| Pre-push hook | Runs `prek install --hook-type pre-push`, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`. With neither, writes `.git/hooks/pre-push`, a short script that runs the gate on the commits the push sends; delete the file to stop it. prek and pre-commit keep a hook you already have: they rename it to `pre-push.legacy` and still run it. Without either, `setup` leaves your hook as it is and writes no file into a `core.hooksPath` directory: the last line of the output then says that pushes from this machine are not checked and gives the line to add. A pre-push hook that prek or pre-commit wrote, or that calls `oncebitten gate`, counts as installed. |
 
-Outside a git repository `setup` does the host steps only and says so. It ends with the next steps: `oncebitten doctor`, then seeding rules with `oncebitten corrections --history` and `oncebitten review-comments`.
+Outside a git repository `setup` does the host steps only and says so. It ends with what the shipped starter rules find in the repository, and one next step:
+
+```text
+starter rules, run on 2 tracked file(s):
+  py-utcnow      1 hit in 1 file
+                   app.py:2: datetime.utcnow()
+  js-moment      finds nothing
+  py-no-print    finds nothing
+next: tell your agent one rule in one sentence: "Never use datetime.utcnow(), use datetime.now(UTC)"
+```
+
+Only rules for languages the repository uses are listed: Python, JavaScript, TypeScript and Rust. The scan reads tracked files of at most 1 MiB, runs none of your code, turns no rule on, and stops after 3 seconds; it then says how many files it read. It finds Rust `.unwrap()` calls by their text and skips test code, where the `rust-no-unwrap` rule itself asks clippy.
+
+Other ways to find rules: `oncebitten corrections --history` reads your commit history and `oncebitten review-comments` reads closed pull requests ([proposals.md](proposals.md)). `oncebitten doctor` checks the installation.
 
 It prints one line per host: the hooks it installed (or would install), those already present, those the plugin covers and those the host does not support (post-edit on cursor and opencode):
 

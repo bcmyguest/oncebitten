@@ -116,6 +116,27 @@ pub fn scan_source(check_file: &Path, rel: &str, source: &str) -> Result<Vec<Loc
     Ok(matches(&collection, Path::new(rel), rel, source))
 }
 
+/// A check parsed once, for scanning many files.
+pub struct Scanner(RuleCollection<SupportLang>);
+
+impl Scanner {
+    /// `shown` names the check in errors.
+    pub fn new(text: &str, shown: &str) -> Result<Self, String> {
+        collection(parse_rules(text, shown)?, shown).map(Self)
+    }
+
+    pub fn applies(&self, rel: &str) -> bool {
+        SupportLang::from_path(rel).is_some() && !select(&self.0, rel).is_empty()
+    }
+
+    pub fn scan(&self, rel: &str, source: &str) -> Vec<Finding> {
+        matches(&self.0, Path::new(rel), rel, source)
+            .into_iter()
+            .map(|located| located.finding)
+            .collect()
+    }
+}
+
 /// Whether any of the check file's rules selects `rel`; `false` when the file does not load.
 pub fn applies(check_file: &Path, rel: &str) -> bool {
     SupportLang::from_path(rel).is_some()
