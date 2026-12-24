@@ -238,8 +238,7 @@ fn pre_push_warns_and_passes_when_clean() {
     assert!(stderr(&output).contains("warning:"), "{}", both(&output));
 }
 
-/// pre-commit sets these refs in the pre-push stage. The gate reads the
-/// working tree, like pre-commit's own hooks, so the range picks the paths.
+/// pre-commit sets these refs in the pre-push stage.
 #[test]
 fn pre_push_reads_the_pre_commit_refs() {
     let repo = gated_repo();

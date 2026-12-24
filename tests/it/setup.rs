@@ -1264,6 +1264,7 @@ mod cli {
         repo.write(".oncebitten/config.toml", "[rules]\nuse_examples = []\n");
         let retired = repo.run_with_yes(&["rules", "retire", "lint", "--reason", "no linter"]);
         assert_eq!(code(&retired), 0, "{}", both(&retired));
+        repo.commit_all("way out");
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));
     }
@@ -1295,6 +1296,7 @@ mod cli {
             let added = repo.run_with_yes(&args);
             assert_eq!(code(&added), 0, "{}", both(&added));
         }
+        repo.commit_all("way out");
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));
     }
@@ -1395,6 +1397,7 @@ mod cli {
             let except = after(&said, "a person may except it: ").replace("<why>", "a test");
             let ran = paste_with_yes(&repo, &except);
             assert_eq!(code(&ran), 0, "{except}: {}", both(&ran));
+            repo.commit_all("way out");
             let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
             assert!(pushed.status.success(), "{}", both(&pushed));
         }
@@ -1426,6 +1429,7 @@ mod cli {
                 source.display()
             ),
         );
+        repo.commit_all("source");
         let refused = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(!refused.status.success());
         let said = both(&refused);
@@ -1490,6 +1494,7 @@ mod cli {
         let except = after(&said, "a person may except it: ").replace("<why>", "a test");
         let ran = paste_with_yes(&repo, &except);
         assert_eq!(code(&ran), 0, "{except}: {}", both(&ran));
+        repo.commit_all("way out");
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));
 

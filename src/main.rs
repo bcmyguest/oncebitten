@@ -7,6 +7,7 @@ use oncebitten::approval::{self, Change, Off};
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
+use oncebitten::commit;
 use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
@@ -2538,7 +2539,8 @@ fn run_gate(stage: GateStage) -> Result<()> {
         GateStage::PrePush { base, format, .. } => (Stage::PrePush, base.as_deref(), *format),
         GateStage::Pr { base, format } => (Stage::Pr, Some(base.as_str()), *format),
     };
-    std::process::exit(gate_once(&inputs, stage, base, format)?)
+    let report = gate::run(&inputs, stage, base);
+    std::process::exit(report_gate(&inputs, stage, report, format)?)
 }
 
 /// Runs the gate on each ref git is about to push and returns the worst exit code.
@@ -2548,21 +2550,32 @@ fn run_git_hook(inputs: &Inputs, remote: &str, format: Format) -> Result<i32> {
     let mut updates = String::new();
     std::io::stdin().read_to_string(&mut updates)?;
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let (refs, warnings) = gate::pushed(inputs, &repo, remote, &updates)?;
+    for warning in &warnings {
+        eprintln!("warning: {}", check::terminal_safe(warning));
+    }
     let mut worst = 0;
-    for (from, to) in gate::pushed(inputs, &repo, remote, &updates)? {
-        let mut inputs = inputs.clone();
-        inputs.vars.remove(gate::FROM_REF);
-        if let Some(from) = from {
-            inputs.vars.insert(gate::FROM_REF.to_owned(), from);
-            inputs.vars.insert(gate::TO_REF.to_owned(), to);
+    for pushed in &refs {
+        if refs.len() > 1 {
+            eprintln!(
+                "checking {} at {}",
+                check::terminal_safe(&pushed.name),
+                commit::short(&pushed.to)
+            );
         }
-        worst = worst.max(gate_once(&inputs, Stage::PrePush, None, format)?);
+        let report = gate::run_pushed(inputs, pushed);
+        worst = worst.max(report_gate(inputs, Stage::PrePush, report, format)?);
     }
     Ok(worst)
 }
 
-fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) -> Result<i32> {
-    let report = match gate::run(inputs, stage, base) {
+fn report_gate(
+    inputs: &Inputs,
+    stage: Stage,
+    report: Result<gate::Report, Failure>,
+    format: Format,
+) -> Result<i32> {
+    let report = match report {
         Ok(report) => report,
         Err(failure) => {
             let errors: Vec<String> = match &failure {
@@ -2611,7 +2624,8 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
     match format {
         Format::Text => {
             report_checks(&report.checked, &report.warn_only);
-            report_ways_out(inputs, Some(stage), &report.checked, &report.warn_only);
+            let judge = Some((stage, &report));
+            report_ways_out(inputs, judge, &report.checked, &report.warn_only);
         }
         Format::Json => println!(
             "{}",
@@ -2621,6 +2635,9 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
             "{}",
             serde_json::to_string_pretty(&gate_sarif::report(&report, stage))?
         ),
+    }
+    for hint in &report.hints {
+        eprintln!("{hint}");
     }
     if report.known > 0 {
         eprintln!(
@@ -2892,7 +2909,7 @@ fn report_checks(checked: &[Checked], warn_only: &BTreeSet<String>) -> i32 {
 /// author of a pull request cannot turn its rules off, so `pr` names the repair only.
 fn report_ways_out(
     inputs: &Inputs,
-    stage: Option<Stage>,
+    judge: Option<(Stage, &gate::Report)>,
     checked: &[Checked],
     warn_only: &BTreeSet<String>,
 ) {
@@ -2901,11 +2918,16 @@ fn report_ways_out(
     if checked.iter().filter(stopped).count() == 0 {
         return;
     }
-    let (Some(repo), Ok((rules, _))) = (
-        config::repo_root(&inputs.cwd),
-        rules::load_skipping_broken(inputs),
-    ) else {
+    let Some(repo) = config::repo_root(&inputs.cwd) else {
         return;
+    };
+    let stage = judge.map(|(stage, _)| stage);
+    let rules = match judge {
+        Some((_, report)) => report.rules.clone(),
+        None => match rules::load_skipping_broken(inputs) {
+            Ok((rules, _)) => rules,
+            Err(_) => return,
+        },
     };
     for item in checked.iter().filter(stopped) {
         let Some(resolved) = rules.iter().find(|resolved| resolved.id == item.id) else {
@@ -2943,6 +2965,17 @@ fn report_ways_out(
             }
             _ => {}
         }
+    }
+    let by_commit = matches!(judge, Some((Stage::PrePush, report)) if report.rules_from.is_some());
+    if by_commit
+        && checked
+            .iter()
+            .filter(stopped)
+            .any(|item| !item.id.starts_with(baseline::LOCAL_PREFIX))
+    {
+        eprintln!(
+            "a change to the shared rules, config or exceptions counts once you commit it and push that commit"
+        );
     }
 }
 

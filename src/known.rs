@@ -27,9 +27,18 @@ pub struct Past<'a> {
     pub own_baseline: bool,
     /// Old path by new path, for the files the change renames.
     pub renames: BTreeMap<String, String>,
-    /// The scanned text is the file on disk, so git can tell its old lines.
-    pub on_disk: bool,
+    pub text: Text,
     pub written_at: WrittenAt,
+}
+
+/// Where the scanned text is, for git to tell its old lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Text {
+    /// The file on disk.
+    Disk,
+    /// An editor's unsaved text, which git cannot see.
+    Unsaved,
+    Commit(String),
 }
 
 /// The commits the shared and the local baseline file were written at.
@@ -274,7 +283,7 @@ impl Past<'_> {
                     "rev-list",
                     "-1",
                     &format!("--before=@{}", written.as_secs()),
-                    "HEAD",
+                    self.tip(),
                 ])
             })
         } else {
@@ -285,7 +294,7 @@ impl Past<'_> {
                     return last(&["rev-list", "-1", self.from.as_deref()?, "--", FILE]);
                 }
                 // A file with a count is a newer oncebitten's, which only kept the old entry.
-                let commits = last(&["rev-list", "HEAD", "--", FILE])?;
+                let commits = last(&["rev-list", self.tip(), "--", FILE])?;
                 commits
                     .lines()
                     .find(|commit| {
@@ -300,9 +309,17 @@ impl Past<'_> {
         .as_deref()
     }
 
+    /// The commit under review.
+    fn tip(&self) -> &str {
+        match &self.text {
+            Text::Commit(commit) => commit,
+            Text::Disk | Text::Unsaved => "HEAD",
+        }
+    }
+
     /// The line numbers of `path` that are older than the change; `None` when git cannot tell.
     fn old_lines(&self, path: &str) -> Option<BTreeSet<usize>> {
-        if !self.on_disk {
+        if self.text == Text::Unsaved {
             return None;
         }
         let from = self.from.as_ref().map(|from| format!("^{from}"));
@@ -316,6 +333,9 @@ impl Past<'_> {
             "-w",
             "--line-porcelain",
         ];
+        if let Text::Commit(commit) = &self.text {
+            args.push(commit);
+        }
         args.extend(from.as_deref());
         if self.remotes {
             args.extend(["--not", "--remotes"]);
@@ -336,10 +356,10 @@ impl Past<'_> {
 
     /// The line numbers of `path` that the change as a whole adds; none when git cannot tell.
     fn added_lines(&self, path: &str) -> BTreeSet<usize> {
-        let (Some(from), true) = (&self.from, self.on_disk) else {
+        let Some(from) = self.from.as_ref().filter(|_| self.text != Text::Unsaved) else {
             return BTreeSet::new();
         };
-        let args = [
+        let mut args = vec![
             "--literal-pathspecs",
             "-c",
             "diff.interHunkContext=0",
@@ -350,9 +370,11 @@ impl Past<'_> {
             "-U0",
             "-w",
             from,
-            "--",
-            path,
         ];
+        if let Text::Commit(commit) = &self.text {
+            args.push(commit);
+        }
+        args.extend(["--", path]);
         let diff = git_bytes(self.vars, self.repo, &args).unwrap_or_default();
         String::from_utf8_lossy(&diff)
             .lines()
