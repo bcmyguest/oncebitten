@@ -145,9 +145,6 @@ h1 {
   font-size: 4rem;
   line-height: 1.02;
 }
-h1 span {
-  display: block;
-}
 .lede {
   margin-bottom: 1.5rem;
   font-size: 1.25rem;
@@ -232,7 +229,14 @@ h1 span {
 }
 .run del {
   color: var(--c-danger);
-  text-decoration-thickness: 2px;
+  /* text-decoration would cover the dashes of `--force` */
+  text-decoration: none;
+  background: linear-gradient(currentcolor, currentcolor) 0 70% / 100% 2px no-repeat;
+}
+@media (forced-colors: active) {
+  .run del {
+    text-decoration: line-through;
+  }
 }
 .run ins {
   font-weight: 600;
@@ -266,8 +270,8 @@ h1 span {
 .run pre + h3 {
   margin-top: 1.25rem;
 }
-.failed {
-  color: var(--c-danger);
+.flag {
+  white-space: nowrap;
 }
 
 /* Sections */
