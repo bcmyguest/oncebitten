@@ -140,7 +140,7 @@ fn titles(agents: &[Agent]) -> String {
 }
 
 /// `text` without terminal control and invisible direction characters.
-pub(crate) fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !(c.is_control() && !matches!(c, '\n' | '\t'))

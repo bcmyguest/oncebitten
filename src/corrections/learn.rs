@@ -21,6 +21,7 @@ use crate::store::{hex_sha256, Capture, NewEvent, Store};
 
 /// The `events.host` of every commit-mined theme.
 pub const HOST: &str = "commits";
+const RENAME_PREFIX: &str = "Name `";
 const KEY_LEN: usize = 16;
 const SHA_LEN: usize = 12;
 const SHORT_SHA: usize = 7;
@@ -68,6 +69,11 @@ impl Theme {
             Shape::Banned { .. } => reviews::SHAPE_BANNED,
             Shape::Judge => reviews::SHAPE_JUDGE,
         }
+    }
+
+    /// Whether commits gave a name another name.
+    pub fn is_rename(&self) -> bool {
+        self.text.starts_with(RENAME_PREFIX)
     }
 
     /// The stored summary: the theme, then where it came from and the first
@@ -299,7 +305,7 @@ fn pattern(found: &Found) -> Option<Theme> {
             .next()
         {
             let key = short_hash(&format!("rename\0{old}\0{new}"));
-            let text = format!("Name `{old}` `{new}`: commits renamed it.");
+            let text = format!("{RENAME_PREFIX}{old}` `{new}`: commits renamed it.");
             let shape = match language {
                 Some(language) => Shape::Banned {
                     language,

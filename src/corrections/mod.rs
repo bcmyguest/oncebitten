@@ -217,6 +217,11 @@ fn pr_commit_shas(repo: &Path, pr: u64) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Whether a commit subject or pull request title says it is a fix.
+pub fn is_fix_subject(subject: &str) -> bool {
+    FIX_SUBJECT.is_match(subject.trim())
+}
+
 /// Finds every correction in `commits`. Merge commits and root commits are
 /// skipped: their diffs belong to other commits.
 pub fn scan(repo: &Path, scope: &Scope, commits: &[Commit], ctx: &ScanContext) -> Result<Scan> {
@@ -529,7 +534,7 @@ fn tests_touched(hunks: &[Hunk], path: &str) -> bool {
     })
 }
 
-fn globs(patterns: &[String]) -> Result<GlobSet> {
+pub(crate) fn globs(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         builder.add(

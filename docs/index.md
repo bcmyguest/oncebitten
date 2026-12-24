@@ -32,7 +32,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 
 - [Review comments](review-comments.md): themes that recur in pull request reviews.
 - [Corrections](corrections.md): commits that corrected earlier ones.
-- [Suggest](suggest.md): written guidance that no rule enforces yet.
+- [Suggest](suggest.md): written guidance that no rule enforces yet, and merged fixes that point to one.
 
 ## Write and maintain rules
 
@@ -67,6 +67,7 @@ oncebitten review-agent --draft   # one model call looks for the same rule in ot
 oncebitten review-comments <pr>   # recurring review comment themes become proposals
 oncebitten review-comments [--since 30d] [--limit N]   # harvest closed PRs (comments and commit corrections) since the last harvest
 oncebitten suggest [--dry-run]    # a read-only agent proposes rules for guidance and code conventions no rule enforces
+oncebitten suggest --fixes [--dry-run]  # reads merged fix pull requests once a week and drafts at most 3 rules; off by default
 oncebitten stats [--since <days>] [--json]   # read-only funnel: signals to clusters to drafts to decisions
 ```
 

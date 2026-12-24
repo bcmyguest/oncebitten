@@ -13,7 +13,6 @@ use crate::forge::ReviewComment;
 use crate::review_agent::{self, Agent};
 use crate::rules;
 use crate::suggest::{self, Candidate, Focus, RuleSummary};
-use crate::triage::draft::Engine;
 use crate::triage::flow;
 use crate::triage::host::{claude_json_invocation, Invocation, DEFAULT_AGENT};
 use crate::triage::run::{ProcessRunner, Runner};
@@ -193,29 +192,8 @@ impl Plan {
 
     /// Why a draft made from untrusted comments may not even wait for a person.
     fn refusal(&self, candidate: &Candidate) -> Option<String> {
-        let draft = &candidate.draft;
-        if !matches!(draft.engine, Engine::AstGrep | Engine::Diff | Engine::Judge)
-            || draft.command.is_some()
-        {
-            return Some(
-                "a draft from review comments may not run a command or steer the agent".into(),
-            );
-        }
-        let texts = [
-            &draft.description,
-            &draft.rationale,
-            &draft.bad.content,
-            &draft.fixed.content,
-            &candidate.source,
-            &candidate.evidence,
-        ];
-        if texts
-            .into_iter()
-            .chain(&draft.check)
-            .chain(&draft.rubric)
-            .any(|text| review_agent::plain(text) != *text)
-        {
-            return Some("its text holds control characters".into());
+        if let Some(why) = suggest::untrusted_refusal(candidate) {
+            return Some(why.to_owned());
         }
         let cited: BTreeSet<u64> = candidate
             .source
