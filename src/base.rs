@@ -181,10 +181,12 @@ pub fn follow_renames(
             to,
         ],
     )?;
-    let renames: BTreeMap<&str, &str> = names
-        .chunks_exact(3)
-        .map(|part| (part[1].as_str(), part[2].as_str()))
-        .collect();
+    let mut fields = names.iter().map(String::as_str);
+    let mut renames = BTreeMap::new();
+    while let (Some(_status), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next())
+    {
+        renames.insert(old, new);
+    }
     let moved: Vec<Entry> = baseline
         .entries
         .iter()

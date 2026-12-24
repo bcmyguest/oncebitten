@@ -74,7 +74,9 @@ The pull request's own `.oncebitten/` must also be fit to merge, because it judg
 | removes a linter that a native rule runs | the rule cannot run, exit 2. Retire the rule first |
 | repairs a rule on the base whose proof is stale | passes: only the pull request's proofs count |
 
-When the base's own rules do not load, every pull request exits 2 with `the rules of the base ... cannot be used`, the repair included; somebody who may bypass the check merges the repair.
+Two pull requests that each pass can still merge into rules that do not load together: one adds a rule with `overrides = "shared/foo"`, the other moves `rules.lock` to a commit without `foo`. Require branches to be up to date before merging, or use a merge queue, so the gate sees the result of both.
+
+When the base's own rules do not load, every pull request exits 2 with `the rules of the base ... cannot be used`, the repair included. To recover, run `oncebitten gate pre-push` on the repair, which reads the checkout, then have somebody who may bypass the check merge it.
 
 A rule source is read at the commit the base's `rules.lock` pins, whatever the pull request does to the lock or the URL. When no clone in the data directory has that commit, the gate fetches it into a separate bare repository, `sources/.pinned.git`; when it cannot, it exits 2.
 
