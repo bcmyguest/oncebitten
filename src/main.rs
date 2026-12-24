@@ -2522,7 +2522,7 @@ fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
     if plan.steps.is_empty() {
         println!("  nothing to remove");
     }
-    let mut failed = !plan.by_hand.is_empty();
+    let mut failed = false;
     if dry_run {
         println!("dry run: nothing written");
     } else if !plan.steps.is_empty() {
@@ -2568,7 +2568,7 @@ fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
         println!("still there: {}", path.display());
     }
     println!("next: run this in each other repository you set up, then remove the package: npm rm -g oncebitten, uv tool uninstall oncebitten, or delete {}", hooks::current_exe()?.display());
-    Ok(i32::from(failed))
+    Ok(i32::from(failed || !plan.by_hand.is_empty()))
 }
 
 /// Plans hooks, presets and the gate, prints the plan, asks once and applies
