@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod attachments;
+pub mod base;
 pub mod baseline;
 pub mod capture;
 pub mod check;

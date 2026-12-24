@@ -1861,6 +1861,9 @@ fn run_gate(stage: GateStage) -> Result<()> {
             exit_could_not_run(failure)
         }
     };
+    for change in &report.changes {
+        eprintln!("note: {}", gate::change_note(change));
+    }
     if stage == Stage::PrePush {
         let fired: Vec<&str> = report
             .checked

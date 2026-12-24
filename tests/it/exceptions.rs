@@ -253,6 +253,7 @@ fn gate_skips_excepted_findings() {
         ".oncebitten/exceptions.toml",
         &exceptions_file("py-utcnow", "[\"src/legacy/**\"]", FUTURE),
     );
+    repo.land_on_main("exception");
     repo.write("src/legacy/old.py", BAD);
     repo.commit_all("legacy");
 
@@ -273,6 +274,7 @@ fn gate_applies_no_expired_exception_and_names_it() {
         ".oncebitten/exceptions.toml",
         &exceptions_file("py-utcnow", "[\"src/legacy/**\"]", PAST),
     );
+    repo.land_on_main("exception");
     repo.write("src/legacy/old.py", BAD);
     repo.commit_all("legacy");
 

@@ -161,7 +161,7 @@ model = "claude-p"
 - Precision: cases that should fire and fired, over cases that fired. Recall: cases that should fire and fired, over cases that should fire. Line accuracy: findings in `fixtures/bad.*` on a `bad_lines` line, over all findings there. A ratio with a zero denominator is `n/a`; a rule that fires on no case has no precision and fails the gate.
 - A case the backend could not answer stops the run with exit 2 and writes nothing.
 - `judge eval` prints each case's reported lines and the three scores. With the rule's own `[needs].model` (the default) it writes `precision.json` in the rule directory: `rule`, `backend`, `dir_sha256` (the [proof hash](#proofs) of the directory, which skips `proof.json` and `precision.json`), `scores` and `timestamp`. With another `--backend` it prints the scores and writes nothing. Exit 0 when precision reaches the threshold, 1 when it does not, 2 could not run.
-- Threshold: `judge.min_precision_percent` (default 90; see [configuration.md](configuration.md)). `gate pr` reads it on every run, so raising it deactivates rules without measuring again.
+- Threshold: `judge.min_precision_percent` (default 90; see [configuration.md](configuration.md)). `gate pr` reads it from the base branch on every run, so raising it deactivates rules without measuring again.
 
 At `gate pr` a judge rule is skipped with `<id> skipped: precision gate: <reason>` as a warning, and no model is called, when `precision.json` is missing or unreadable, names another rule or backend, has a `dir_sha256` that no longer matches the directory, or shows precision below the threshold. `oncebitten doctor` prints the same reason for each active judge rule. Commit `precision.json` with the rule.
 
@@ -275,7 +275,7 @@ Git runs through the `git` binary.
 | `oncebitten replay --stale [--checker <path>] [--gateway <endpoint>] [--local]` | Replay every project and local rule with status `active` or `proposed` whose proof is missing or stale; print `<id>: proven`, `<id>: rejected: <reason>` or `<id>: could not run: <reason>` per rule | 0 all proven or none needed; 1 any rejected; 2 any could not run (2 wins) |
 | `oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]` | Replay one ast-grep or diff rule and write `proof.json` when the replay proves it; replay a steer rule with the matcher and write `proof.json` when it proves it (see [Replay](#replay)) | 0 proven; 1 rejected; 2 could not run |
 | `oncebitten steer --host <host>` | Agent hook: match the payload on stdin against active steer rules and print the host's output; on claude and codex also deliver `at = "stop"` messages at the stop and announce waiting proposals at session start (see [steer.md](steer.md)) | always 0 |
-| `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale |
+| `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale. `pr` judges with the base branch's rules ([gate.md](gate.md#rules-come-from-the-base-branch)) |
 | `oncebitten judge eval <rule dir> [--backend claude-p\|hs-decide]` | Score a judge rule's fixtures and corpus on a backend and print precision, recall and line accuracy; with the rule's own backend write `precision.json` (see [Precision gate](#precision-gate)) | 0 precision reaches `judge.min_precision_percent`; 1 it does not; 2 could not run |
 | `oncebitten baseline update` | Replace `.oncebitten/baseline.json` with the current violations of active block rules in every tracked file | 0 written; 2 a rule could not run (nothing written) |
 | `oncebitten check [--base <rev>]` | Run each `active` block rule against changes since `<rev>` (default `HEAD`), drop findings a live exception covers, print each finding as `<id>: <path>[:<line>]: <message>` (no path: `<id>: <message>`) | 0 clean; 1 any rule fired; 2 any rule could not run, or the rules did not load (2 wins over 1) |
@@ -335,7 +335,7 @@ A rule may come from a stranger's branch, so a replay on your machine runs only 
 |---|---|
 | has `engine = "native"` and any `command` | is refused; its command never starts |
 | has `engine = "judge"` | is refused; no model is called |
-| has a pattern or a fixture that takes forever, or fills memory or the output | is stopped at the limits above |
+| has a pattern or a fixture that takes forever, or fills memory or the output | is stopped at the limits above. `oncebitten` first reads each file whole to hash the directory, before those limits apply |
 | holds a symlink, such as `fixtures/bad.py` to a file in your home directory | is refused before the checker starts |
 
 The local run is not a sandbox. The checker is a normal process under your account, so a bug in the parsers it embeds (tree-sitter grammars, YAML, TOML) that let a fixture run code would reach your files. Set `sandbox.runtime = "openshell"` if you replay rules you do not trust.
