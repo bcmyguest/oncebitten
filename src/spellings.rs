@@ -17,6 +17,8 @@ const VALUE_OPTIONS: &[(&str, &str)] = &[
 ];
 /// The shell reader puts a word such as `--prefix=web` in quotes.
 const OPTION: &str = r"(?:'-[^']*'|-\S+)";
+/// A word that is no option, quoted or not.
+const PLAIN_WORD: &str = r"(?:'(?:[^'-][^']*)?'|[^\s'-]\S*)";
 const VALUE: &str = r"(?:'[^']*'|\S+)";
 /// `cargo +nightly publish`: a toolchain in front of the subcommand.
 const TOOLCHAIN: &str = r"\+\S+";
@@ -107,7 +109,7 @@ pub fn options(program: &str) -> String {
     };
     match value_options(program) {
         Some(valued) => format!(r"(?:{valued}|\s+{OPTION}{workspace})*"),
-        None => format!(r"(?:\s+{TOOLCHAIN}|\s+{OPTION}(?:\s+[^\s'-]\S*)?)*"),
+        None => format!(r"(?:\s+{TOOLCHAIN}|\s+{OPTION}(?:\s+{PLAIN_WORD})?)*"),
     }
 }
 

@@ -46,8 +46,9 @@ const SENTENCE_END: &str = r"[.!?](?:\s|$)|\n|$";
 /// A wish for this one task.
 const ONE_OFF: &str = r"(?i)\b(?:for now|right now|this time|yet|today|here)\b";
 /// "Don't use that" names nothing a rule could look for.
-const VAGUE: [&str; 13] = [
-    "it", "that", "this", "them", "those", "these", "any", "more", "so", "too", "your", "my", "up",
+const VAGUE: [&str; 14] = [
+    "the", "it", "that", "this", "them", "those", "these", "any", "more", "so", "too", "your",
+    "my", "up",
 ];
 const HINT: &str = "oncebitten: if the user just stated a standing rule for this repository, draft it now, \
 without asking first: a draft blocks nothing. `oncebitten draft code` (a code pattern) or `oncebitten \

@@ -391,6 +391,7 @@ fn a_prompt_that_states_a_rule_tells_the_agent_about_draft() {
         "> don't use eval\nis this right",
         "```\nDon't use eval\n```\nexplain this",
         "Don't use that",
+        "No, don't use the old helper",
         "Stop using it.",
         "Don't use any tools, just answer",
         "Don't use the cache this time",

@@ -46,7 +46,7 @@ to block the same tool's other spellings too, draft the wider rule in its place:
 
 Nothing widens unless you or your agent run the printed command. `--wider` never blocks the fixed example, a `--clean` example or another tool. oncebitten knows other spellings for `pip`, `npm`, `npx`, `yarn` and `pnpm`; for any other command it says that it tried none.
 
-When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that" or "don't use X for now", and for prompts relayed by another agent.
+When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
 
 ## From cluster to proposal
 

@@ -76,6 +76,8 @@ fn a_drafted_trigger_needs_the_subcommand_in_its_place() {
             "kubectl delete pod",
             &[
                 "kubectl -n prod delete pod",
+                "kubectl -n \"$NS\" delete pod",
+                "kubectl -l app=web delete pod",
                 "kubectl --context=a delete pod",
             ],
             &["kubectl get delete"],
