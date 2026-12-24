@@ -101,6 +101,16 @@ fn update_says_how_many_findings_it_allowed_and_where() {
     );
     let one_more = stdout(&repo.run(&["baseline", "update"], &[]));
     assert!(one_more.contains("allowed 1 finding(s)"), "{one_more}");
+
+    let file = ".oncebitten/baseline.json";
+    let mut old = read_baseline(&repo);
+    for entry in old["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("count");
+    }
+    repo.write(file, &old.to_string());
+    let uncounted = stdout(&repo.run(&["baseline", "update"], &[]));
+    assert!(uncounted.contains("src/b.py: 2 ("), "{uncounted}");
+    assert!(uncounted.contains("without a count"), "{uncounted}");
 }
 
 #[test]

@@ -259,10 +259,10 @@ pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
             continue;
         };
         let found = entry.count.unwrap_or(1);
+        // An entry without a count is sure to cover one match only (`known.rs`).
         let before = match known.counts(&entry.rule, path).get(sha) {
             None => 0,
-            // An entry without a count let every identical match through.
-            Some(count) => count.unwrap_or(found),
+            Some(count) => count.unwrap_or(1),
         };
         if found > before {
             let (count, rules) = files.entry(path).or_default();
@@ -282,6 +282,9 @@ pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
         let rules: Vec<&str> = rules.into_iter().collect();
         let path = check::terminal_safe(path);
         text.push_str(&format!("  {path}: {count} ({})\n", rules.join(", ")));
+    }
+    if known.has_uncounted() {
+        text.push_str("the baseline before had entries without a count, so the gate may have let some of these through already\n");
     }
     text
 }
