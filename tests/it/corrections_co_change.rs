@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 use oncebitten::config::Inputs;
 use oncebitten::corrections::cli::{self, Report};
 use oncebitten::corrections::Scope;
-use oncebitten::proof::Replayed;
-use oncebitten::replay::Verdict;
 use oncebitten::reviews::Shape;
-use oncebitten::rule::Rule;
 use support::Repo;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -16,13 +13,6 @@ const LOAD: &str =
     "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).unwrap()\n}\n";
 const LOAD_FIXED: &str =
     "pub fn load(path: &str) -> String {\n    std::fs::read_to_string(path).expect(\"config file\")\n}\n";
-
-fn not_run(_: &Rule) -> Replayed {
-    Replayed {
-        verdict: Verdict::CouldNotRun("no sandbox in tests".into()),
-        written: None,
-    }
-}
 
 fn inputs(repo: &Repo) -> Inputs {
     let home = repo.root.path().join("home");
@@ -78,7 +68,7 @@ fn corrected_with_history(extra: usize) -> (Repo, String) {
 
 fn run(repo: &Repo, base: &str) -> Report {
     let scope = Scope::Range(format!("{base}..HEAD"));
-    cli::run(&inputs(repo), &scope, None, &not_run, NOW).unwrap()
+    cli::run(&inputs(repo), &scope, None, NOW).unwrap()
 }
 
 #[test]

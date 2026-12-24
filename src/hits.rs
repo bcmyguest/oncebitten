@@ -35,7 +35,7 @@ pub fn measure(inputs: &Inputs, repo: &Path, rule_dir: &Path) -> Result<Option<H
     }
 }
 
-fn summarize(findings: &[Finding]) -> HitsRow {
+pub fn summarize(findings: &[Finding]) -> HitsRow {
     let mut files: Vec<&Path> = findings.iter().filter_map(|f| f.path.as_deref()).collect();
     files.sort();
     files.dedup();

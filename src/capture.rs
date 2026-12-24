@@ -13,6 +13,7 @@ use crate::config;
 use crate::evidence::{self, Cluster};
 use crate::host::{self, Host};
 use crate::proposals::{self, Due};
+use crate::redact::redact;
 use crate::signal;
 use crate::store::{self, Store};
 
@@ -196,6 +197,8 @@ fn record<P: AsRef<str>>(
             None => relayed_only = true,
         }
     }
+    // The history holds redacted commands, so the signals must compare redacted ones.
+    event.summary = redact(&event.summary);
     let store = Store::open(db)?;
     if let Some(days) = ttl_days {
         store.expire(ts - i64::from(days) * DAY_MS)?;

@@ -16,6 +16,8 @@ pub struct ReportView {
     version: u32,
     stage: &'static str,
     range: RangeView,
+    rules_from: Option<String>,
+    rule_changes: Vec<String>,
     exit_code: i32,
     rules: Vec<RuleView>,
     proofs: Vec<ProofView>,
@@ -79,6 +81,8 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
         version: VERSION,
         stage: stage_name(stage),
         range: range(&report.range),
+        rules_from: report.rules_from.clone(),
+        rule_changes: report.changes.clone(),
         exit_code: report.exit_code(stage),
         rules: report
             .checked

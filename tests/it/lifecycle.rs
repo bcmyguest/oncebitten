@@ -137,7 +137,7 @@ fn a_retired_rule_needs_no_proof_and_never_gates() {
     fs::remove_file(repo.rule_dir("py-utcnow").join("proof.json")).unwrap();
     let retire = repo.run(&["rules", "retire", "py-utcnow", "--reason", "r"], &[]);
     assert_eq!(code(&retire), 0, "{}", both(&retire));
-    repo.commit_all("retire");
+    repo.land_on_main("retire");
 
     let output = repo.run(&["gate", "pr", "--base", "main"], &[]);
 
@@ -177,7 +177,7 @@ fn rollback_returns_the_rule_to_proposed_and_stops_it_blocking() {
         "{}",
         both(&output)
     );
-    repo.commit_all("rollback");
+    repo.land_on_main("rollback");
     let gate = repo.run(&["gate", "pr", "--base", "main"], &[]);
     assert_eq!(code(&gate), 0, "{}", both(&gate));
 }

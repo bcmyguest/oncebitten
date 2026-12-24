@@ -69,9 +69,11 @@ if [ -n "$id" ]; then
   # The proof guarantees one thing: the rule matches its own bad fixture.
   rule=$(basename "$(dirname "$(ls .oncebitten/rules/*/rule.toml | head -1)")")
   bad=$(ls .oncebitten/rules/"$rule"/fixtures/bad.* | head -1)
-  base=$(git rev-parse HEAD)
   oncebitten rules sync >/dev/null
   git add -A && commit accepted
+  base=$(git rev-parse HEAD)
+  echo "# touched" >> src/app.py
+  git add -A && commit touch
   oncebitten gate pr --base "$base" && ok "gate passes existing code" || ko "gate passes existing code"
   cp "$bad" "src/new_case.${bad##*.}"
   git add -A && commit new

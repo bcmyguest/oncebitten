@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, bail, Context, Result};
 use include_dir::{include_dir, Dir};
 
-use crate::config::{self, Inputs, Platform, Source};
+use crate::config::{self, Config, Inputs, Platform, Source};
 use crate::lockfile::{self, LockedSource, Lockfile};
 use crate::registry::{resolve_with, Layer, Layers, Resolved};
 use crate::rule::Status;
@@ -131,6 +131,13 @@ pub fn is_shipped_example(id: &str) -> bool {
         .any(|dir| dir.path() == std::path::Path::new(id))
 }
 
+/// A file of a shipped example, such as its `check.yml`.
+pub fn example_text(id: &str, name: &str) -> Option<&'static str> {
+    EXAMPLES
+        .get_file(std::path::Path::new(id).join(name))?
+        .contents_utf8()
+}
+
 pub fn load(inputs: &Inputs, ci: bool) -> Result<Vec<Resolved>, Failure> {
     load_with(inputs, ci, false).map(|(rules, _)| rules)
 }
@@ -141,6 +148,35 @@ pub fn load_skipping_broken(
     inputs: &Inputs,
 ) -> Result<(Vec<Resolved>, Vec<anyhow::Error>), Failure> {
     load_with(inputs, false, true)
+}
+
+/// Loads the shared rules of a commit written to `project`, with each source at
+/// the directory `sources` names. `root` is the sources root. No local layer.
+pub fn load_exported(
+    config: &Config,
+    project: &Path,
+    sources: Vec<(String, PathBuf)>,
+    root: &Path,
+) -> Result<Vec<Resolved>, Failure> {
+    let rules = project.join(PROJECT_DIR).join(PROJECT_RULES);
+    let layers = Layers {
+        local: None,
+        project: rules.is_dir().then_some(rules),
+        sources,
+        examples: examples_dir(root, &config.rules.use_examples).map_err(Failure::CouldNotRun)?,
+    };
+    let (mut rules, _) = resolve_with(&layers, None, false).map_err(Failure::Invalid)?;
+    activate_examples(&mut rules);
+    Ok(rules)
+}
+
+/// Listing a shipped example in the config is what approves it.
+fn activate_examples(rules: &mut [Resolved]) {
+    for resolved in rules {
+        if resolved.layer == Layer::Example {
+            resolved.rule.status = Status::Active;
+        }
+    }
 }
 
 fn load_with(
@@ -194,11 +230,7 @@ fn load_with(
     let main_local = (!ci && main != repo).then_some(main_local.as_path());
     let (mut rules, mut skipped) =
         resolve_with(&layers, main_local, skip_broken).map_err(Failure::Invalid)?;
-    for resolved in &mut rules {
-        if resolved.layer == Layer::Example {
-            resolved.rule.status = Status::Active;
-        }
-    }
+    activate_examples(&mut rules);
     skipped.extend(loaded.skipped.into_iter().map(anyhow::Error::msg));
     Ok((rules, skipped))
 }

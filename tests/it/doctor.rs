@@ -165,6 +165,17 @@ mod cli {
     }
 
     #[test]
+    fn a_hook_that_runs_the_gate_itself_needs_no_runner() {
+        let repo = healthy();
+        fs::remove_file(repo.root.path().join("bin/pre-commit")).unwrap();
+        super::support::write_script(&push_hook(&repo), "exec oncebitten gate pre-push");
+
+        let out = stdout(&doctor(&repo));
+
+        assert!(line(&out, "pre-commit").contains("not needed"), "{out}");
+    }
+
+    #[test]
     fn the_hook_prek_installs_counts() {
         let repo = healthy();
         super::support::write_script(
@@ -758,6 +769,24 @@ mod cli {
 
         assert_eq!(code(&output), 1, "{}", both(&output));
         assert!(line(&stdout(&output), "evidence store").starts_with("fail"));
+    }
+
+    #[test]
+    fn a_store_other_accounts_can_read_warns() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = healthy();
+        let db = repo.root.path().join("data/oncebitten/events.db");
+        drop(oncebitten::store::Store::open(&db).unwrap());
+        assert!(line(&stdout(&doctor(&repo)), "evidence store").starts_with("ok"));
+
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let out = stdout(&doctor(&repo));
+        let store = line(&out, "evidence store");
+        assert!(
+            store.starts_with("warn") && store.contains("chmod 600"),
+            "{store}"
+        );
     }
 
     fn has_line(output: &str, check: &str) -> bool {

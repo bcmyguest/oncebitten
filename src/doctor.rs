@@ -194,7 +194,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
         .as_ref()
         .map_or_else(Runtime::default, |l| l.config.sandbox.runtime);
     let repo = config::repo_root(&inputs.cwd);
-    lines.push(pre_commit());
+    lines.push(pre_commit(inputs, repo.as_deref()));
     match &repo {
         Some(repo) => {
             lines.push(pre_commit_config(repo));
@@ -232,8 +232,9 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     lines
 }
 
-/// The hook runner: pre-commit, else prek, else uvx, which runs either.
-fn pre_commit() -> Line {
+/// The hook runner: pre-commit, else prek, else uvx, which runs either. A git
+/// hook that calls the gate itself needs none.
+fn pre_commit(inputs: &Inputs, repo: Option<&Path>) -> Line {
     let pre_commit = match runner_version(PRE_COMMIT, MIN_PRE_COMMIT, "the pre-push stage name") {
         Ok(version) => return ok(PRE_COMMIT, format!("version {version}")),
         Err(problem) => problem,
@@ -247,6 +248,11 @@ fn pre_commit() -> Line {
             PRE_COMMIT,
             "uvx on PATH; the hook runs as uvx prek or uvx pre-commit",
         );
+    }
+    if let Some(Ok(PushStep::Present(hook))) = repo.map(|repo| setup::plan_push(inputs, repo)) {
+        if setup::calls_gate(&hook) {
+            return ok(PRE_COMMIT, "not needed: the git hook runs the gate itself");
+        }
     }
     fail(
         PRE_COMMIT,
@@ -321,9 +327,11 @@ fn git_push_hook(inputs: &Inputs, repo: &Path) -> Line {
             format!("{} runs prek, pre-commit or the gate", path.display()),
         ),
         Ok(PushStep::Run(command)) => warn(check, setup::PUSH_UNCHECKED, command.join(" ")),
-        Ok(PushStep::Manual(command) | PushStep::Failed(command)) => {
-            warn(check, setup::PUSH_UNCHECKED, command)
+        Ok(PushStep::Write { .. }) => warn(check, setup::PUSH_UNCHECKED, "oncebitten setup"),
+        Ok(PushStep::Manual(hook)) => {
+            warn(check, setup::PUSH_UNCHECKED, setup::push_by_hand(&hook))
         }
+        Ok(PushStep::Failed(command)) => warn(check, setup::PUSH_UNCHECKED, command),
         Err(error) => warn(check, format!("{error:#}"), "run oncebitten doctor again"),
     }
 }
@@ -873,6 +881,11 @@ fn evidence_store(inputs: &Inputs) -> Line {
     };
     let shown = path.display();
     match store::probe(&path) {
+        Ok(Probe::Current | Probe::Older(_)) if store::readable_by_others(&path) => warn(
+            check,
+            format!("other accounts can read {shown}"),
+            format!("the next capture makes it private; if this stays, chmod 600 {shown}"),
+        ),
         Ok(Probe::Current) => ok(check, format!("opens: {shown}")),
         Ok(Probe::Missing) => ok(check, format!("empty; the first capture creates {shown}")),
         Ok(Probe::Older(version)) => ok(
