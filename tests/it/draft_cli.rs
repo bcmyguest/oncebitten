@@ -205,6 +205,18 @@ fn a_rejected_draft_needs_a_new_name() {
 }
 
 #[test]
+fn a_draft_is_no_duplicate_of_an_unrelated_decided_one() {
+    let repo = Repo::new();
+    let first = proposal(&repo.run(&CODE, &[]));
+    let rejected = repo.run(&["proposals", "reject", &first, "--reason", "no"], &[]);
+    assert_eq!(code(&rejected), 0, "{}", both(&rejected));
+    let second = repo.run(&COMMAND, &[]);
+    assert_eq!(code(&second), 0, "{}", both(&second));
+    let listed = stdout(&repo.run(&["proposals", "list"], &[]));
+    assert!(!listed.contains("possible duplicate"), "{listed}");
+}
+
+#[test]
 fn every_supported_language_drafts() {
     let repo = Repo::new();
     for (lang, file) in [

@@ -435,6 +435,17 @@ fn empty_env_variable_counts_as_unset() {
 }
 
 #[test]
+fn the_installers_variables_are_not_unknown() {
+    let sandbox = Sandbox::new();
+    let loaded = load(&sandbox.inputs(&[
+        ("ONCEBITTEN_RELEASE_URL", "https://mirror.invalid"),
+        ("ONCEBITTEN_INSTALL_DIR", "/opt/bin"),
+    ]))
+    .unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+#[test]
 fn unknown_env_variable_loads_with_a_warning() {
     let sandbox = Sandbox::new();
     let loaded = load(&sandbox.inputs(&[("ONCEBITTEN_TRIAGE_DEFUALT", "pi:default")])).unwrap();

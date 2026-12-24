@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.s
 oncebitten setup
 ```
 
+If the installer says that it is not on your `PATH`, run the line it prints before `oncebitten setup`.
+
 `setup` shows its plan and asks once before it writes. It installs the hooks of the agents it finds and a pre-push check, then lists what a few starter rules find in your code and gives one next step.
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
@@ -71,7 +73,7 @@ The hit that was already there does not block you. To write a rule without an ag
 - `draft` handles code patterns in Python, Rust, JavaScript and TypeScript, and shell commands. Rules built on a linter or on "changed A without B" are [written by hand](docs/rules.md).
 - A command rule stops the command before it runs; one that oncebitten drafts in the background only reminds the agent, unless you accept it with `--deny`. A code rule made with `oncebitten draft` tells the agent right after the edit, except in Cursor and opencode, and the push is refused. A code rule that oncebitten drafts in the background only warns until you run [`oncebitten rules promote <id>`](docs/lifecycle.md#warnings). What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
 - `git push --no-verify` skips the local check. The [CI gate](docs/gate.md) does not depend on it.
-- A new rule works on your machine only. `oncebitten proposals deliver <id>` opens a pull request to share it.
+- A new rule works on your machine only. `oncebitten proposals deliver <id> --to pr` commits it to your current branch, to share it.
 - Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, in at most 10 runs a day. Only a day's [first 3 failed runs](docs/triage.md#daily-budget) do not count. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
 
 ## More

@@ -955,6 +955,56 @@ mod cli {
     }
 
     #[test]
+    fn the_hook_setup_wrote_names_an_older_binary_found_first_and_replaces_it() {
+        let repo = sandbox();
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        let hook = repo.project().join(".git/hooks/pre-push");
+        let old = repo.root.path().join("bob's old");
+        fs::create_dir(&old).unwrap();
+        // What 0.8.3 does: it has the gate, but no --git-hook.
+        super::support::write_script(
+            &old.join("oncebitten"),
+            "case \"$*\" in --version) echo oncebitten 0.8.3 ;; *--git-hook*) exit 2 ;; esac",
+        );
+        let sh = |path: &Path, args: &[&str]| {
+            std::process::Command::new("sh")
+                .args(args)
+                .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
+                .current_dir(repo.project())
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let refused = sh(&old, &[hook.to_str().unwrap(), "origin"]);
+        assert_eq!(code(&refused), 1, "{}", both(&refused));
+        let said = both(&refused);
+        let named = format!(
+            "{} is oncebitten 0.8.3, and this hook needs {} or later",
+            old.join("oncebitten").display(),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(said.contains(&named), "{said}");
+        assert!(!said.contains("no longer installed"), "{said}");
+
+        // The printed command, with a stand-in for the download.
+        fake(
+            repo.root.path(),
+            "curl",
+            "echo 'printf %s \"$ONCEBITTEN_INSTALL_DIR\"'",
+        );
+        let fix = &said[said.find("run: ").expect("a command") + 5..];
+        let ran = sh(&bin(repo.root.path()), &["-c", fix.trim()]);
+        assert_eq!(stdout(&ran), old.to_str().unwrap(), "{said}{}", both(&ran));
+
+        super::support::write_script(&old.join("oncebitten"), "node old.js; exit 2");
+        let npm = both(&sh(&old, &[hook.to_str().unwrap(), "origin"]));
+        assert!(
+            npm.contains("run: npm install -g oncebitten@latest"),
+            "{npm}"
+        );
+    }
+
+    #[test]
     fn the_pre_commit_hook_names_the_file_to_edit_when_the_binary_is_gone() {
         let repo = sandbox();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/git/pre-push.sh");

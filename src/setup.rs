@@ -48,6 +48,8 @@ const PREK_KEY: &str = "prek.managedHook";
 const OWN_HOOK_LINE: &str = "# Written by `oncebitten setup`: checks what this push sends.";
 /// The line of that hook that names the binary, up to its path.
 const OWN_HOOK_EXE: &str = "exe='";
+/// Where the install scripts are, up to the extension.
+const INSTALLER: &str = "https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install";
 /// What a refused push says when the binary is gone.
 const GONE: &str = "push refused: oncebitten is no longer installed, so nothing checked this push. Install it again: https://oncebitten.dev/docs/install/";
 
@@ -573,18 +575,35 @@ pub fn plan_push(inputs: &Inputs, root: &Path) -> Result<PushStep> {
 }
 
 /// A git hook that runs the `oncebitten` on `PATH`, else the one that wrote it.
+/// It refuses the push when that binary does not know `--git-hook`.
 fn push_script(exe: &Path) -> String {
     let exe = exe.display().to_string().replace('\\', "/");
     let exe = exe.replace('\'', r"'\''");
+    let needs = env!("CARGO_PKG_VERSION");
     format!(
         "#!/bin/sh\n\
          {OWN_HOOK_LINE} Delete this file to stop it.\n\
-         {OWN_HOOK_EXE}{exe}'\n\
-         command -v oncebitten >/dev/null 2>&1 && exec oncebitten {GATE_ARGS} --git-hook \"$1\"\n\
-         [ -x \"$exe\" ] && exec \"$exe\" {GATE_ARGS} --git-hook \"$1\"\n\
-         echo '{GONE}' >&2\n\
-         hook=$(cd \"$(dirname \"$0\")\" && {{ pwd -W 2>/dev/null || pwd; }} | sed \"s/'/'\\\\\\\\''/g\")\n\
-         echo \"To push without the check, remove this hook: rm '$hook/pre-push'\" >&2\n\
+         {OWN_HOOK_EXE}{exe}' needs='{needs}'\n\
+         say() {{ printf '%s\\n' \"$*\" >&2; }}\n\
+         folder() {{ (CDPATH= cd \"$(dirname \"$1\")\" && {{ pwd -W 2>/dev/null || pwd; }}); }}\n\
+         quoted() {{ folder \"$1\" | sed \"s/'/$2/g\"; }}\n\
+         found=$(command -v oncebitten) || found=$exe\n\
+         if [ -x \"$found\" ]; then\n\
+         \x20   \"$found\" {GATE_ARGS} --git-hook \"$1\" --help >/dev/null 2>&1 && exec \"$found\" {GATE_ARGS} --git-hook \"$1\"\n\
+         \x20   version=$(\"$found\" --version 2>/dev/null)\n\
+         \x20   say \"push refused: $(folder \"$found\")/$(basename \"$found\") is ${{version:-an oncebitten that does not start}}, and this hook needs $needs or later, so nothing checked this push.\"\n\
+         \x20   if [ \"$(head -c 2 \"$found\")\" = '#!' ] && grep -q node \"$found\"; then\n\
+         \x20       say \"To replace it, run: npm install -g oncebitten@latest\"\n\
+         \x20       exit 1\n\
+         \x20   fi\n\
+         \x20   case \"$(uname -s)\" in\n\
+         \x20       MINGW* | MSYS* | CYGWIN*) say \"To replace it, run in PowerShell: \\$env:ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"''\")'; irm {INSTALLER}.ps1 | iex\" ;;\n\
+         \x20       *) say \"To replace it, run: curl -fsSL {INSTALLER}.sh | ONCEBITTEN_INSTALL_DIR='$(quoted \"$found\" \"'\\\\\\\\''\")' sh\" ;;\n\
+         \x20   esac\n\
+         \x20   exit 1\n\
+         fi\n\
+         say '{GONE}'\n\
+         say \"To push without the check, remove this hook: rm '$(quoted \"$0\" \"'\\\\\\\\''\")/pre-push'\"\n\
          exit 1\n"
     )
 }

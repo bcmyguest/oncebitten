@@ -44,7 +44,7 @@ Show the user what the command printed: the sentence, both examples, and what it
 
 Never set `status = "active"` yourself or answer for the user.
 
-Done when the rule is active, or rejected. It lives in `.oncebitten/rules.local/`, on this machine only. To share it with the team, offer `oncebitten proposals deliver <id>`, which opens a pull request.
+Done when the rule is active, or rejected. It lives in `.oncebitten/rules.local/`, on this machine only. To share it with the team, offer `oncebitten proposals deliver <id> --to pr`, which commits it to the current branch.
 
 ## Write it by hand
 
