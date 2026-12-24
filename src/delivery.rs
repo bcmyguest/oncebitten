@@ -22,6 +22,11 @@ use crate::sources;
 use crate::store::{DeliveryRow, HitsRow, Kind, State, Store};
 
 const BRANCH_PREFIX: &str = "oncebitten/propose-";
+/// How many earlier commits the preview lists.
+const EARLIER_SHOWN: usize = 50;
+/// The push remote, the ref its push setting names, the tracking ref, and the upstream remote.
+const PUSH_FIELDS: &str =
+    "--format=%(push:remotename)%09%(push:remoteref)%09%(push)%09%(upstream:remotename)";
 const REMEDY: &str = "replace it with a placeholder such as `<token>` and deliver again";
 const WRITABLE_KEY: &str = "rules.sources[].writable";
 
@@ -119,6 +124,10 @@ pub fn deliver(
     let committed = match chosen {
         Chosen::Pr(pr_url) => {
             let branch = current_branch(inputs, &repo)?;
+            let push_to = push_target(inputs, &repo, &branch)?;
+            if push.is_some() && push_to.is_none() {
+                bail!("git has no push target for branch `{branch}`; set one with `git push --set-upstream`, or run without --push");
+            }
             let moved = promote_local_rule(store, inputs, id, &rule.id, &repo, &dir)?;
             let result = match &moved {
                 Some(promoted) => commit_promoted(inputs, &repo, promoted, &message),
@@ -145,6 +154,7 @@ pub fn deliver(
                 commit,
                 workdir: repo.clone(),
                 branch,
+                push_to,
                 source_rev: None,
                 pr_url,
             }
@@ -183,7 +193,10 @@ pub fn deliver(
             committed.branch
         ));
     } else if push.is_some() {
-        delivered.push_hint = Some(format!("git -C {workdir} push"));
+        if let Some(to) = &committed.push_to {
+            let args = to.args(&committed.commit).join(" ");
+            delivered.push_hint = Some(format!("git -C {workdir} {}", redact(&args)));
+        }
     }
     Ok(delivered)
 }
@@ -466,9 +479,33 @@ struct Committed {
     /// The working tree the commit is in.
     workdir: PathBuf,
     branch: String,
+    /// Where a push sends it; none when git has no target for the branch.
+    push_to: Option<PushTo>,
     /// The source's configured `rev`, the PR base when origin names no default.
     source_rev: Option<String>,
     pr_url: Option<String>,
+}
+
+/// Where a push sends a commit.
+struct PushTo {
+    /// The remote's name, or its URL when git is set to push to one.
+    remote: String,
+    /// The full name of the ref the push updates.
+    target: String,
+}
+
+impl PushTo {
+    /// The arguments that send `commit` to this ref and nothing else, whatever
+    /// git's push settings are.
+    fn args(&self, commit: &str) -> Vec<String> {
+        vec![
+            "push".to_owned(),
+            "--no-follow-tags".to_owned(),
+            "--recurse-submodules=no".to_owned(),
+            self.remote.clone(),
+            format!("{commit}:{}", self.target),
+        ]
+    }
 }
 
 /// Replays a rule whose proof is missing or stale and states the outcome.
@@ -578,6 +615,25 @@ fn current_branch(inputs: &Inputs, repo: &Path) -> Result<String> {
     Ok(branch)
 }
 
+/// Where git's settings push `branch`, or none when they name no single ref.
+fn push_target(inputs: &Inputs, repo: &Path, branch: &str) -> Result<Option<PushTo>> {
+    let full = format!("refs/heads/{branch}");
+    let fields = sources::git(&inputs.vars, repo, &["for-each-ref", PUSH_FIELDS, &full])?;
+    let mut fields = fields.split('\t');
+    let mut field = || fields.next().unwrap_or_default().to_owned();
+    let (remote, mapped, tracking, upstream) = (field(), field(), field(), field());
+    let target = if !mapped.is_empty() {
+        mapped
+    } else if let Some(name) = tracking.strip_prefix(&format!("refs/remotes/{remote}/")) {
+        format!("refs/heads/{name}")
+    } else if remote != upstream {
+        full
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(PushTo { remote, target }))
+}
+
 /// Copies the rule into the writable source's clone on a new branch and
 /// commits it there. The clone stays on that branch until the next
 /// `oncebitten rules sync`.
@@ -620,6 +676,10 @@ fn commit_to_rules_repo(
         target: Target::RulesRepo,
         commit,
         workdir: clone,
+        push_to: Some(PushTo {
+            remote: "origin".to_owned(),
+            target: format!("refs/heads/{branch}"),
+        }),
         branch,
         source_rev: source.rev.clone(),
         pr_url: None,
@@ -636,15 +696,13 @@ fn publish(
     forge_for: ForgeFor,
 ) -> Result<Option<String>> {
     let dir = &committed.workdir;
+    let to = committed.push_to.as_ref().context("no push target")?;
+    let args = to.args(&committed.commit);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    sources::git(&inputs.vars, dir, &args)?;
     let Some(request) = request else {
-        sources::git(&inputs.vars, dir, &["push"])?;
         return Ok(None);
     };
-    sources::git(
-        &inputs.vars,
-        dir,
-        &["push", "--set-upstream", "origin", &committed.branch],
-    )?;
     let kind = forge::select(config.forge, forge::origin_url(dir)?.as_deref())?;
     Ok(Some(forge_for(kind, dir).open(request)?.url))
 }
@@ -665,23 +723,24 @@ fn new_pr(inputs: &Inputs, committed: &Committed, message: &Message) -> Result<N
 fn preview(inputs: &Inputs, committed: &Committed, request: Option<&NewPr>) -> Result<String> {
     let git = |args: &[&str]| sources::git(&inputs.vars, &committed.workdir, args);
     let commit = committed.commit.as_str();
-    // A rules-repo push names origin and its branch; a plain `git push` follows git's settings.
-    let configured = |field: &str| {
-        let format = format!("--format=%({field})");
-        let branch = format!("refs/heads/{}", committed.branch);
-        git(&["for-each-ref", &format, &branch])
-            .ok()
-            .filter(|value| request.is_none() && !value.is_empty())
-    };
-    let remote = configured("push:remotename").unwrap_or_else(|| "origin".to_owned());
-    let target = configured("push:remoteref").unwrap_or_else(|| committed.branch.clone());
-    let url = git(&["remote", "get-url", "--push", &remote]).unwrap_or(remote);
-    let mut out = format!(
-        "a push from {} sends this to {} (branch {}):\n",
-        committed.workdir.display(),
-        redact(&url),
-        target.strip_prefix("refs/heads/").unwrap_or(&target)
-    );
+    let mut out = format!("a push from {} sends this", committed.workdir.display());
+    let mut unsent = vec!["log", "--format=%h %s"];
+    let on_remote;
+    if let Some(to) = &committed.push_to {
+        let urls = git(&["remote", "get-url", "--push", "--all", &to.remote])
+            .unwrap_or_else(|_| to.remote.clone());
+        let urls = redact(&urls).lines().collect::<Vec<_>>().join(" and ");
+        let target = to.target.strip_prefix("refs/heads/").unwrap_or(&to.target);
+        out.push_str(&format!(" to {urls} (branch {target})"));
+        on_remote = format!("--remotes={}", to.remote);
+    } else {
+        out.push_str(&format!(
+            "; git has no push target for branch {}",
+            committed.branch
+        ));
+        on_remote = "--remotes".to_owned();
+    }
+    out.push_str(":\n");
     if let Some(pr) = request {
         out.push_str(&format!(
             "\npull request into {}\ntitle: {}\n{}",
@@ -689,7 +748,10 @@ fn preview(inputs: &Inputs, committed: &Committed, request: Option<&NewPr>) -> R
         ));
     }
     let shown = git(&[
+        "--no-replace-objects",
         "show",
+        "--no-mailmap",
+        "--no-renames",
         "--format=fuller",
         "--text",
         "--no-color",
@@ -699,13 +761,19 @@ fn preview(inputs: &Inputs, committed: &Committed, request: Option<&NewPr>) -> R
     ])?;
     out.push_str(&format!("\n{shown}\n"));
     let parent = format!("{commit}^");
-    let earlier = git(&["log", "--format=%h %s", &format!("@{{push}}..{parent}")])
-        .or_else(|_| git(&["log", "--format=%h %s", &parent, "--not", "--remotes"]))
-        .unwrap_or_default();
+    unsent.extend([parent.as_str(), "--not", &on_remote]);
+    let earlier = git(&unsent)?;
     if !earlier.is_empty() {
-        out.push_str(&format!(
-            "\nearlier commits of this branch that go with it, not checked for secrets:\n{earlier}\n"
-        ));
+        out.push_str(
+            "\nearlier commits of this branch that go with it, not checked for secrets:\n",
+        );
+        for line in earlier.lines().take(EARLIER_SHOWN) {
+            out.push_str(&format!("{line}\n"));
+        }
+        let more = earlier.lines().count().saturating_sub(EARLIER_SHOWN);
+        if more > 0 {
+            out.push_str(&format!("and {more} more\n"));
+        }
     }
     Ok(plain(&out))
 }

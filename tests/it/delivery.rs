@@ -1024,9 +1024,84 @@ fn a_push_shows_everything_it_sends_and_a_no_sends_nothing() {
         assert!(shown.contains(expected), "no {expected:?} in:\n{shown}");
     }
     assert!(!done.pushed);
-    assert!(done.push_hint.unwrap().ends_with(" push"));
+    let exact = format!("fork {}:refs/heads/main", done.commit);
+    assert!(done.push_hint.unwrap().ends_with(&exact));
     let origin = world.root.path().join("origin.git");
     assert_eq!(world.git(&origin, &["log", "main", "--format=%s"]), "init");
+}
+
+#[test]
+fn a_push_sends_only_the_commit_it_showed_and_names_every_address() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    let root = world.root.path();
+    world.git(root, &["init", "-q", "--bare", "mirror.git"]);
+    world.git(&repo, &["branch", "unrelated"]);
+    world.git(&repo, &["tag", "-a", "-m", "private note", "v1"]);
+    let all = "refs/heads/*:refs/heads/*";
+    let origin = root.join("origin.git");
+    let mirror = root.join("mirror.git");
+    let urls = [&origin, &mirror].map(|dir| dir.display().to_string());
+    world.git(&repo, &["config", "remote.origin.push", all]);
+    world.git(&repo, &["config", "push.followTags", "true"]);
+    for url in &urls {
+        world.git(&repo, &["config", "--add", "remote.origin.pushurl", url]);
+    }
+    let shown = RefCell::new(String::new());
+    let agree: delivery::Ask = &|preview| {
+        shown.replace(preview.to_owned());
+        Ok(true)
+    };
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver_asking(&cluster.id, Some(Target::Pr), Some(agree), &never, &fake)
+        .unwrap();
+
+    let shown = shown.into_inner();
+    let named = format!("{} (branch main)", urls.join(" and "));
+    assert!(shown.contains(&named), "no {named:?} in:\n{shown}");
+    for remote in [&origin, &mirror] {
+        let refs = ["for-each-ref", "--format=%(refname) %(objectname)"];
+        let expected = format!("refs/heads/main {}", done.commit);
+        assert_eq!(world.git(remote, &refs), expected);
+    }
+}
+
+#[test]
+fn a_push_names_an_upstream_branch_with_another_name() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["push", "-q", "-u", "origin", "main:trunk"]);
+    world.git(&repo, &["config", "push.default", "upstream"]);
+    let fake = FakeForge::new("gh");
+
+    let done = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap();
+
+    assert!(done.preview.contains("(branch trunk)"), "{}", done.preview);
+    let origin = world.root.path().join("origin.git");
+    assert_eq!(world.git(&origin, &["rev-parse", "trunk"]), done.commit);
+}
+
+#[test]
+fn a_push_without_a_target_stops_before_the_commit() {
+    let world = World::new(true);
+    let cluster = world.propose();
+    let repo = world.repo();
+    world.git(&repo, &["branch", "--unset-upstream"]);
+    world.git(&repo, &["remote", "rename", "origin", "elsewhere"]);
+    let fake = FakeForge::new("gh");
+
+    let error = world
+        .deliver(&cluster.id, Some(Target::Pr), true, &never, &fake)
+        .unwrap_err();
+
+    assert!(format!("{error:#}").contains("no push target"), "{error:#}");
+    assert_eq!(world.git(&repo, &["log", "--format=%s"]), "init");
 }
 
 #[test]
