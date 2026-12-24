@@ -256,7 +256,7 @@ Run it in each repository you set up, then remove the package, then for npm the 
 | Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. Deletes a settings file of Claude Code, Codex or Cursor when `setup` created it (0.10.0 and older did not record that) and nothing else is in it. |
 | Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
 | Stays | Your rules and every other setting in `.oncebitten/`, your user config, and the recorded prompts and tool outcomes. It prints where they are. |
-| Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine. |
+| Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, the notes on [shell commands](lsp.md#shell-commands), and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine. |
 
 It ends with what is left and the command for each part. When git tracks files in `.oncebitten/`, it says that the folder belongs to the team and prints no command for it:
 
