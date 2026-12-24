@@ -6,6 +6,7 @@ use anyhow::{bail, Context, Result};
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
+use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
@@ -601,7 +602,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
         );
     }
     let needs_proof = crate::gate::needs_proof(&rule.check);
-    match proof::validity_under(&rule, None, runtime) {
+    match proof::validity_under(&rule, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
         Validity::Missing => {
@@ -630,8 +631,7 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     std::fs::write(&rule.file, &flipped)
         .with_context(|| format!("writing {}", rule.file.display()))?;
     let check = rule::load_rule(&dir).map(|active| {
-        let proven =
-            !needs_proof || proof::validity_under(&active, None, runtime) == Validity::Valid;
+        let proven = !needs_proof || proof::validity_under(&active, runtime) == Validity::Valid;
         (active.status, proven)
     });
     if !matches!(check, Ok((Status::Active, true))) {
@@ -773,13 +773,17 @@ pub fn queued_in(key: &str, repo: &Path) -> bool {
     key == repo_key(repo) || key == repo_key(&config::main_repo(repo))
 }
 
-/// The rule proposals waiting in `repo`, oldest first. Findings do not count.
+/// The rule proposals waiting for a person in `repo`, oldest first. Findings and
+/// held drafts do not count.
 pub fn waiting(store: &Store, repo: &Path) -> Result<Vec<ProposalRow>> {
-    let mut rows = store.proposals()?;
-    rows.retain(|row| {
-        row.kind == Kind::Proposal && row.state == State::Waiting && queued_in(&row.repo, repo)
-    });
-    Ok(rows)
+    let mut out = Vec::new();
+    for row in store.proposals()? {
+        let waits = row.kind == Kind::Proposal && row.state == State::Waiting;
+        if waits && queued_in(&row.repo, repo) && held::reason(store, &row)?.is_none() {
+            out.push(row);
+        }
+    }
+    Ok(out)
 }
 
 /// `waiting` for the repository holding `inputs.cwd`. Empty outside a

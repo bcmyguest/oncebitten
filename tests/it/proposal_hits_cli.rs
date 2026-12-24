@@ -14,7 +14,7 @@ use oncebitten::store::{NewEvent, Store};
 use oncebitten::triage::verdict;
 use support::{both, code, stdout, Repo};
 
-const ANSWER: &str = r#"{"repeatable":true,"user_correction":false,"root_cause":"utcnow drift","proposed_fix_kind":"lint","generality":"project","draft":{"id":"py-no-utcnow","description":"use datetime.now(timezone.utc)","mode":"block","engine":"ast-grep","language":"python","check":"id: py-no-utcnow\nlanguage: python\nrule:\n  pattern: datetime.utcnow()\nmessage: use datetime.now(timezone.utc)\nseverity: error\n","command":null,"fired_exit_codes":null,"fired_output_contains":null,"when_changed":null,"require_changed":null,"bad":{"name":"bad.py","content":"datetime.utcnow()\n"},"fixed":{"name":"fixed.py","content":"datetime.now(timezone.utc)\n"},"corpus":[],"rationale":"utcnow is deprecated"}}"#;
+const ANSWER: &str = r#"{"repeatable":true,"user_correction":false,"root_cause":"utcnow drift","proposed_fix_kind":"lint","generality":"project","draft":{"id":"py-no-utcnow","description":"use datetime.now(timezone.utc)","mode":"block","engine":"ast-grep","language":"python","check":"id: py-no-utcnow\nlanguage: python\nrule:\n  pattern: datetime.utcnow()\nmessage: use datetime.now(timezone.utc)\nseverity: error\n","command":null,"fired_exit_codes":null,"fired_output_contains":null,"when_changed":null,"require_changed":null,"bad":{"name":"bad.py","content":"datetime.utcnow()\n"},"fixed":{"name":"fixed.py","content":"datetime.now(timezone.utc)\n"},"corpus":[{"name":"clean.py","content":"datetime.now(timezone.utc)\n"}],"rationale":"utcnow is deprecated"}}"#;
 
 fn db(repo: &Repo) -> PathBuf {
     repo.root

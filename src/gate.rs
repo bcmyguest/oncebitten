@@ -460,7 +460,7 @@ fn strictest(own: Runtime, base: Option<Runtime>) -> Runtime {
 /// `proof.json` is text anybody can write, so this reruns the fixtures: a steer
 /// rule's with the matcher, any other's with the checker in this process.
 pub fn proof_validity(rule: &Rule, runtime: Runtime) -> Validity {
-    let validity = proof::validity_under(rule, proof::local_checker(rule).as_deref(), runtime);
+    let validity = proof::validity_under(rule, runtime);
     if validity != Validity::Valid {
         return validity;
     }

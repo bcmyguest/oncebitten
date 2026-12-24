@@ -463,6 +463,8 @@ fn held(repo: &Repo, session: &str) -> Vec<String> {
 
 fn queue(repo: &Repo, cluster: &str, kind: Kind, state: State) {
     let store = Store::open(&db(repo)).unwrap();
+    let dir = repo.root.path().join("drafts").join(cluster);
+    std::fs::create_dir_all(&dir).unwrap();
     let row = ProposalRow {
         cluster: cluster.to_owned(),
         ts: 1,
@@ -470,7 +472,7 @@ fn queue(repo: &Repo, cluster: &str, kind: Kind, state: State) {
         kind,
         state,
         rule: None,
-        dir: None,
+        dir: Some(dir),
         proven: false,
         note: None,
         verdict: "{}".to_owned(),

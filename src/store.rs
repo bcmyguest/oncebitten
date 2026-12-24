@@ -19,6 +19,9 @@ use crate::triage::host::CLAUDE_ERROR;
 const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
 pub const SUMMARY_LIMIT: usize = 2000;
+/// The end of a failed call's error output that is kept.
+pub const ERROR_OUTPUT_LINES: usize = 20;
+pub const ERROR_OUTPUT_BYTES: usize = 2048;
 const SCHEMA_VERSION: i64 = 4;
 pub const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -496,6 +499,7 @@ impl Store {
         conn.execute_batch(REVIEW_CURSORS)?;
         conn.execute_batch(WORKTREES)?;
         conn.execute_batch(RULE_FIRES)?;
+        add_error_output_column(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -561,6 +565,50 @@ impl Store {
         }
         tx.commit()?;
         Ok(Some(id))
+    }
+
+    /// Keeps the end of a failed call's `output` with its event, without known
+    /// secrets. It leaves the store when the event expires.
+    pub fn set_error_output(&self, event_id: i64, output: &str) -> Result<()> {
+        // Redacted before the cut, which could take away the text that marks a secret.
+        let kept = last_lines(&redact(output));
+        self.conn.execute(
+            "UPDATE events SET error_output = ?1 WHERE id = ?2",
+            params![kept, event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn error_output(&self, event_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT error_output FROM events WHERE id = ?1",
+                [event_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The commands `event`'s tool ran with success later in its session, oldest first.
+    pub fn later_successes(&self, event: &StoredEvent, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT summary FROM events WHERE host = ?1 AND session_id = ?2 AND id > ?3 \
+             AND kind = ?4 AND tool = ?5 ORDER BY id LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                event.host,
+                event.session_id,
+                event.id,
+                signal::KIND_TOOL_OK,
+                event.tool,
+                limit as i64
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn session_history(
@@ -1040,6 +1088,19 @@ impl Store {
             if let Some(summary) = summary.filter(|s| !s.starts_with(PROMPT_DIGEST_PREFIX)) {
                 out.push(summary);
             }
+        }
+        Ok(out)
+    }
+
+    /// The host and commit of each event in `ids` that still exists.
+    pub fn event_origins(&self, ids: &[i64]) -> Result<Vec<(String, Option<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT host, git_head FROM events WHERE id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let origin = stmt.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)));
+            out.extend(origin.optional()?);
         }
         Ok(out)
     }
@@ -1862,6 +1923,30 @@ fn add_git_head_column(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE events ADD COLUMN git_head TEXT")?;
     }
     Ok(())
+}
+
+/// Adds `events.error_output` to databases made before it existed. The schema
+/// version stays, so an older oncebitten still opens the store.
+fn add_error_output_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(events)")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|name| name == "error_output") {
+        conn.execute_batch("ALTER TABLE events ADD COLUMN error_output TEXT")?;
+    }
+    Ok(())
+}
+
+/// The last `ERROR_OUTPUT_LINES` lines of `text`, at most `ERROR_OUTPUT_BYTES`.
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let kept = lines[lines.len().saturating_sub(ERROR_OUTPUT_LINES)..].join("\n");
+    let mut start = kept.len().saturating_sub(ERROR_OUTPUT_BYTES);
+    while !kept.is_char_boundary(start) {
+        start += 1;
+    }
+    kept[start..].to_string()
 }
 
 fn add_mark_columns(conn: &Connection) -> Result<()> {
