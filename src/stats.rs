@@ -36,6 +36,8 @@ const ROWS: [(&str, &[&str]); 5] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NotDrafted {
     pub never_run: usize,
+    pub no_repo: usize,
+    pub not_correction: usize,
     pub budget: usize,
     pub usage_limit: usize,
     pub error: usize,
@@ -84,11 +86,16 @@ impl Row {
 }
 
 impl NotDrafted {
-    /// Counts one cluster by its latest triage outcome.
-    fn count(&mut self, answered: bool, outcome: Option<&str>) {
+    /// Counts one cluster by its latest triage outcome. A cluster without a
+    /// repository never gets a run.
+    fn count(&mut self, answered: bool, outcome: Option<&str>, in_repo: bool) {
         let stop = match outcome {
             _ if answered => &mut self.no_draft,
+            None if !in_repo => &mut self.no_repo,
             None => &mut self.never_run,
+            Some(o) if o == TriageOutcome::SkippedNotCorrection.as_str() => {
+                &mut self.not_correction
+            }
             Some(o) if o == TriageOutcome::Started.as_str() => &mut self.no_answer,
             Some(o) if o == TriageOutcome::SkippedBudget.as_str() => &mut self.budget,
             Some(o)
@@ -105,6 +112,8 @@ impl NotDrafted {
     fn text(&self) -> String {
         let stops = [
             (self.never_run, "never run"),
+            (self.no_repo, "no repo recorded"),
+            (self.not_correction, "not a correction"),
             (self.budget, "budget"),
             (self.usage_limit, "usage limit"),
             (self.error, "error"),
@@ -202,7 +211,8 @@ pub fn report(store: &Store, since_days: Option<u32>, now: i64) -> Result<Report
         let decided = cluster.decision.is_some() || cluster.rejection.is_some();
         if !decided && answer != Some(Kind::Proposal) {
             let outcome = latest.get(&cluster.id).map(String::as_str);
-            row.not_drafted.count(answer.is_some(), outcome);
+            let in_repo = !cluster.repos().is_empty();
+            row.not_drafted.count(answer.is_some(), outcome, in_repo);
         }
     }
     for proposal in proposals {
