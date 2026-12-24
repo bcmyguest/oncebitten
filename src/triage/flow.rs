@@ -93,8 +93,9 @@ pub fn corrected_turns(store: &Store, cluster: &Cluster) -> Result<Vec<Turn>> {
 }
 
 /// The error output of a failure cluster's calls, and the next similar command
-/// that succeeded after each. Other classes have none.
-pub fn failed_calls(store: &Store, cluster: &Cluster) -> Result<Vec<Failure>> {
+/// that succeeded after each. Other classes have none, and without
+/// `error_output` no call shows its output.
+pub fn failed_calls(store: &Store, cluster: &Cluster, error_output: bool) -> Result<Vec<Failure>> {
     if cluster.class != CLASS_FAILURE {
         return Ok(Vec::new());
     }
@@ -114,7 +115,11 @@ pub fn failed_calls(store: &Store, cluster: &Cluster) -> Result<Vec<Failure>> {
             };
             Ok(Failure {
                 ts: event.ts,
-                error: store.error_output(event.id)?,
+                error: if error_output {
+                    store.error_output(event.id)?
+                } else {
+                    None
+                },
                 next_success,
             })
         })
@@ -163,10 +168,13 @@ pub fn ask_cluster(
     triage: &Triage,
     timeout: Duration,
 ) -> Result<Answer> {
-    ask_cluster_with_context(runner, host, agent, store, cluster, triage, "", timeout)
+    ask_cluster_with_context(
+        runner, host, agent, store, cluster, triage, "", false, timeout,
+    )
 }
 
-/// `ask_cluster` with a context block of existing rules and past rejections.
+/// `ask_cluster` with a context block of existing rules and past rejections, and
+/// with the stored error output of failed calls when `error_output` is set.
 #[allow(clippy::too_many_arguments)]
 pub fn ask_cluster_with_context(
     runner: &dyn Runner,
@@ -176,6 +184,7 @@ pub fn ask_cluster_with_context(
     cluster: &Cluster,
     triage: &Triage,
     context: &str,
+    error_output: bool,
     timeout: Duration,
 ) -> Result<Answer> {
     let code = if triage.send_code {
@@ -184,7 +193,7 @@ pub fn ask_cluster_with_context(
         Code::default()
     };
     let turns = turns_block(&corrected_turns(store, cluster)?);
-    let failures = failures_block(&failed_calls(store, cluster)?);
+    let failures = failures_block(&failed_calls(store, cluster, error_output)?);
     let answer = run_answer_full(
         runner,
         host,

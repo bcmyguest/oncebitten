@@ -216,7 +216,7 @@ fn triage_sees_the_error_and_the_next_similar_success_of_the_session() {
     let clusters = evidence::load(&store).unwrap();
     let cluster = clusters.iter().find(|c| c.class == "failure").unwrap();
 
-    let calls = failed_calls(&store, cluster).unwrap();
+    let calls = failed_calls(&store, cluster, true).unwrap();
 
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].error.as_deref(), Some("unexpected argument"));

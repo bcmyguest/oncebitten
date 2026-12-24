@@ -169,6 +169,41 @@ fn triage_cli_asks_a_host_found_by_bare_name_on_path() {
 }
 
 #[test]
+fn the_error_output_switch_also_keeps_stored_output_from_the_host() {
+    let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_OFF);
+    let host = FakeHost::new();
+    host.set_reply(REPLY);
+    let env = host.env();
+    for session in ["s1", "s2"] {
+        let payload = serde_json::json!({
+            "session_id": session,
+            "cwd": repo.project(),
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "tool_input": {"command": "make widgets"},
+            "error": "no rule to make widgets",
+        });
+        let args = ["capture", "--host", "claude"];
+        repo.run_with_stdin(&args, &env.pairs(), &payload.to_string());
+    }
+    let id = cluster_id(&repo, &env);
+    let asked = || {
+        let out = repo.run(&["triage", &id, "--host", "claude"], &env.pairs());
+        assert_eq!(code(&out), 0, "{}", both(&out));
+        host.stdin_of(host.call_count() - 1)
+    };
+
+    assert!(asked().contains("no rule to make widgets"));
+
+    let off = format!("{BACKGROUND_OFF}[capture]\nerror_output = false\n");
+    write_user_config(&repo, &off);
+    let prompt = asked();
+    assert!(prompt.contains("make widgets"), "{prompt}");
+    assert!(!prompt.contains("no rule to make widgets"), "{prompt}");
+}
+
+#[test]
 fn capture_starts_background_triage_and_queues_the_answer() {
     let repo = Repo::new();
     let host = FakeHost::new();

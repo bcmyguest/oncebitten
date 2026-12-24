@@ -816,6 +816,7 @@ struct TriageSetup {
     inputs: Inputs,
     store: Store,
     triage: config::Triage,
+    error_output: bool,
     host: config::Host,
     agent: String,
     max_per_day: u32,
@@ -833,6 +834,7 @@ fn triage_setup(host: Option<&str>) -> Result<TriageSetup> {
         inputs,
         store,
         triage: loaded.config.triage.clone(),
+        error_output: loaded.config.capture.error_output,
         host,
         agent,
         max_per_day: loaded.config.triage.max_per_day,
@@ -848,6 +850,7 @@ fn ask(setup: &TriageSetup, cluster: &Cluster, context: &str) -> Result<Answer> 
         cluster,
         &setup.triage,
         context,
+        setup.error_output,
         triage::flow::DEFAULT_TIMEOUT,
     )
 }
