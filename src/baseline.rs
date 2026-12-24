@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::check;
 use crate::config;
 use crate::engine::Finding;
 use crate::proof::text_sha256;
@@ -248,6 +249,44 @@ pub fn promote(repo: &Path, id: &str) -> Result<Option<Vec<Entry>>> {
     write(repo, &shared)?;
     write_local(repo, &local)?;
     Ok(Some(moved))
+}
+
+/// Says how many findings `current` lets through that `known` did not, and in which files.
+pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
+    let mut files: BTreeMap<&str, (usize, BTreeSet<&str>)> = BTreeMap::new();
+    for entry in &current.entries {
+        let (Some(path), Some(sha)) = (entry.path.as_deref(), entry.sha256.as_deref()) else {
+            continue;
+        };
+        let found = entry.count.unwrap_or(1);
+        // An entry without a count is sure to cover one match only (`known.rs`).
+        let before = match known.counts(&entry.rule, path).get(sha) {
+            None => 0,
+            Some(count) => count.unwrap_or(1),
+        };
+        if found > before {
+            let (count, rules) = files.entry(path).or_default();
+            *count += found - before;
+            rules.insert(&entry.rule);
+        }
+    }
+    if files.is_empty() {
+        return "allowed no finding that was not in the baseline before\n".to_owned();
+    }
+    let mut text = format!(
+        "allowed {} finding(s) in {} file(s) that no longer fail the gate:\n",
+        files.values().map(|(count, _)| count).sum::<usize>(),
+        files.len()
+    );
+    for (path, (count, rules)) in files {
+        let rules: Vec<&str> = rules.into_iter().collect();
+        let path = check::terminal_safe(path);
+        text.push_str(&format!("  {path}: {count} ({})\n", rules.join(", ")));
+    }
+    if known.has_uncounted() {
+        text.push_str("the baseline before had entries without a count, so the gate may have let some of these through already\n");
+    }
+    text
 }
 
 /// A baseline file's text as `write` lays it out.

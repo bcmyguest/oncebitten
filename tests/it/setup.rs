@@ -1262,7 +1262,7 @@ mod cli {
 
         // Both named ways work.
         repo.write(".oncebitten/config.toml", "[rules]\nuse_examples = []\n");
-        let retired = repo.run(&["rules", "retire", "lint", "--reason", "no linter"], &[]);
+        let retired = repo.run_with_yes(&["rules", "retire", "lint", "--reason", "no linter"]);
         assert_eq!(code(&retired), 0, "{}", both(&retired));
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));
@@ -1290,9 +1290,9 @@ mod cli {
             let start = line.find("exception add").unwrap();
             let args: Vec<&str> = line[start..]
                 .split(' ')
-                .map(|arg| arg.trim_matches('\''))
+                .map(|arg| arg.trim_matches(['\'', '<', '>']))
                 .collect();
-            let added = repo.run(&args, &[]);
+            let added = repo.run_with_yes(&args);
             assert_eq!(code(&added), 0, "{}", both(&added));
         }
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
@@ -1336,6 +1336,23 @@ mod cli {
             .unwrap()
     }
 
+    /// [`paste`] in Claude's shell, after a person's yes to the hook's question.
+    fn paste_with_yes(repo: &Repo, command: &str) -> Output {
+        let payload = serde_json::json!({
+            "session_id": "s",
+            "cwd": repo.project(),
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        let hook = ["steer", "--host", "claude"];
+        let asked = repo.run_with_stdin(&hook, &[], &payload.to_string());
+        let answer: serde_json::Value = serde_json::from_slice(&asked.stdout).unwrap();
+        let approved = &answer["hookSpecificOutput"]["updatedInput"]["command"];
+        paste(repo, approved.as_str().unwrap())
+    }
+
     fn after<'a>(said: &'a str, start: &str) -> &'a str {
         said.lines()
             .find_map(|line| line.split_once(start))
@@ -1376,7 +1393,7 @@ mod cli {
                 assert_eq!(code(&ran), 0, "{start}{said}{}", both(&ran));
             }
             let except = after(&said, "a person may except it: ").replace("<why>", "a test");
-            let ran = paste(&repo, &except);
+            let ran = paste_with_yes(&repo, &except);
             assert_eq!(code(&ran), 0, "{except}: {}", both(&ran));
             let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
             assert!(pushed.status.success(), "{}", both(&pushed));
@@ -1398,7 +1415,7 @@ mod cli {
         change(&repo);
         let said = both(&push(&repo, &["origin", "HEAD:refs/heads/main"]));
         let retire = after(&said, "a person may turn the rule off: ").replace("<why>", "a test");
-        let ran = paste(&repo, &retire);
+        let ran = paste_with_yes(&repo, &retire);
         assert_eq!(code(&ran), 0, "{retire}: {}", both(&ran));
 
         let source = repo.root.path().join("remote.git");
@@ -1471,7 +1488,7 @@ mod cli {
         let said = both(&refused);
         assert!(said.contains("new.py:1"), "{said}");
         let except = after(&said, "a person may except it: ").replace("<why>", "a test");
-        let ran = paste(&repo, &except);
+        let ran = paste_with_yes(&repo, &except);
         assert_eq!(code(&ran), 0, "{except}: {}", both(&ran));
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));

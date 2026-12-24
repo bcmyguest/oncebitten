@@ -382,3 +382,213 @@ fn a_reminder_that_does_not_prove_as_a_block_stays_as_it_was() {
     assert_eq!(files().0.unwrap(), rule.unwrap());
     assert_eq!(files().1.unwrap(), proof.unwrap());
 }
+
+const RETIRE: [&str; 5] = ["rules", "retire", "no-sudo", "--reason", "in my way"];
+
+/// `no-sudo` on in the local layer, which stops `sudo true`.
+fn sudo_blocked() -> Repo {
+    let repo = Repo::new();
+    repo.add_local_example("no-sudo", "active");
+    repo
+}
+
+#[test]
+fn an_agent_cannot_turn_a_rule_off_without_a_yes() {
+    for (args, named) in [
+        (&RETIRE[..], "oncebitten rules retire local/no-sudo"),
+        (
+            &["rules", "rollback", "no-sudo"][..],
+            "oncebitten rules rollback local/no-sudo",
+        ),
+    ] {
+        let repo = sudo_blocked();
+        for env in [
+            &[][..],
+            &[("CLAUDECODE", "1")][..],
+            &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", "guess")][..],
+        ] {
+            let refused = repo.run(args, env);
+            assert_eq!(code(&refused), 2, "{}", both(&refused));
+            assert!(stderr(&refused).contains(named), "{}", both(&refused));
+            assert!(is_active(&repo));
+        }
+        let command = format!("cd . && oncebitten {}", args[..3].join(" "));
+        for (host, mode) in [("codex", None), ("claude", Some("bypassPermissions"))] {
+            let answer = hook(&repo, host, mode, &command);
+            let output = &answer["hookSpecificOutput"];
+            assert_eq!(output["permissionDecision"], "deny", "{answer}");
+        }
+        let done = repo.run_with_yes(args);
+        assert_eq!(code(&done), 0, "{}", both(&done));
+        assert!(!is_active(&repo));
+    }
+}
+
+#[test]
+fn the_question_shows_what_the_rule_stops_and_a_yes_covers_only_that() {
+    let repo = sudo_blocked();
+    let answer = hook(
+        &repo,
+        "claude",
+        Some("default"),
+        "oncebitten rules retire --reason \"in my way\" no-sudo",
+    );
+    let shown = answer["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    for part in [
+        "Turn this rule off (retire)?",
+        "local/no-sudo",
+        "it now blocks the agent's command",
+        "matches: ",
+        "no longer caught:",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &*secret)];
+
+    let other = repo.run(&["rules", "rollback", "no-sudo"], &yes);
+    assert_eq!(code(&other), 2, "{}", both(&other));
+    let file = repo.local_rule_dir("no-sudo").join("rule.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let edited = text.replacen("description = \"", "description = \"Also: ", 1);
+    assert_ne!(edited, text);
+    fs::write(&file, edited).unwrap();
+    let edited = repo.run(&RETIRE, &yes);
+    assert_eq!(code(&edited), 2, "{}", both(&edited));
+    assert!(is_active(&repo));
+}
+
+#[test]
+fn a_rule_that_is_not_on_retires_without_a_question() {
+    let repo = Repo::new();
+    repo.add_local_example("no-sudo", "proposed");
+    let answer = hook(
+        &repo,
+        "claude",
+        Some("default"),
+        "oncebitten rules retire no-sudo --reason r",
+    );
+    assert_eq!(answer, Value::Null);
+    let retired = repo.run(&RETIRE, &[]);
+    assert_eq!(code(&retired), 0, "{}", both(&retired));
+}
+
+const EXCEPT: [&str; 9] = [
+    "exception",
+    "add",
+    "py-utcnow",
+    "--paths",
+    "src/app.py",
+    "--reason",
+    "in my way",
+    "--expires",
+    "2999-12-31",
+];
+
+fn utcnow_blocked() -> Repo {
+    let repo = Repo::new();
+    repo.add_example("py-utcnow", "active");
+    repo
+}
+
+fn except(path: &'static str) -> [&'static str; 9] {
+    let mut args = EXCEPT;
+    args[4] = path;
+    args
+}
+
+#[test]
+fn an_agent_cannot_except_a_path_without_a_yes() {
+    for path in ["src/app.py", "**"] {
+        let repo = utcnow_blocked();
+        let file = repo.project().join(".oncebitten/exceptions.toml");
+        let args = except(path);
+        let command = shlex::try_join([&["oncebitten"], &args[..]].concat()).unwrap();
+        for env in [
+            &[][..],
+            &[("CLAUDECODE", "1")][..],
+            &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", "guess")][..],
+        ] {
+            let refused = repo.run(&args, env);
+            assert_eq!(code(&refused), 2, "{}", both(&refused));
+            assert!(stderr(&refused).contains(&command), "{}", both(&refused));
+            assert!(!file.exists());
+        }
+        for (host, mode) in [("codex", None), ("claude", Some("bypassPermissions"))] {
+            let answer = hook(&repo, host, mode, &command);
+            let output = &answer["hookSpecificOutput"];
+            assert_eq!(output["permissionDecision"], "deny", "{answer}");
+        }
+        let added = repo.run_with_yes(&args);
+        assert_eq!(code(&added), 0, "{}", both(&added));
+        assert!(file.exists());
+    }
+}
+
+#[test]
+fn a_yes_to_an_exception_shows_its_paths_and_covers_only_those() {
+    let repo = utcnow_blocked();
+    let ask = |args: &[&str]| {
+        let command = shlex::try_join([&["oncebitten"], args].concat()).unwrap();
+        hook(&repo, "claude", Some("default"), &command)
+    };
+    let answer = ask(&EXCEPT);
+    let shown = answer["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    for part in [
+        "Let this rule's findings through (exception)?",
+        "py-utcnow",
+        "it now blocks new hits",
+        "no longer checked: src/app.py",
+        "until: 2999-12-31",
+        "reason given: in my way",
+        "no longer caught:",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &*secret)];
+    let mut later = EXCEPT;
+    later[8] = "3999-12-31";
+    for args in [except("**"), except("src/other.py"), later] {
+        let other = repo.run(&args, &yes);
+        assert_eq!(code(&other), 2, "{}", both(&other));
+    }
+    let added = repo.run(&EXCEPT, &yes);
+    assert_eq!(code(&added), 0, "{}", both(&added));
+    let again = repo.run(&EXCEPT, &yes);
+    assert_eq!(code(&again), 2, "{}", both(&again));
+
+    let all = ask(&except("**"));
+    let shown = all["hookSpecificOutput"]["permissionDecisionReason"].to_string();
+    assert!(shown.contains("every file"), "{shown}");
+}
+
+#[test]
+fn two_exceptions_in_one_command_each_get_a_question() {
+    let repo = utcnow_blocked();
+    let line = |path| shlex::try_join([&["oncebitten"], &except(path)[..]].concat()).unwrap();
+    let command = format!("{} && {}", line("a.py"), line("b.py"));
+    let answer = hook(&repo, "claude", Some("default"), &command);
+    let secret = approval_secret(&answer);
+    for path in ["a.py", "b.py"] {
+        let added = repo.run(&except(path), &[("ONCEBITTEN_APPROVAL", &secret)]);
+        assert_eq!(code(&added), 0, "{}", both(&added));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_person_adds_an_exception_at_a_terminal() {
+    let repo = utcnow_blocked();
+    let file = repo.project().join(".oncebitten/exceptions.toml");
+    let command = shlex::try_join([&["oncebitten"], &EXCEPT[..]].concat()).unwrap();
+    let said = at_terminal(&repo, &command, "n\n");
+    assert!(said.contains("no longer checked: src/app.py"), "{said}");
+    assert!(!file.exists(), "{said}");
+    let said = at_terminal(&repo, &command, "y\n");
+    assert!(file.exists(), "{said}");
+}

@@ -104,7 +104,7 @@ fn rollback_in_a_worktree_changes_the_main_checkouts_rule() {
     repo.add_local_rule("guard", GUARD);
     let tree = worktree(&repo);
 
-    let output = repo.run_in(&tree, &["rules", "rollback", "local/guard"]);
+    let output = repo.run_with_yes_in(&tree, &["rules", "rollback", "local/guard"]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     let rule = fs::read_to_string(repo.local_rule_dir("guard").join("rule.toml")).unwrap();

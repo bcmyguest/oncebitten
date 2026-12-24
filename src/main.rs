@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use oncebitten::approval;
+use oncebitten::approval::{self, Change, Off};
 use oncebitten::baseline;
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -2363,10 +2363,16 @@ fn run_rules(action: RulesAction) -> Result<()> {
                 exit_with(failure);
             }
         }
-        RulesAction::Retire { id, reason } => match lifecycle::retire(&inputs, &id, &reason) {
-            Ok(file) => println!("retired {id} in {}", file.display()),
-            Err(failure) => exit_with(failure),
-        },
+        RulesAction::Retire { id, reason } => {
+            // `retire` refuses an empty reason, so nobody is asked about one.
+            if !reason.trim().is_empty() {
+                ask_before_off(&inputs, Off::Retire, &id);
+            }
+            match lifecycle::retire(&inputs, &id, &reason) {
+                Ok(file) => println!("retired {id} in {}", file.display()),
+                Err(failure) => exit_with(failure),
+            }
+        }
         RulesAction::Promote { id } => {
             use std::io::IsTerminal;
             if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
@@ -2381,21 +2387,56 @@ fn run_rules(action: RulesAction) -> Result<()> {
                 Err(failure) => exit_with(failure),
             }
         }
-        RulesAction::Rollback { id } => match lifecycle::rollback(&inputs, &id) {
-            Ok(rolled) => {
-                println!(
-                    "{id} is proposed again in {}; it no longer blocks",
-                    rolled.file.display()
-                );
-                if !rolled.restore.is_empty() {
-                    println!("to restore an earlier version of the rule, pick a commit and run:");
-                    for command in &rolled.restore {
-                        println!("  {command}");
+        RulesAction::Rollback { id } => {
+            ask_before_off(&inputs, Off::Rollback, &id);
+            match lifecycle::rollback(&inputs, &id) {
+                Ok(rolled) => {
+                    println!(
+                        "{id} is proposed again in {}; it no longer blocks",
+                        rolled.file.display()
+                    );
+                    if !rolled.restore.is_empty() {
+                        println!(
+                            "to restore an earlier version of the rule, pick a commit and run:"
+                        );
+                        for command in &rolled.restore {
+                            println!("  {command}");
+                        }
                     }
                 }
+                Err(failure) => exit_with(failure),
             }
-            Err(failure) => exit_with(failure),
-        },
+        }
+    }
+    Ok(())
+}
+
+/// Exits 2 unless a person says yes to turning the active rule `id` off. What
+/// is not on, or cannot be changed here, is left to the command itself.
+fn ask_before_off(inputs: &Inputs, off: Off, id: &str) {
+    if let Err(error) = person_turns_off(inputs, off, id) {
+        exit_could_not_run(Failure::CouldNotRun(error));
+    }
+}
+
+fn person_turns_off(inputs: &Inputs, off: Off, id: &str) -> Result<()> {
+    let Some(rule) = lifecycle::turns_off(inputs, id) else {
+        return Ok(());
+    };
+    person_agrees(inputs, &Change::off(off, &rule)?, "Turn it off?")
+}
+
+/// Fails unless a person says yes to `change`, here or at the host's prompt.
+fn person_agrees(inputs: &Inputs, change: &Change, question: &str) -> Result<()> {
+    use std::io::IsTerminal;
+
+    let terminal = std::io::stdin().is_terminal();
+    approval::require_change(inputs, change, terminal, now_millis()?)?;
+    if approval::no_person(inputs, terminal).is_none() {
+        println!("{}", change.shown);
+        if !confirm(question)? {
+            anyhow::bail!("nothing changed");
+        }
     }
     Ok(())
 }
@@ -2625,10 +2666,15 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
                 Err(failure) => exit_could_not_run(failure),
             };
             let rule = match rules::named(&resolved, &rule) {
-                Ok(found) => &found.id,
+                Ok(found) => found,
                 Err(failure) => exit_could_not_run(failure),
             };
-            let exception = Exception::new(rule, &paths, &reason, &expires)
+            let exception = Exception::new(&rule.id, &paths, &reason, &expires)
+                .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
+            // An unreadable file refuses the entry, so nobody is asked about one.
+            exceptions::read(&repo)
+                .and_then(|_| Change::exempt(&repo, rule, &exception))
+                .and_then(|change| person_agrees(&inputs, &change, "Let them through?"))
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
             let path = exceptions::add(&repo, &exception)
                 .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
@@ -2669,6 +2715,8 @@ fn run_baseline_update() -> Result<()> {
         Ok(found) => found,
         Err(failure) => exit_could_not_run(failure),
     };
+    // A file that does not parse knows nothing; the update replaces it.
+    let known = baseline::read_all(&repo, false).unwrap_or_default();
     let (path, local) = match baseline::write_split(&repo, &current) {
         Ok(paths) => paths,
         Err(error) => exit_could_not_run(Failure::CouldNotRun(error)),
@@ -2686,6 +2734,7 @@ fn run_baseline_update() -> Result<()> {
     if let Some(local) = local {
         println!("wrote {local_count} entries to {}", local.display());
     }
+    print!("{}", baseline::allowed_text(&known, &current));
     Ok(())
 }
 
