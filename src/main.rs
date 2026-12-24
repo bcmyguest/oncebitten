@@ -2248,7 +2248,8 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     }
     if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
     {
-        for line in drafting::tried_in(dir) {
+        let everywhere = proposals::is_everywhere(&row, inputs);
+        for line in drafting::tried_in(dir, everywhere, store.replaces(&row.cluster)?) {
             println!("{line}");
         }
     }

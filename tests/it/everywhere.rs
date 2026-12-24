@@ -130,6 +130,46 @@ fn a_draft_and_its_yes_work_outside_git() {
     assert!(refused(&repo, &repo.project(), BAD).is_some());
 }
 
+/// The complete draft command that `output` offers.
+fn offered(output: &Output) -> String {
+    let said = stdout(output);
+    let mut lines = said.lines();
+    let line = lines.find(|line| line.starts_with("  oncebitten draft command"));
+    line.unwrap_or_else(|| panic!("{said}")).to_owned()
+}
+
+/// Drafts the rule of `args` and returns the command that `proposals show` offers for it.
+fn offered_when_shown(repo: &Repo, args: &[&str]) -> (String, String) {
+    let drafted = repo.run(args, &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let line = offered(&repo.run(&["proposals", "show", &id], &[]));
+    (id, line)
+}
+
+#[test]
+fn a_shown_draft_offers_the_wider_one_everywhere_too() {
+    let repo = Repo::new();
+    let (_, line) = offered_when_shown(&repo, &[&DRAFT[..], &["--exact"]].concat());
+    assert!(line.ends_with(" --everywhere"), "{line}");
+}
+
+#[test]
+fn a_shown_draft_offers_the_wider_one_for_the_rule_it_replaces() {
+    let repo = Repo::new();
+    let here = [&DRAFT[..DRAFT.len() - 1], &["--exact"]].concat();
+    let (id, line) = offered_when_shown(&repo, &here);
+    assert!(!line.contains("--everywhere"), "{line}");
+    let accept = ["proposals", "accept", &id, "--deny"];
+    let accepted = repo.run_with_yes_in(&repo.project(), &accept);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+
+    let old = "local/never-run-npm-install";
+    let again = [&here[..], &["--id", "npm-two", "--replaces", old]].concat();
+    let (_, line) = offered_when_shown(&repo, &again);
+    assert!(line.contains(&format!("--replaces {old}")), "{line}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_draft_made_through_a_linked_config_folder_is_accepted_everywhere() {

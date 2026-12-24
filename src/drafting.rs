@@ -193,8 +193,9 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     lines
 }
 
-/// `tried` for the waiting command rule in `dir`, whoever drafted it.
-pub fn tried_in(dir: &Path) -> Vec<String> {
+/// `tried` for the waiting command rule in `dir`, whoever drafted it. The draft it
+/// offers covers the same place and replaces the same rule.
+pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<String> {
     let command = |path: &Path| match steer::read_event(path).ok()? {
         SteerEvent::Tool { command, .. } => command,
         SteerEvent::Prompt { .. } => None,
@@ -229,8 +230,8 @@ pub fn tried_in(dir: &Path) -> Vec<String> {
         fixed,
         clean,
         id: Some(rule.id.clone()),
-        replaces: None,
-        everywhere: false,
+        replaces,
+        everywhere,
     };
     tried(&rule, &request)
 }
