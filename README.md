@@ -27,7 +27,7 @@ oncebitten setup
 
 Add the `export` line to your shell profile too, so that new terminals and your agent find `oncebitten`.
 
-`setup` shows its plan and asks once before it writes. It installs the hooks of the agents it finds and a pre-push check, then lists what a few starter rules find in your code and gives one next step. It changes no file that git tracks, and it turns on a linter rule only when the linter runs and your code passes. `oncebitten setup --share` [sets the repository up for your team](docs/install.md#teams).
+`setup` shows its plan and asks before it writes. It installs the hooks of the agents it finds and a pre-push check, then lists what a few starter rules find in your code and gives one next step. It changes no file that git tracks, and it turns on a linter rule only when the linter runs and your code passes. `oncebitten setup --share` [sets the repository up for your team](docs/install.md#teams).
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
 
@@ -75,7 +75,7 @@ The hit that was already there does not block you, wherever you move it in its f
 - A command rule stops the command before it runs; one that oncebitten drafts in the background only reminds the agent, unless you accept it with `--deny` or answer `block` when `accept` asks. `oncebitten rules list` shows which rules block. A code rule made with `oncebitten draft` tells the agent right after the edit, except in Cursor and opencode, and the push is refused. A code rule that oncebitten drafts in the background only warns until you run [`oncebitten rules promote <id>`](docs/lifecycle.md#warnings). What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
 - `git push --no-verify` skips the local check. The [CI gate](docs/gate.md) does not depend on it.
 - A new rule works on your machine only. `oncebitten proposals deliver <id> --to pr` commits it to your current branch, to share it; from then on git shows `.oncebitten/`, which `setup` had hidden.
-- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. After one correction, or the same mistake in two sessions, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, in at most 10 runs a day. Only a day's [first 3 failed runs](docs/triage.md#daily-budget) do not count. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
+- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. If you say yes when `setup` asks (from 0.11.0; 0.10.0 does it without asking), oncebitten also sends excerpts to Claude Code after one correction, or the same mistake in two sessions, to draft a rule in the background, on your account, in at most 10 runs a day. Only a day's [first 3 failed runs](docs/triage.md#daily-budget) do not count. `oncebitten setup --learn off` turns that off ([docs/install.md](docs/install.md#background-learning)); on 0.10.0, set [`triage.background = false`](docs/configuration.md).
 
 ## More
 

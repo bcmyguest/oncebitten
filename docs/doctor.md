@@ -38,6 +38,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `<program>` | the first word of an active `native` rule's `command` is on `PATH`, in `.venv/bin` (Windows: `.venv\Scripts`) or in `node_modules/.bin` | it is not, and the rule only warns or a push skips it | it is not, and an active block rule runs it: every push it applies to is refused |
 | `needs <id>` | every need of an active rule with `[needs]` is met: `model` program on `PATH`, each `network` entry accepts a TCP connection | a need is unmet; pre-push and check skip the rule, and `gate pr` exits 2 while it is unmet | |
 | `docker` | `docker` is on `PATH`; checked only when a proof needs a replay | it is not | |
+| `background learning` | whether oncebitten may draft rules in the background, and the command that changes it (from 0.11.0) | it is on and the agent it runs is not on `PATH`, or the store cannot be read | |
 | `triage <host>` | the host program is on `PATH`; checked only for hosts that `triage.default` or a `triage.<host>` key names in a config layer or the environment | it is not | |
 
 `rules.lock`, `rules`, the native-rule programs, `docker` and `triage <host>` run only when the configuration loads. A native command whose program contains a path separator, such as `./scripts/lint`, gets no check. Outside a git repository, `doctor` prints one `repository` failure in place of the repository checks.

@@ -29,6 +29,7 @@ pub mod init;
 #[cfg(feature = "intent")]
 pub mod intent;
 pub mod known;
+pub mod learning;
 pub mod lifecycle;
 pub mod live;
 pub mod lockfile;

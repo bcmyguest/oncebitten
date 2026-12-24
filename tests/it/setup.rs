@@ -1578,19 +1578,19 @@ mod cli {
     }
 
     #[test]
-    fn the_plan_says_what_background_learning_costs_and_how_to_stop_it() {
+    fn setup_says_what_background_learning_costs_and_how_to_stop_it() {
         let repo = sandbox();
         let out = done(&repo, &["--dry-run"]);
+        assert!(out.contains("background learning: off"), "{out}");
+        let user = repo.root.path().join("xdg-config/oncebitten/config.toml");
+        write(&user, "[triage]\nbackground = true\n");
+        let out = done(&repo, &["--dry-run"]);
         assert!(
-            out.contains("on your account, up to 10 times a day")
-                && out.contains("background = false"),
+            out.contains("on your account")
+                && out.contains("at most 10 runs a day")
+                && out.contains("oncebitten setup --learn off"),
             "{out}"
         );
-        let user = repo.root.path().join("xdg-config/oncebitten/config.toml");
-        assert!(out.contains(user.to_str().unwrap()), "{out}");
-        write(&user, "[triage]\nbackground = false\n");
-        let out = done(&repo, &["--dry-run"]);
-        assert!(out.contains("background learning: off"), "{out}");
     }
 
     #[test]

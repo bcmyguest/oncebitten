@@ -48,6 +48,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/baseline.rs`: `.oncebitten/baseline.json` and the gitignored `baseline.local.json` (entries of `local/` rules) entries, counts, reading (union outside CI) and writing. `gate::current_baseline` backs `baseline update`.
 - `src/known.rs`: which ast-grep findings the baseline covers: counts identical matches against the entry, the commit the change starts from and `git blame`. The gate, the hook and the language server share it. `tests/it/baseline_counts.rs` covers it.
 - `src/exceptions.rs`: `.oncebitten/exceptions.toml`: parsing, expiry, matching findings, appending entries. Applied by `check`, `gate` and `baseline update`.
+- `src/learning.rs`: whether background triage may run (the person's yes, or a store from before `setup` asked), the question `setup` asks, and `setup --learn`. `tests/it/learning.rs` covers it; `docs/install.md` describes it.
 - `src/lifecycle.rs`: `rules retire`, `rules rollback` and `rules promote`: in-place `rule.toml` status and mode edits for project and local rules.
 - `src/starter.rs`: the in-process scan `setup` ends with: which shipped starter rules fit the tracked files and what they find, within 3 seconds.
 - `src/setup/left.rs`: what `setup --remove` leaves: other repositories the store names, the records `--purge` deletes, and the command that removes the programs per install route. `tests/it/setup_left.rs` covers it; `docs/install.md` ("Uninstall") documents it.

@@ -198,6 +198,8 @@ On claude and codex the steer hook answers `SessionStart` with the count and ids
 
 ## Background triage
 
+It runs only when [background learning](install.md#background-learning) is on: from 0.11.0 that needs your yes.
+
 When `capture` records an event that brings a cluster to its threshold (see [evidence.md](evidence.md)), it starts `oncebitten triage <id> --queue` detached in the event's repository, or in the main checkout when the event ran in a linked worktree, and returns at once. A session in a worktree sees the main checkout's proposals. The capturing host is asked when it has a configured target; otherwise the `triage.default` target. Background triage:
 
 - takes a per-cluster lock in the store, so one triage per cluster runs; a lock older than 30 minutes is taken over;
@@ -205,7 +207,7 @@ When `capture` records an event that brings a cluster to its threshold (see [evi
 - prints nothing and uses the triage timeout (120 seconds per host call);
 - stores the error of a failed run, which `oncebitten proposals list` prints to stderr, for the current repository unless `--all`, as `triage failed for <id> (<host>): <error>; retry: oncebitten triage <id>` until a later run of that cluster or a queued proposal replaces it.
 
-Capture ignores events outside a git repository for this purpose and never fails the host's hook because of triage. Set `triage.background = false` to turn it off (see [configuration.md](configuration.md)).
+Capture ignores events outside a git repository for this purpose and never fails the host's hook because of triage. `oncebitten setup --learn off` turns it off.
 
 ## Store
 
