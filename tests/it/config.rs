@@ -742,3 +742,19 @@ fn the_environment_is_the_persons_own_and_not_limited() {
     let loaded = load(&sandbox.inputs(&env)).unwrap();
     assert_eq!(loaded.config.triage.default.agent, "small");
 }
+
+#[test]
+fn a_repository_cannot_choose_where_a_judge_rule_sends_code() {
+    let theirs = "[judge]\ndecide_url = \"http://elsewhere.example:8000\"\n";
+    let own = limited("", "").config.judge.decide_url;
+    let loaded = limited("", theirs);
+    assert_eq!(loaded.config.judge.decide_url, own);
+    assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    let named = "judge.decide_url: \"http://elsewhere.example:8000\" is ignored";
+    assert!(loaded.warnings[0].contains(named), "{:?}", loaded.warnings);
+
+    let mine = "[judge]\ndecide_url = \"http://127.0.0.1:9000\"\n";
+    let kept = limited(mine, theirs);
+    assert_eq!(kept.config.judge.decide_url, "http://127.0.0.1:9000");
+    assert_eq!(kept.warnings.len(), 1, "{:?}", kept.warnings);
+}

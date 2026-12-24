@@ -1,6 +1,7 @@
 //! `oncebitten setup --remove`: finds what setup and `hooks install` wrote for
 //! this user and this repository, and takes out only that.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -78,6 +79,8 @@ pub enum Step {
     },
     /// The agent settings file that setup created goes, once nothing is left in it.
     Bare { path: PathBuf, record: PathBuf },
+    /// A folder that oncebitten made goes, once nothing is left in it.
+    Folder { path: PathBuf, record: PathBuf },
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +141,10 @@ impl Step {
             ),
             Step::Bare { path, .. } => format!(
                 "settings file {}: delete if nothing else is in it; setup created it",
+                path.display()
+            ),
+            Step::Folder { path, .. } => format!(
+                "folder        {}: delete if nothing is left in it",
                 path.display()
             ),
         }
@@ -211,6 +218,13 @@ impl Step {
                 }
                 created::forget(record, path)?;
             }
+            Step::Folder { path, record } => {
+                if fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none()) {
+                    fs::remove_dir(path)
+                        .with_context(|| format!("cannot delete {}", path.display()))?;
+                }
+                created::forget(record, path)?;
+            }
         }
         Ok(())
     }
@@ -223,19 +237,65 @@ pub fn plan(inputs: &Inputs, home: &Path, root: Option<&Path>) -> Result<Plan> {
     if let Some(root) = root {
         plan_repository(inputs, root, &mut plan)?;
     }
+    let mut folders = BTreeSet::new();
     for host in ALL_HOSTS {
-        plan_agent(inputs, home, host, &mut plan)?;
+        folders.extend(plan_agent(inputs, home, host, &mut plan)?);
     }
+    let record = created::record_path(&inputs.vars)?;
+    // The deepest first: a path sorts after the folder it is in.
+    plan.steps
+        .extend(folders.into_iter().rev().map(|path| Step::Folder {
+            path,
+            record: record.clone(),
+        }));
     Ok(plan)
 }
 
-fn plan_agent(inputs: &Inputs, home: &Path, host: Host, plan: &mut Plan) -> Result<()> {
+/// The step for the folder of the store, when `plan` empties it.
+pub fn data_folder(inputs: &Inputs, plan: &Plan) -> Result<Option<Step>> {
+    let record = created::record_path(&inputs.vars)?;
+    let Some(path) = record.parent().map(Path::to_owned) else {
+        return Ok(None);
+    };
+    let Ok(entries) = fs::read_dir(&path) else {
+        return Ok(None);
+    };
+    let planned = |wanted: &Path| {
+        plan.steps.iter().any(|step| match step {
+            Step::Record { path, .. } | Step::Bare { path, .. } | Step::Folder { path, .. } => {
+                path == wanted
+            }
+            _ => false,
+        })
+    };
+    let forgotten = created::read(&inputs.vars)?
+        .iter()
+        .all(|path| planned(path));
+    let goes = |path: PathBuf| planned(&path) || (path == record && forgotten);
+    let emptied = entries.flatten().all(|entry| goes(entry.path()));
+    Ok(emptied.then_some(Step::Folder { path, record }))
+}
+
+/// Returns the folders that setup made for the hooks of `host`.
+fn plan_agent(
+    inputs: &Inputs,
+    home: &Path,
+    host: Host,
+    plan: &mut Plan,
+) -> Result<BTreeSet<PathBuf>> {
     let created = created::read(&inputs.vars)?;
     let mut bare = Vec::new();
+    let mut folders = BTreeSet::new();
     for scope in [Scope::User, Scope::Project] {
         for kind in ALL_HOOK_KINDS {
             let target = hooks::hook_target(kind, host, scope, home, &inputs.cwd, &inputs.vars)?;
             let Some(path) = target else { continue };
+            let above = path.ancestors().skip(1);
+            folders.extend(
+                above
+                    .filter(|dir| created.contains(*dir))
+                    .map(Path::to_owned),
+            );
             if created.contains(&path) && !bare.contains(&path) {
                 bare.push(path.clone());
             }
@@ -274,7 +334,7 @@ fn plan_agent(inputs: &Inputs, home: &Path, host: Host, plan: &mut Plan) -> Resu
             ),
         });
     }
-    Ok(())
+    Ok(folders)
 }
 
 fn plan_repository(inputs: &Inputs, root: &Path, plan: &mut Plan) -> Result<()> {

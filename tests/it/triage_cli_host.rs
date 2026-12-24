@@ -854,3 +854,66 @@ fn a_repository_with_background_triage_off_still_moves_other_queues() {
     assert_eq!(started(&store, &off), 0);
     assert_eq!(started(&store, &on), 1);
 }
+
+#[test]
+fn doctor_shows_failed_background_runs_and_their_reason() {
+    const TOKEN: &str = "sk-ant-oat01-FAKEfakeFAKEfakeFAKEfake0123456789";
+    let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
+    let host = FakeHost::new();
+    host.set_reply(&format!(
+        r#"{{"type":"result","is_error":true,"result":"Not logged in ({TOKEN}). Please run /login"}}"#
+    ));
+    let env = host.env();
+    let learning = || {
+        let calls = host.call_count();
+        let out = both(&repo.run(&["doctor"], &env.pairs()));
+        assert_eq!(host.call_count(), calls, "doctor must not call the model");
+        assert!(!out.contains(TOKEN), "{out}");
+        let from = out.find("background learning").unwrap();
+        let from = out[..from].rfind('\n').map_or(0, |at| at + 1);
+        let text = &out[from..];
+        let next = text.find("triage claude").unwrap_or(text.len());
+        text[..next].to_owned()
+    };
+    assert!(learning().starts_with("ok"), "{}", learning());
+
+    let captured = capture_correction(&repo, &env);
+    assert_eq!(code(&captured), 0, "{}", both(&captured));
+    let id = cluster_id(&repo, &env);
+    let note = wait_for_failure_note(&repo, &env, &id);
+    assert!(!note.contains(TOKEN), "{note}");
+    let shown = learning();
+    assert!(shown.starts_with("warn"), "{shown}");
+    for part in [
+        "Not logged in",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "/login",
+        &format!("oncebitten triage {id}"),
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+
+    host.set_reply(REPLY);
+    let retried = repo.run(&["triage", &id, "--host", "claude"], &env.pairs());
+    assert_eq!(code(&retried), 0, "{}", both(&retried));
+    assert!(learning().starts_with("ok"), "{}", learning());
+}
+
+#[test]
+fn doctor_drops_a_failed_run_whose_evidence_was_rejected() {
+    let repo = Repo::new();
+    write_user_config(&repo, BACKGROUND_ON);
+    let host = FakeHost::new();
+    host.set_reply("not json");
+    let env = host.env();
+    capture_correction(&repo, &env);
+    let id = cluster_id(&repo, &env);
+    wait_for_failure_note(&repo, &env, &id);
+    let doctor = || stdout(&repo.run(&["doctor"], &env.pairs()));
+    assert!(doctor().contains("the last runs failed"), "{}", doctor());
+
+    let rejected = repo.run(&["evidence", "reject", &id, "--reason", "x"], &env.pairs());
+    assert_eq!(code(&rejected), 0, "{}", both(&rejected));
+    assert!(!doctor().contains("the last runs failed"), "{}", doctor());
+}

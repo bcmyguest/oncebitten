@@ -1,5 +1,5 @@
-//! The agent settings files that setup created, recorded beside the store, so
-//! that `setup --remove` deletes one that ends up empty and no other.
+//! The agent settings files and folders that setup created, recorded beside the
+//! store, so that `setup --remove` deletes one that ends up empty and no other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -29,13 +29,16 @@ pub fn read(vars: &BTreeMap<String, String>) -> Result<BTreeSet<PathBuf>> {
     }
 }
 
-/// Records each of `paths` that does not exist yet.
+/// Records each folder above `paths` that does not exist yet, and with `files`
+/// each absent path itself.
 pub fn record<'a>(
     vars: &BTreeMap<String, String>,
     paths: impl Iterator<Item = &'a Path>,
+    files: bool,
 ) -> Result<()> {
     let absent: Vec<PathBuf> = paths
-        .filter(|path| path.symlink_metadata().is_err())
+        .flat_map(|path| path.ancestors().skip(usize::from(!files)))
+        .filter(|path| !path.as_os_str().is_empty() && path.symlink_metadata().is_err())
         .map(Path::to_owned)
         .collect();
     if absent.is_empty() {

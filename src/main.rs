@@ -985,7 +985,8 @@ fn record_triage_failure(id: &str, host: Option<&str>, error: &anyhow::Error) ->
             loaded.config.triage.default.host.as_str().to_owned()
         }
     };
-    store.record_triage_failure(id, Some(&asked), now_millis()?, &format!("{error:#}"))
+    let error = redact::redact(&format!("{error:#}"));
+    store.record_triage_failure(id, Some(&asked), now_millis()?, &error)
 }
 
 /// Everything a triage run needs: the cluster's store, config and host target.
@@ -3421,6 +3422,8 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
         plan.steps
             .extend(records.map(|(path, holds)| setup::remove::Step::Record { path, holds }));
     }
+    let folder = setup::remove::data_folder(&inputs, &plan)?;
+    plan.steps.extend(folder);
     match &root {
         Some(root) => println!("remove oncebitten from {} and your agents:", root.display()),
         None => println!("remove oncebitten from your agents (not inside a git repository):"),
@@ -3480,7 +3483,10 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
     }
     let config = config::config_paths(&inputs)?.user;
     if config.exists() {
-        println!("still there: {}", config.display());
+        println!(
+            "still there: {} (your settings, for every repository)",
+            config.display()
+        );
     }
     print_everywhere_left(&inputs)?;
     print_left(&inputs, others)?;
@@ -3542,14 +3548,39 @@ fn print_left(inputs: &Inputs, others: Result<Vec<PathBuf>>) -> Result<()> {
     if !records.is_empty() {
         println!("  the records, of every repository: {name} setup --remove --purge");
     }
-    let settings = Home::everywhere(&inputs.vars)?;
-    if settings.path().exists() {
-        let command =
-            setup::left::delete(&[settings.path().to_path_buf()], true, Platform::current());
-        println!("  your settings and your rules for every directory: {command}");
+    let platform = Platform::current();
+    let config = config::config_paths(inputs)?.user;
+    let everywhere = Home::everywhere(&inputs.vars)?;
+    let rules = everywhere.rules_dir();
+    let what = match rules.exists() {
+        true => "your settings and your rules for every directory",
+        false => "your settings",
+    };
+    let own: Vec<PathBuf> = [config, rules]
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect();
+    if !own.is_empty() {
+        let dir = everywhere.path();
+        let alone = std::fs::read_dir(dir)
+            .is_ok_and(|entries| entries.flatten().all(|entry| own.contains(&entry.path())));
+        let command = match alone {
+            true => setup::left::delete(&[dir.to_owned()], true, platform),
+            false => {
+                let tree = own.iter().any(|path| path.is_dir());
+                setup::left::delete(&own, tree, platform)
+            }
+        };
+        println!("  {what}: {command}");
+    }
+    for (count, command) in setup::left::run_folders(inputs, platform) {
+        println!(
+            "  what Claude Code kept of {count} background run{}: {command}",
+            plural(count)
+        );
     }
     let exe = hooks::current_exe()?;
-    for command in setup::left::program_commands(inputs, &exe, Platform::current()) {
+    for command in setup::left::program_commands(inputs, &exe, platform) {
         println!("  the programs: {command}");
     }
     Ok(())

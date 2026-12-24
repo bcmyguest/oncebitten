@@ -78,7 +78,8 @@ Draft rules in the background? [y/N]
 - `oncebitten setup --learn on` or `--learn off` changes only this setting, at any time. With `--yes` as well, `setup` also installs. An agent's shell can turn it off and is refused `--learn on`.
 - A repository's `.oncebitten/config.toml` can turn it off there. It cannot turn it on, raise the number of runs or pick another agent: [only your own file can](configuration.md#what-a-project-file-may-not-set).
 - An upgrade from 0.10.0 or older changes nothing: if oncebitten has recorded anything on this machine, background learning stays on without a question, unless your config turned it off.
-- `oncebitten doctor` shows where it stands.
+- `oncebitten doctor` shows where it stands, and the last runs that failed with their reason.
+- A background run starts from a hook of your agent and gets the environment that the agent gives its hooks. Claude Code (seen with 2.1.353) leaves out `CLAUDE_CODE_OAUTH_TOKEN`, so with only that variable every background run fails with `Not logged in`. Sign in once with `claude` and `/login`, or run `oncebitten triage <id>` in your terminal. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` do reach hooks.
 
 Turning it on covers later corrections. For an earlier one, run `oncebitten triage <id>` with an id from `oncebitten evidence list`. [triage.md](triage.md#daily-budget) has the exact limits.
 
@@ -253,16 +254,17 @@ Run it in each repository you set up, then remove the package, then for npm the 
 | Push hook | Deletes the hook that `setup` wrote. When somebody added lines to it, takes out only the lines of `setup`; when somebody changed those, names the file and the line numbers to delete (both from 0.12.0). A hook that prek or pre-commit installed goes when no other hook is configured, or when `setup` installed it and no other hook names the pre-push stage; the hook you had before (`pre-push.legacy`) comes back. A script of `setup` in `pre-push.legacy` goes, and the runner's hook stays. All worktrees of a repository share this hook. Otherwise it stays, with a line that says so. |
 | Gate entry | Takes this repository's entry out of `.pre-commit-config.yaml`, other lines unchanged, and deletes the file when nothing else is in it (it keeps `repos: []` when another pre-commit hook still reads the file). Commit the change: it turns the push check off for everybody who pulls it. |
 | Project files | Takes the line that `setup` wrote out of `info/exclude`. Deletes `.oncebitten/config.toml` when `setup` created it and nobody changed it, and `.oncebitten/` when nothing else is in it. Files that git tracks stay. |
-| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. Deletes a settings file of Claude Code, Codex or Cursor when `setup` created it (0.10.0 and older did not record that) and nothing else is in it. |
+| Agent hooks | Removes the capture, steer and post-edit hooks of every agent, from your user settings and from the project's. Deletes a settings file of Claude Code, Codex or Cursor when `setup` created it (0.10.0 and older did not record that) and nothing else is in it. Deletes a folder that `setup` made for hooks, such as `~/.codex`, when nothing is left in it (0.11.0 and older did not record that). |
 | Not edited | A line you added to your own hook, a `prek.toml`, another git hook of prek that is left without any configured hook, a hook in a shared `core.hooksPath`, an agent plugin: it names each one, and exits 1 for those you still have to remove. |
 | Stays | Your rules and every other setting in `.oncebitten/`, your user config with your [rules for every directory](rules.md#rules-for-every-directory), and the recorded prompts and tool outcomes. It prints where they are. |
-| Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, the notes on [shell commands](lsp.md#shell-commands), and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine. |
+| Records | Only with `--purge`: deletes the recorded events and proposals, the questions about turning a rule on, the notes on [shell commands](lsp.md#shell-commands), and the copies of shared and shipped rules (with any commit there that you did not push), for every repository on this machine, and their folder when nothing else is in it. |
 
 It ends with what is left and the command for each part. When git tracks files in `.oncebitten/`, it says that the folder belongs to the team and prints no command for it:
 
 ```text
 still there: /home/you/api/.oncebitten
   your rules, drafts and baseline of this repository; to delete it: rm -r '/home/you/api/.oncebitten'
+still there: /home/you/.config/oncebitten/config.toml (your settings, for every repository)
 still there: /home/you/.local/share/oncebitten/events.db (recorded prompts, commands and proposals of every repository)
 still there: /home/you/.local/share/oncebitten/approvals (questions about turning a rule on)
 to remove the rest, in this order:
@@ -270,10 +272,13 @@ to remove the rest, in this order:
   in any other repository you set up: oncebitten setup --remove
   the records, of every repository: oncebitten setup --remove --purge
   your settings and your rules for every directory: rm -r '/home/you/.config/oncebitten'
+  what Claude Code kept of 3 background runs: rm -r '/tmp/claude-1000'/*-oncebitten-triage-??????
   the programs: rm '/home/you/.local/bin/oncebitten' '/home/you/.local/bin/oncebitten-checker'
 ```
 
-The line about your settings is new in 0.12.0. Your rules for every directory belong to no repository, so removal in one names them and leaves them, also with `--purge`. They act through the agent hooks, so they stop nothing until `setup` brings those back.
+The lines about your settings and the background runs are new in 0.12.0. Your rules for every directory belong to no repository, so removal in one names them and leaves them, also with `--purge`. They act through the agent hooks, so they stop nothing until `setup` brings those back.
+
+Claude Code makes a folder for each background run in the folder for temporary files (`CLAUDE_CODE_TMPDIR`, `TMPDIR` or `/tmp`) and leaves it there. oncebitten did not make it, so it only names it.
 
 It names the repositories that its records mention, and does not search the disk. `--purge` deletes those records, so use it last.
 
