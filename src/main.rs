@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use oncebitten::approval::{self, Change, Off};
+use oncebitten::approval::{self, Change, Off, Wish};
 use oncebitten::baseline::{self, Baseline};
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
@@ -12,6 +12,7 @@ use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
 use oncebitten::delivery;
 use oncebitten::doctor;
+use oncebitten::draft_diff;
 use oncebitten::drafting::{self, Forms, Look};
 use oncebitten::engine::Outcome;
 use oncebitten::evidence::{self, Cluster};
@@ -42,10 +43,11 @@ use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
 use oncebitten::review_draft;
 use oncebitten::reviews;
-use oncebitten::rule::{self, Check, Effect, Rule, Status};
+use oncebitten::rule::{self, Check, Effect, Rule, Status, Trigger};
 use oncebitten::rules::{self, Failure, Home};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
+use oncebitten::stated;
 use oncebitten::stats;
 use oncebitten::steer;
 use oncebitten::store::{self, Decision, Store};
@@ -54,6 +56,8 @@ use oncebitten::triage;
 use oncebitten::triage::verdict::Answer;
 
 const ALL_HOSTS_ARG: &str = "all";
+/// One of these is set in every shell that Claude Code or Codex runs.
+const NOTICED_SHELL_VARS: [&str; 2] = ["CLAUDECODE", "CODEX_THREAD_ID"];
 /// This preset checks the whole crate, so one old hit would refuse every push.
 /// How long the exception a refused push suggests lasts.
 const EXCEPTION_DAYS: i64 = 30;
@@ -325,8 +329,8 @@ enum DraftRule {
         /// python, rust, javascript, typescript or tsx
         #[arg(long)]
         lang: String,
-        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`; repeatable, and any of them is the mistake
-        #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`; repeatable, and any of them is the mistake (default: the call in the bad example that the sentence names)
+        #[arg(long, conflicts_with = "check")]
         pattern: Vec<String>,
         /// A full ast-grep rule file, when one pattern is not enough
         #[arg(long)]
@@ -338,6 +342,23 @@ enum DraftRule {
         #[arg(long, conflicts_with = "check")]
         ignore: Vec<String>,
     },
+    /// Block a push that changes some files without another, such as code without its changelog; it makes the examples itself
+    Diff {
+        /// What a change needs: "Changing src/api/** needs a line in CHANGELOG.md"
+        sentence: String,
+        /// The files whose change needs another: a path, a directory or a glob from the repository root, such as `src/api/**`; repeatable
+        #[arg(long, required = true, value_name = "GLOB")]
+        changed: Vec<String>,
+        /// The file that must change too, in the same push; repeatable, and any one of them is enough
+        #[arg(long, required = true, value_name = "GLOB")]
+        needs: Vec<String>,
+        /// Rule name (default: from the sentence)
+        #[arg(long)]
+        id: Option<String>,
+        /// An active rule to change: it is retired when a person accepts this one
+        #[arg(long, value_name = "RULE")]
+        replaces: Option<String>,
+    },
     /// Block a shell command the agent runs
     Command {
         #[command(flatten)]
@@ -345,6 +366,9 @@ enum DraftRule {
         /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag, and the forms known to do the same, such as `git push -f` for `git push --force`)
         #[arg(long)]
         regex: Option<String>,
+        /// Block the command only when its output is piped into a command this regex matches, such as `^tail\b`; `.` is any command (default, when the pipe is the mistake: any command)
+        #[arg(long, value_name = "REGEX")]
+        piped_into: Option<String>,
         /// Block only the program, subcommand and first flag of the bad example
         #[arg(long, conflicts_with_all = ["regex", "wider"])]
         exact: bool,
@@ -442,16 +466,21 @@ enum ProposalsAction {
     /// Print one proposal: its rule, rationale, verdict, proof note and evidence
     Show { id: String },
     /// Make a proposed rule active; exit 2 unless it has a valid proof.
-    /// `--deny` sets a steer rule's action to deny and re-proves it.
+    /// The rule then does what `proposals show` prints as its effect.
     Accept {
         id: String,
-        /// Make a command rule block the command; without it a terminal asks, and elsewhere a drafted reminder stays one
+        /// Block the command, for a command rule drafted as a reminder
         #[arg(long)]
         deny: bool,
+        /// Block nothing: a command rule reminds the agent, a code rule warns
+        #[arg(long, conflicts_with = "deny")]
+        remind: bool,
     },
     /// Write a code rule as a setting of the project's own linter: shows the change, asks,
     /// then tests it with the linter and puts the file back if it fails
     Linter { id: String },
+    /// Leave a waiting proposal for later: it stays in the list, and no agent or push mentions it
+    Snooze { id: String },
     /// Reject a proposal; its cluster is never proposed again
     Reject {
         id: String,
@@ -956,7 +985,8 @@ fn record_triage_failure(id: &str, host: Option<&str>, error: &anyhow::Error) ->
             loaded.config.triage.default.host.as_str().to_owned()
         }
     };
-    store.record_triage_failure(id, Some(&asked), now_millis()?, &format!("{error:#}"))
+    let error = redact::redact(&format!("{error:#}"));
+    store.record_triage_failure(id, Some(&asked), now_millis()?, &error)
 }
 
 /// Everything a triage run needs: the cluster's store, config and host target.
@@ -1034,23 +1064,10 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
     let clusters = evidence::load(&setup.store)?;
     let cluster = evidence::find(&clusters, id)?;
-    let now = now_millis()?;
-    let day = store::local_day_start_ms(now)?;
-    let spent = setup.store.triage_runs_since(day)?;
-    if !store::within_budget(spent, setup.max_per_day) {
-        eprintln!(
-            "warning: triage budget spent: {spent} of {} runs today; running anyway",
-            setup.max_per_day
-        );
-    }
-    setup.store.record_triage(
-        id,
-        Some(setup.host.as_str()),
-        now,
-        store::TriageOutcome::Started,
-    )?;
-    let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
-    let answer = ask(&setup, cluster, &context)?;
+    let answer = match stated::answer(&setup.store, &setup.inputs, cluster)? {
+        Some(stated) => stated,
+        None => ask_by_hand(&setup, cluster, id)?,
+    };
     println!("{}", serde_json::to_string_pretty(&answer.verdict)?);
     let checker = default_checker()?;
     let prove = |rule: &Rule| prove_rule(&setup.inputs, &checker, rule);
@@ -1089,6 +1106,27 @@ fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Asks the model, also past the daily budget, which it warns about.
+fn ask_by_hand(setup: &TriageSetup, cluster: &Cluster, id: &str) -> Result<Answer> {
+    let now = now_millis()?;
+    let day = store::local_day_start_ms(now)?;
+    let spent = setup.store.triage_runs_since(day)?;
+    if !store::within_budget(spent, setup.max_per_day) {
+        eprintln!(
+            "warning: triage budget spent: {spent} of {} runs today; running anyway",
+            setup.max_per_day
+        );
+    }
+    setup.store.record_triage(
+        id,
+        Some(setup.host.as_str()),
+        now,
+        store::TriageOutcome::Started,
+    )?;
+    let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
+    ask(setup, cluster, &context)
+}
+
 fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
     let checker = default_checker()?;
@@ -1101,7 +1139,24 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
 
 /// Tests and queues one hand-written rule, then prints it with the command that asks for the yes.
 fn run_draft(rule: DraftRule) -> Result<()> {
+    let inputs = Inputs::from_process()?;
     let (examples, look) = match rule {
+        DraftRule::Diff {
+            sentence,
+            changed,
+            needs,
+            id,
+            replaces,
+        } => {
+            let asked = draft_diff::Asked {
+                sentence,
+                changed,
+                needs,
+                id,
+                replaces,
+            };
+            return queue_draft(&inputs, &draft_diff::request(&inputs, asked)?);
+        }
         DraftRule::Code {
             examples,
             lang,
@@ -1109,15 +1164,30 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             check: None,
             paths,
             ignore,
-        } => (
-            examples,
-            Look::Pattern {
-                language: lang,
-                patterns: pattern,
-                paths,
-                ignores: ignore,
-            },
-        ),
+        } => {
+            let patterns = match pattern.is_empty() {
+                true => {
+                    let found = drafting::pattern_from(
+                        &lang,
+                        &examples.sentence,
+                        &examples.bad,
+                        &examples.fixed,
+                    )?;
+                    println!("pattern: {found} (from your bad example)");
+                    vec![found]
+                }
+                false => pattern,
+            };
+            (
+                examples,
+                Look::Pattern {
+                    language: lang,
+                    patterns,
+                    paths,
+                    ignores: ignore,
+                },
+            )
+        }
         DraftRule::Code {
             examples,
             lang,
@@ -1137,6 +1207,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         DraftRule::Command {
             examples,
             regex,
+            piped_into,
             exact,
             wider,
         } => {
@@ -1145,10 +1216,14 @@ fn run_draft(rule: DraftRule) -> Result<()> {
                 (_, true) => Forms::Wider,
                 _ => Forms::Same,
             };
-            (examples, Look::Command { regex, forms })
+            let look = Look::Command {
+                regex,
+                piped_into,
+                forms,
+            };
+            (examples, look)
         }
     };
-    let blocks_command = matches!(look, Look::Command { .. });
     let request = drafting::Request {
         sentence: examples.sentence,
         look,
@@ -1159,28 +1234,31 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         replaces: examples.replaces,
         everywhere: examples.everywhere,
     };
-    let inputs = Inputs::from_process()?;
-    let store = open_store(&inputs)?;
+    queue_draft(&inputs, &request)
+}
+
+fn queue_draft(inputs: &Inputs, request: &drafting::Request) -> Result<()> {
+    let store = open_store(inputs)?;
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
-    let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
+    let prove = |rule: &Rule| prove_rule(inputs, &checker, rule);
+    let queued = drafting::queue(&store, inputs, request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
+    let replaces = approval::replaced(&store, inputs, &row, Wish::AsDrafted)?;
     println!(
         "{}",
-        approval::preview(&inputs, &row, blocks_command, replaces.as_deref())?
+        approval::preview(inputs, &row, Wish::AsDrafted, replaces.as_deref())?
     );
-    let flag = if blocks_command { " --deny" } else { "" };
-    let mut tried = drafting::code_notes(&inputs, &request);
+    let mut tried = drafting::code_notes(inputs, request);
+    tried.extend(draft_diff::notes(inputs, request));
     if let Some(dir) = &row.dir {
-        tried.extend(drafting::tried(&rule::load_rule(dir)?, &request));
+        tried.extend(drafting::tried(&rule::load_rule(dir)?, request));
     }
     if row.proven {
-        println!("{}", drafting::tested(&request));
+        println!("{}", drafting::tested(request));
         for line in &tried {
             println!("{line}");
         }
-        println!("not active yet; show it to the user, and when they agree run:");
+        println!("not active yet; to turn it on (an agent shows it to the user first):");
     } else {
         let dir = row.dir.as_deref();
         let dir = dir.context("the draft names no rule directory")?;
@@ -1190,15 +1268,19 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         for line in &tried {
             println!("{line}");
         }
-        println!("then show it to the user, and when they agree run:");
+        println!("then turn it on (an agent shows it to the user first):");
     }
     let name = hooks::command_name();
-    println!("  {name} proposals accept {}{flag}", queued.proposal);
-    for line in drafting::offer_everywhere(&request) {
+    println!("  {name} proposals accept {}", queued.proposal);
+    println!("or, to block nothing and only be told:");
+    println!("  {name} proposals accept {} --remind", queued.proposal);
+    println!("to leave it for now, without another mention:");
+    println!("  {name} proposals snooze {}", queued.proposal);
+    for line in drafting::offer_everywhere(request) {
         println!("{line}");
     }
     // A rule without a setting is an error there and no news here.
-    if let Ok(Plan::Write(edit)) = linter_setting::plan(&inputs, &row) {
+    if let Ok(Plan::Write(edit)) = linter_setting::plan(inputs, &row) {
         println!(
             "or write the linter's setting into {}, after a look at the change:",
             edit.file
@@ -1808,11 +1890,11 @@ fn open_store(inputs: &Inputs) -> Result<Store> {
     )?)
 }
 
-/// Accepts a proposal (with `deny`, a steer rule is re-proved with this
-/// binary as its matcher), then baselines the rule's existing hits in the
+/// Accepts a proposal (with another effect than the drafted one, a steer rule is
+/// re-proved with this binary as its matcher), then baselines the rule's existing hits in the
 /// proposal's own repo, whatever the cwd. The rule is active once `accept`
 /// returns, so a failed baseline leaves it active.
-fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()> {
+fn run_accept(store: &Store, inputs: &Inputs, id: &str, wish: Wish) -> Result<()> {
     use std::io::IsTerminal;
 
     let row = proposals::find(store, id)?;
@@ -1821,15 +1903,18 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     approval::require(
         inputs,
         &row,
-        deny,
-        approval::replaced(store, inputs, &row, deny)?.as_deref(),
+        wish,
+        approval::replaced(store, inputs, &row, wish)?.as_deref(),
         terminal,
         now_millis()?,
     )?;
     let typed = approval::no_person(inputs, terminal).is_none();
-    let deny = deny || (typed && asks_to_block(&row)?);
+    let wish = match wish {
+        Wish::AsDrafted if typed => asked_wish(&row)?,
+        given => given,
+    };
     if typed && row.state == State::Waiting {
-        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+        if let Some(text) = approval::replaced(store, inputs, &row, wish)? {
             println!("{text}");
             if !confirm("Turn the new rule on in its place?")? {
                 anyhow::bail!("nothing changed: {id} still waits");
@@ -1838,12 +1923,14 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     }
     let everywhere = proposals::is_everywhere(&row, inputs);
     let repo = PathBuf::from(row.repo);
-    let dir = if deny {
-        let exe = std::env::current_exe().context("locating the oncebitten binary")?;
-        proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?
-    } else {
-        let runtime = config::runtime_at(&inputs.vars, &repo)?;
-        proposals::accept_under(store, id, runtime)?
+    let runtime = config::runtime_at(&inputs.vars, &repo)?;
+    let exe = std::env::current_exe().context("locating the oncebitten binary")?;
+    let dir = match wish {
+        Wish::AsDrafted => proposals::accept_under(store, id, runtime)?,
+        Wish::Block => proposals::accept_deny(store, id, |rule| proof::replay_steer(rule, &exe))?,
+        Wish::Remind => {
+            proposals::accept_remind(store, id, runtime, |rule| proof::replay_steer(rule, &exe))?
+        }
     };
     let in_repo = Inputs {
         cwd: repo,
@@ -1862,7 +1949,7 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
     };
     match baselined {
         Ok(path) => {
-            let effect = approval::effect_text(&rule, false);
+            let effect = approval::effect_text(&rule, Wish::AsDrafted);
             let reach = if everywhere { " everywhere" } else { "" };
             print!(
                 "accepted {id}: {} is active{reach} and {effect}",
@@ -1916,8 +2003,9 @@ fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Resul
     Ok(())
 }
 
-/// Asks whether a waiting rule that can refuse a command should; no question for any other rule.
-fn asks_to_block(row: &ProposalRow) -> Result<bool> {
+/// Asks whether a waiting command rule should block or remind; Enter keeps what it was
+/// drafted as. No question for any other rule.
+fn asked_wish(row: &ProposalRow) -> Result<Wish> {
     use std::io::Write;
 
     let Some(dir) = row
@@ -1925,22 +2013,33 @@ fn asks_to_block(row: &ProposalRow) -> Result<bool> {
         .as_deref()
         .filter(|_| row.state == State::Waiting && row.kind == Kind::Proposal)
     else {
-        return Ok(false);
+        return Ok(Wish::AsDrafted);
     };
     let rule = rule::load_rule(dir)?;
-    if !rule.may_block() {
-        return Ok(false);
+    let Check::Steer(steer) = &rule.check else {
+        return Ok(Wish::AsDrafted);
+    };
+    if !matches!(steer.trigger, Trigger::Tool { .. }) {
+        return Ok(Wish::AsDrafted);
     }
+    let choice = match rule.may_block() {
+        true => "block/REMIND",
+        false => "BLOCK/remind",
+    };
     println!("{}: {}", rule.id, rule.description);
-    print!("Block the command, or only remind the agent? [block/REMIND] ");
+    println!("effect: {}", approval::effect_text(&rule, Wish::AsDrafted));
+    print!("Block the command, or only remind the agent? [{choice}] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin()
         .read_line(&mut answer)
         .context("reading the answer")?;
     match answer.trim().to_lowercase().as_str() {
-        "block" | "b" => Ok(true),
-        "remind" | "r" | "" => Ok(false),
+        "" => Ok(Wish::AsDrafted),
+        "block" | "b" if rule.may_block() => Ok(Wish::Block),
+        "block" | "b" => Ok(Wish::AsDrafted),
+        "remind" | "r" if rule.may_block() => Ok(Wish::AsDrafted),
+        "remind" | "r" => Ok(Wish::Remind),
         other => anyhow::bail!("`{other}` is neither block nor remind; the rule is not active"),
     }
 }
@@ -1972,7 +2071,16 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let result = match action {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
         ProposalsAction::Show { id } => show_proposal(&store, &inputs, &id),
-        ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
+        ProposalsAction::Accept { id, deny, remind } => {
+            let wish = match (deny, remind) {
+                (true, _) => Wish::Block,
+                (_, true) => Wish::Remind,
+                _ => Wish::AsDrafted,
+            };
+            run_accept(&store, &inputs, &id, wish)
+        }
+        ProposalsAction::Snooze { id } => proposals::snooze(&store, &id)
+            .map(|()| println!("{id} stays in the list; nothing mentions it any more")),
         ProposalsAction::Linter { id } => run_linter_setting(&store, &inputs, &id),
         ProposalsAction::Deliver { id, to, push, yes } => {
             run_deliver(&store, &inputs, &id, to, push, yes)
@@ -2195,16 +2303,14 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     };
     println!("{}", proposal_line(inputs, &row));
     if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
-        let rule = rule::load_rule(dir).ok();
-        if let Some(line) = rule
-            .as_ref()
-            .and_then(|rule| approval::reach(inputs, &row, rule))
-        {
-            println!("{line}");
+        if let Ok(rule) = rule::load_rule(dir) {
+            if let Some(line) = approval::reach(inputs, &row, &rule) {
+                println!("{line}");
+            }
+            let effect = approval::effect_text(&rule, Wish::AsDrafted);
+            println!("effect once accepted: {effect}");
         }
-        // As `draft` proposes it: with `--deny` where the rule can block.
-        let deny = rule.is_some_and(|rule| rule.may_block());
-        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+        if let Some(text) = approval::replaced(store, inputs, &row, Wish::AsDrafted)? {
             println!("{text}");
         }
     }
@@ -2330,9 +2436,15 @@ fn decided_line(decision: &Decision) -> String {
 }
 
 /// The proposals notice for the gate. It never fails the gate and never
-/// creates a store that does not exist yet.
+/// creates a store that does not exist yet. Claude Code heard of them at session start.
 fn proposals_notice(inputs: &Inputs) -> Option<String> {
-    proposals::notice_line(proposals::waiting_here(inputs).ok()?.len())
+    if NOTICED_SHELL_VARS
+        .iter()
+        .any(|name| inputs.vars.contains_key(*name))
+    {
+        return None;
+    }
+    proposals::notice_line(proposals::unsnoozed_here(inputs).ok()?.len())
 }
 
 fn run_evidence(action: EvidenceAction) -> Result<()> {
@@ -2596,7 +2708,7 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
         store::Probe::Current => {
             let store = Store::open_read_only(&path)?;
             let mut report = stats::report(&store, since, now_millis()?)?;
-            match fires::here(&store, &inputs) {
+            match fires::here(&store, &inputs, since) {
                 Ok(rules) => report.rules = rules,
                 Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
             }
@@ -3310,6 +3422,8 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
         plan.steps
             .extend(records.map(|(path, holds)| setup::remove::Step::Record { path, holds }));
     }
+    let folder = setup::remove::data_folder(&inputs, &plan)?;
+    plan.steps.extend(folder);
     match &root {
         Some(root) => println!("remove oncebitten from {} and your agents:", root.display()),
         None => println!("remove oncebitten from your agents (not inside a git repository):"),
@@ -3341,7 +3455,9 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
                 // A config removed under a hook that stayed would refuse every push.
                 if matches!(
                     step,
-                    setup::remove::Step::Push { .. } | setup::remove::Step::Registered { .. }
+                    setup::remove::Step::Push { .. }
+                        | setup::remove::Step::Lines { .. }
+                        | setup::remove::Step::Registered { .. }
                 ) {
                     return Ok(1);
                 }
@@ -3367,7 +3483,10 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
     }
     let config = config::config_paths(&inputs)?.user;
     if config.exists() {
-        println!("still there: {}", config.display());
+        println!(
+            "still there: {} (your settings, for every repository)",
+            config.display()
+        );
     }
     print_everywhere_left(&inputs)?;
     print_left(&inputs, others)?;
@@ -3429,14 +3548,39 @@ fn print_left(inputs: &Inputs, others: Result<Vec<PathBuf>>) -> Result<()> {
     if !records.is_empty() {
         println!("  the records, of every repository: {name} setup --remove --purge");
     }
-    let settings = Home::everywhere(&inputs.vars)?;
-    if settings.path().exists() {
-        let command =
-            setup::left::delete(&[settings.path().to_path_buf()], true, Platform::current());
-        println!("  your settings and your rules for every directory: {command}");
+    let platform = Platform::current();
+    let config = config::config_paths(inputs)?.user;
+    let everywhere = Home::everywhere(&inputs.vars)?;
+    let rules = everywhere.rules_dir();
+    let what = match rules.exists() {
+        true => "your settings and your rules for every directory",
+        false => "your settings",
+    };
+    let own: Vec<PathBuf> = [config, rules]
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect();
+    if !own.is_empty() {
+        let dir = everywhere.path();
+        let alone = std::fs::read_dir(dir)
+            .is_ok_and(|entries| entries.flatten().all(|entry| own.contains(&entry.path())));
+        let command = match alone {
+            true => setup::left::delete(&[dir.to_owned()], true, platform),
+            false => {
+                let tree = own.iter().any(|path| path.is_dir());
+                setup::left::delete(&own, tree, platform)
+            }
+        };
+        println!("  {what}: {command}");
+    }
+    for (count, command) in setup::left::run_folders(inputs, platform) {
+        println!(
+            "  what Claude Code kept of {count} background run{}: {command}",
+            plural(count)
+        );
     }
     let exe = hooks::current_exe()?;
-    for command in setup::left::program_commands(inputs, &exe, Platform::current()) {
+    for command in setup::left::program_commands(inputs, &exe, platform) {
         println!("  the programs: {command}");
     }
     Ok(())

@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::approval;
 use crate::config::{self, Inputs, Platform};
 use crate::drafting;
-use crate::fires;
+use crate::fires::{self, Refusal};
 use crate::hooks;
 use crate::host::{self, Boundary, Host};
 use crate::post_edit;
@@ -28,7 +28,7 @@ use crate::rule::{
     example_name, stored_file, Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger,
 };
 use crate::rules::{self, Failure};
-use crate::shell;
+use crate::shell::{self, Act};
 use crate::shell_edits;
 use crate::store::{self, Store};
 use crate::workdir::Here;
@@ -76,6 +76,7 @@ enum Kind {
     Tool {
         name: GlobMatcher,
         command: Option<Regex>,
+        piped_into: Option<Regex>,
         input: BTreeMap<String, Value>,
     },
     Path(GlobSet),
@@ -88,6 +89,7 @@ impl Matcher {
             Trigger::Tool {
                 name,
                 command,
+                piped_into,
                 input,
             } => Kind::Tool {
                 input: input.clone(),
@@ -97,6 +99,7 @@ impl Matcher {
                     .map_err(|error| format!("tool glob `{name}`: {error}"))?
                     .compile_matcher(),
                 command: command.as_deref().map(regex).transpose()?,
+                piped_into: piped_into.as_deref().map(regex).transpose()?,
             },
             Trigger::Path { globs } => {
                 let mut builder = GlobSetBuilder::new();
@@ -161,6 +164,7 @@ impl Matcher {
                 Kind::Tool {
                     name,
                     command,
+                    piped_into,
                     input,
                 },
                 SteerEvent::Tool {
@@ -177,9 +181,10 @@ impl Matcher {
                     && match command {
                         None => true,
                         Some(pattern) => {
-                            return given
-                                .as_deref()
-                                .and_then(|text| command_hit(pattern, text, main));
+                            return given.as_deref().and_then(|text| match piped_into {
+                                None => command_hit(pattern, text, main),
+                                Some(into) => pipe_hit(pattern, into, text, main),
+                            });
                         }
                     }
             }
@@ -193,9 +198,50 @@ impl Matcher {
     }
 }
 
+fn in_opaque(pattern: &Regex, text: &str) -> bool {
+    shell::word_starts(text).any(|suffix| pattern.is_match(suffix))
+}
+
+/// How a command that matches `pattern` is piped into one that matches `into`.
+fn pipe_hit(pattern: &Regex, into: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
+    let line = shell::parse(command);
+    let here = |act: &Act| main.is_none_or(|main| act.places.iter().any(|at| main.is_main(at)));
+    if line.piped(
+        |act| !act.opaque && pattern.is_match(&act.text) && here(act),
+        |act| !act.opaque && into.is_match(&act.text),
+    ) {
+        return Some(Hit::Plain);
+    }
+    let found = |pattern: &Regex, act: &Act| match act.opaque {
+        true => in_opaque(pattern, &act.text),
+        false => pattern.is_match(&act.text),
+    };
+    let hidden = line.piped(
+        |act| found(pattern, act) && here(act),
+        |act| found(into, act),
+    ) || line
+        .acts
+        .iter()
+        .any(|act| act.opaque && here(act) && pipes_in_opaque(pattern, into, &act.text));
+    hidden.then_some(Hit::Opaque)
+}
+
+/// Whether text oncebitten cannot parse names such a pipe between two `;`, `&&` or `||`.
+fn pipes_in_opaque(pattern: &Regex, into: &Regex, text: &str) -> bool {
+    let parts = text.split([';', '\n']).flat_map(|text| text.split("&&"));
+    parts.flat_map(|text| text.split("||")).any(|part| {
+        let last = part.match_indices('|').rev().find(|(at, _)| {
+            let after = part[at + 1..]
+                .trim_start_matches(|c: char| c.is_whitespace() || "&'\"".contains(c));
+            into.is_match(after)
+        });
+        last.is_some_and(|(at, _)| in_opaque(pattern, &part[..at]))
+    })
+}
+
 fn command_hit(pattern: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
     let line = shell::parse(command);
-    let in_opaque = |text: &str| shell::word_starts(text).any(|suffix| pattern.is_match(suffix));
+    let in_opaque = |text: &str| in_opaque(pattern, text);
     let (plain, opaque) = match main {
         None => (
             line.commands.iter().any(|simple| pattern.is_match(simple)),
@@ -457,8 +503,7 @@ fn render_approved(
     if decision.is_empty() {
         return None;
     }
-    // Codex parses but ignores "ask"; cursor, opencode and pi have no confirmed ask, so they deny.
-    let can_ask = matches!(host, Host::Claude | Host::Copilot);
+    let can_ask = can_ask(host);
     let mut denied = decision.deny.clone();
     if !can_ask {
         denied.extend(decision.ask.iter().cloned());
@@ -532,6 +577,25 @@ fn render_approved(
     Some(value.to_string())
 }
 
+/// Codex parses but ignores "ask"; cursor, opencode and pi have no confirmed ask, so they deny.
+fn can_ask(host: Host) -> bool {
+    matches!(host, Host::Claude | Host::Copilot)
+}
+
+/// What a refused call is recorded as: its command, else the tool and its files.
+fn call_text(event: &SteerEvent) -> Option<String> {
+    match event {
+        SteerEvent::Tool {
+            command: Some(command),
+            ..
+        } => Some(command.clone()),
+        SteerEvent::Tool { tool, paths, .. } => {
+            Some(format!("{tool} {}", paths.join(" ")).trim_end().to_owned())
+        }
+        SteerEvent::Prompt { .. } => None,
+    }
+}
+
 /// Runs the steer hook for one payload: normalizes it, loads the active steer
 /// rules for the agent's working directory and renders the host's output.
 pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>> {
@@ -539,7 +603,7 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         if let Some(input) = host::normalize_boundary(payload)? {
             let inputs = at_cwd(inputs, input.cwd.as_deref());
             return match input.boundary {
-                Boundary::SessionStart => session_start(&inputs),
+                Boundary::SessionStart => session_start(host, &inputs, input.session.as_deref()),
                 Boundary::Stop { continued } => stop(&inputs, input.session.as_deref(), continued),
             };
         }
@@ -576,12 +640,34 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     }
     let output = render_approved(host, &input.event, &decision, approved);
     if output.is_some() {
-        let fired: Vec<&str> = active
+        let effects: Vec<(&str, Effect)> = active
             .iter()
-            .filter(|(_, steer, main)| effect(&input.event, &input.input, steer, *main).is_some())
-            .map(|(id, ..)| *id)
+            .filter_map(|(id, steer, main)| {
+                Some((*id, effect(&input.event, &input.input, steer, *main)?))
+            })
             .collect();
-        fires::record(&inputs.vars, &inputs.cwd, &fired);
+        let fired: Vec<&str> = effects.iter().map(|(id, _)| *id).collect();
+        let refusing: Vec<&str> = effects
+            .iter()
+            .filter(|(_, effect)| match effect {
+                Effect::Deny => true,
+                Effect::Ask => !can_ask(host),
+                Effect::Inform => false,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        match call_text(&input.event) {
+            Some(call) => fires::record_refusal(
+                &inputs,
+                &fired,
+                &Refusal {
+                    rules: &refusing,
+                    session: input.session.as_deref(),
+                    call: &call,
+                },
+            ),
+            None => fires::record(&inputs.vars, &inputs.cwd, &fired),
+        }
     }
     Ok(output)
 }
@@ -619,7 +705,7 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
     Ok(render_stop(due))
 }
 
-fn session_start(inputs: &Inputs) -> Result<Option<String>> {
+fn session_start(host: Host, inputs: &Inputs, session: Option<&str>) -> Result<Option<String>> {
     let mut output = Map::new();
     let (_, broken) = rules::everywhere(&inputs.vars);
     let skipped = format!("skipped {} rule(s) that apply everywhere", broken.len());
@@ -630,7 +716,9 @@ fn session_start(inputs: &Inputs) -> Result<Option<String>> {
     if !problems.is_empty() {
         output.insert("systemMessage".into(), json!(problems.join("\n")));
     }
-    match proposals::waiting_here(inputs) {
+    // A resumed or compacted session starts again under the same id.
+    let session = session.map(|id| format!("{host:?}:{id}"));
+    match proposals::to_mention(inputs, session.as_deref()) {
         Ok(waiting) if waiting.is_empty() => {}
         Ok(waiting) => {
             output.insert(
@@ -683,7 +771,9 @@ fn waiting_notice(waiting: &[ProposalRow]) -> String {
          show each with `{name} proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `{name} proposals accept <id>` or \
          `{name} proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
-         accept makes the host ask them, or names the command for their own terminal. Ids: {}",
+         accept makes the host ask them, or names the command for their own terminal. \
+         Bring this up once, not again in this session. If they want to leave it, run \
+         `{name} proposals snooze <id>` and never mention that rule again. Ids: {}",
         ids.len(),
         ids.join(", ")
     )

@@ -14,6 +14,7 @@ use crate::evidence::{self, Cluster};
 use crate::host::{self, Host};
 use crate::learning;
 use crate::proposals::{self, Due};
+use crate::reaction::answers_the_agent;
 use crate::redact::redact;
 use crate::signal;
 use crate::store::{self, Store};
@@ -112,8 +113,8 @@ impl Provenance {
         !(self.agent_prompts || (opens_session && (self.agent_brief || !states_rule)))
     }
 
-    /// Whether a stored correction still is one under today's rules. A stored
-    /// prompt may be cut, so the lexicon is asked only about a relay's prompt.
+    /// Whether a stored correction still is one under today's rules. A cut
+    /// prompt may have lost the phrase that made it one, so it stays.
     fn still_corrects(
         &self,
         store: &Store,
@@ -123,10 +124,19 @@ impl Provenance {
         let Some(typed) = self.typed(&event.summary) else {
             return Ok(false);
         };
-        if typed != event.summary && signal::matched_phrases(&typed, lexicon).is_empty() {
+        let phrases = signal::matched_phrases(&typed, lexicon);
+        if typed != event.summary && phrases.is_empty() {
             return Ok(false);
         }
-        Ok(self.can_correct(&typed, store.opens_session(event)?))
+        if !self.can_correct(&typed, store.opens_session(event)?) {
+            return Ok(false);
+        }
+        if phrases.is_empty() || event.summary.chars().count() >= store::SUMMARY_LIMIT {
+            return Ok(true);
+        }
+        let (host, session) = (&event.host, &event.session_id);
+        let history = store.history_before(host, session, event.id, HISTORY_LIMIT)?;
+        Ok(answers_the_agent(&typed, &phrases, &history))
     }
 }
 
@@ -212,6 +222,11 @@ fn record<P: AsRef<str>>(
             || !provenance.can_correct(
                 &event.summary,
                 !store.has_prompt(&event.host, &event.session_id)?,
+            )
+            || !answers_the_agent(
+                &event.summary,
+                &signal::matched_phrases(&event.summary, lexicon),
+                &history,
             ))
     {
         signals.retain(|s| s.kind != signal::USER_CORRECTION);

@@ -295,6 +295,43 @@ fn accept_in_a_terminal_asks_whether_a_command_rule_blocks() {
     assert!(!is_active(&repo));
 }
 
+#[cfg(unix)]
+#[test]
+fn enter_at_a_terminal_takes_the_effect_the_question_shows() {
+    let plain = format!("oncebitten proposals accept {ID}");
+    for (answer, says, blocks) in [
+        ("\n", "is active and blocks the agent's command", true),
+        ("block\n", "is active and blocks the agent's command", true),
+        ("remind\n", "is active and reminds the agent", false),
+    ] {
+        let repo = waiting();
+        let said = repo.at_terminal(&plain, answer, &[]);
+        assert!(
+            said.contains("effect: blocks the agent's command"),
+            "{said}"
+        );
+        assert!(said.contains("[BLOCK/remind]"), "{said}");
+        assert!(said.contains(says), "{answer:?} {said}");
+        assert_eq!(decision(&repo) == "deny", blocks, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_yes_to_blocking_is_no_yes_to_a_reminder_and_the_other_way_round() {
+    let plain = format!("oncebitten proposals accept {ID}");
+    let remind = format!("{plain} --remind");
+    for (asked, ran) in [
+        (&plain, &["proposals", "accept", ID, "--remind"][..]),
+        (&remind, &["proposals", "accept", ID][..]),
+    ] {
+        let repo = waiting();
+        let secret = approval_secret(&hook(&repo, "claude", Some("default"), asked));
+        let refused = repo.run(ran, &[("ONCEBITTEN_APPROVAL", &secret)]);
+        assert_eq!(code(&refused), 2, "{}", both(&refused));
+        assert!(!is_active(&repo));
+    }
+}
+
 #[test]
 fn an_accepted_reminder_says_so_and_lists_the_same_word() {
     let repo = waiting_reminder();

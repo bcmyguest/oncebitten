@@ -350,7 +350,7 @@ fn a_steer_engine_draft_needs_mode_steer() {
 }
 
 #[test]
-fn a_steer_draft_writes_an_inform_rule_with_the_recorded_command_as_bad() {
+fn a_steer_draft_writes_a_blocking_rule_with_the_recorded_command_as_bad() {
     let draft = steer_draft(
         "steer",
         "steer",
@@ -363,12 +363,13 @@ fn a_steer_draft_writes_an_inform_rule_with_the_recorded_command_as_bad() {
     let text = std::fs::read_to_string(dir.join("rule.toml")).unwrap();
     assert!(text.contains("engine = \"steer\""), "{text}");
     assert!(text.contains("[steer]"), "{text}");
-    assert!(text.contains("action = \"inform\""), "{text}");
+    assert!(text.contains("action = \"deny\""), "{text}");
+    assert!(text.contains("status = \"proposed\""), "{text}");
     let rule = rule::load_rule(&dir).unwrap();
     let Check::Steer(steer) = &rule.check else {
         panic!("expected a steer rule, got {:?}", rule.check);
     };
-    assert_eq!(steer.action, rule::Action::Inform);
+    assert_eq!(steer.action, rule::Action::Deny);
     assert_eq!(
         oncebitten::steer::replay(&dir, steer),
         oncebitten::replay::Verdict::Proven
@@ -439,6 +440,20 @@ fn a_steer_draft_trigger_without_flags_keys_on_the_subcommand() {
     assert!(fires(&steer, "npm install is-odd"));
     assert!(!fires(&steer, "npm ci"));
     assert!(!fires(&steer, "pnpm install left-pad"));
+}
+
+#[test]
+fn a_steer_draft_about_a_pipe_leaves_the_plain_command_alone() {
+    let mut draft = steer_draft("steer", "steer", &steer_event("Bash", "npm test | tail -5"));
+    draft["fixed"]["content"] = steer_event("Bash", "npm test").into();
+    let draft: Draft = serde_json::from_value(draft).unwrap();
+    let parent = TempDir::new().unwrap();
+    let dir = draft.write(parent.path()).unwrap();
+    let Check::Steer(steer) = rule::load_rule(&dir).unwrap().check else {
+        panic!("expected a steer rule");
+    };
+    assert!(fires(&steer, "npm test 2>&1 | grep x"));
+    assert!(!fires(&steer, "npm test"));
 }
 
 #[test]

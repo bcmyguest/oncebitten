@@ -481,6 +481,18 @@ fn ci_workflow_syncs_frozen_before_the_pr_gate() {
     );
 }
 
+/// A newer commit cancels the older run of its own pull request; a run on main is never cancelled.
+#[test]
+fn ci_workflow_cancels_only_older_runs_of_the_same_pull_request() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let wanted = "concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+";
+    assert!(text.replace("\r\n", "\n").contains(wanted));
+}
+
 /// The pre-commit hook and every CI template must call commands that exist.
 #[test]
 fn hook_and_templates_call_real_gate_commands() {

@@ -14,7 +14,9 @@ use crate::baseline;
 use crate::check;
 use crate::config::{self, Inputs, Loaded, Platform, Runtime};
 use crate::engine::native::{self, find_on_path, spawn_path};
+use crate::evidence;
 use crate::exceptions;
+use crate::fires::{self, Refused};
 use crate::gate;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
 use crate::host::{Host, ALL_HOSTS};
@@ -23,15 +25,21 @@ use crate::lockfile;
 use crate::needs;
 use crate::precision;
 use crate::proof::Validity;
+use crate::redact::redact;
 use crate::registry::Resolved;
 use crate::rule::{Check, Mode, Status};
 use crate::rules::{self, Failure};
 use crate::setup::{self, PushStep};
 use crate::signal::ALL_SIGNALS;
-use crate::store::{self, Probe};
+use crate::stats::plural;
+use crate::store::{self, Probe, Store, TriageFailure};
 
 /// The first release with the `pre-push` stage name the gate hook uses.
 pub const MIN_PRE_COMMIT: (u64, u64, u64) = (3, 2, 0);
+const FAILED_RUNS_SHOWN: usize = 3;
+/// What Claude Code answers without a sign-in.
+const SIGNED_OUT: &str = "Not logged in";
+const SIGN_IN_HINT: &str = "Claude Code gives its hooks no CLAUDE_CODE_OAUTH_TOKEN, so a background run needs the sign-in that `claude` stores with /login";
 const PRE_COMMIT: &str = "pre-commit";
 const PRE_COMMIT_CONFIG: &str = ".pre-commit-config.yaml";
 /// The first prek release with the `pre-push` hook type (prek CHANGELOG, 0.1.5).
@@ -230,6 +238,7 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
     let project = repo.as_deref().unwrap_or(&inputs.cwd);
     lines.extend(capture_hooks(inputs, project));
     lines.push(evidence_store(inputs));
+    lines.extend(refused_calls(inputs));
     lines.push(match (runtime, gateway) {
         (Runtime::Local, None) => ok("replay", "runs on this machine, within limits"),
         _ => openshell(gateway),
@@ -252,9 +261,69 @@ fn background_learning(inputs: &Inputs, loaded: &Loaded) -> Line {
         }
     };
     let text = text.replace("\n  ", "; ");
-    match learning::missing_program(&loaded.config) {
-        Some(program) if state == State::On => warn(check, text, install_hint(program)),
-        _ => ok(check, text),
+    if state != State::On {
+        return ok(check, text);
+    }
+    if let Some(program) = learning::missing_program(&loaded.config) {
+        return warn(check, text, install_hint(program));
+    }
+    match failed_runs(inputs) {
+        Ok(runs) if runs.is_empty() => ok(check, text),
+        Ok(runs) => {
+            let shown: Vec<String> = runs.iter().map(failed_run).collect();
+            let text = format!("{text}; the last runs failed: {}", shown.join("; "));
+            warn(check, text, failed_run_hint(&runs))
+        }
+        Err(error) => warn(check, format!("{error:#}"), "see the evidence store line"),
+    }
+}
+
+/// Reads what the runs recorded, so it costs no model call. A cluster that expired or was
+/// rejected cannot run again, so its failure is history.
+fn failed_runs(inputs: &Inputs) -> Result<Vec<TriageFailure>> {
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    if !matches!(store::probe(&path)?, Probe::Current) {
+        return Ok(Vec::new());
+    }
+    let store = Store::open_read_only(&path)?;
+    let mut runs = store.failed_triage_runs()?;
+    if !runs.is_empty() {
+        let clusters = evidence::load(&store)?;
+        runs.retain(|run| {
+            let mut known = clusters.iter().filter(|one| one.id == run.cluster);
+            known.any(|one| one.rejection.is_none())
+        });
+        runs.truncate(FAILED_RUNS_SHOWN);
+    }
+    Ok(runs)
+}
+
+fn failed_run(run: &TriageFailure) -> String {
+    let when = jiff::Timestamp::from_millisecond(run.ts).map_or_else(
+        |_| run.ts.to_string(),
+        |ts| {
+            let local = ts.to_zoned(jiff::tz::TimeZone::system());
+            local.strftime("%Y-%m-%d %H:%M").to_string()
+        },
+    );
+    format!(
+        "{when} {} {}: {}",
+        run.host.as_deref().unwrap_or("unknown host"),
+        run.cluster,
+        redact(&run.error)
+    )
+}
+
+fn failed_run_hint(runs: &[TriageFailure]) -> String {
+    let name = hooks::command_name();
+    let retry: Vec<String> = runs
+        .iter()
+        .map(|run| format!("{name} triage {}", run.cluster))
+        .collect();
+    let retry = format!("to try again, in your terminal: {}", retry.join("; "));
+    match runs.iter().any(|run| run.error.contains(SIGNED_OUT)) {
+        true => format!("{SIGN_IN_HINT}; {retry}"),
+        false => retry,
     }
 }
 
@@ -1042,6 +1111,36 @@ fn evidence_store(inputs: &Inputs) -> Line {
             format!("move {shown} aside; capture starts a new store"),
         ),
     }
+}
+
+/// Points to the refused calls, so that a person judges them. `None` without a
+/// store or a repository, which other lines report.
+fn refused_calls(inputs: &Inputs) -> Option<Line> {
+    let check = "refused calls";
+    config::repo_root(&inputs.cwd)?;
+    let path = store::events_db_path_for(&inputs.vars, Platform::current()).ok()?;
+    if !matches!(store::probe(&path), Ok(Probe::Current)) {
+        return None;
+    }
+    let rules = Store::open_read_only(&path)
+        .and_then(|store| fires::here(&store, inputs, None))
+        .ok()?;
+    let refused: Vec<Refused> = rules.into_iter().filter_map(|rule| rule.refused).collect();
+    let days = refused.first()?.days;
+    let window = format!("in the last {}", plural(days as usize, "day"));
+    let calls: usize = refused.iter().map(|refused| refused.count).sum();
+    let rules = refused.iter().filter(|refused| refused.count > 0).count();
+    Some(ok(
+        check,
+        match calls {
+            0 => format!("none recorded here {window}"),
+            _ => format!(
+                "{calls} by {} here {window}; judge whether they were right: {} stats",
+                plural(rules, "rule"),
+                hooks::command_name()
+            ),
+        },
+    ))
 }
 
 /// The stderr line for a draft that needs OpenShell: a PATH lookup, no process.

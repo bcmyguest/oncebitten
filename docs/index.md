@@ -49,7 +49,7 @@ A drafted pattern or diff rule needs a proof before you can accept it. `oncebitt
 oncebitten config show            # merged configuration as TOML
 oncebitten config show --origin   # annotate each value with its layer
 oncebitten config path            # configuration files it reads
-oncebitten draft code|command ...  # turn one sentence into a tested rule that waits for your yes
+oncebitten draft code|command|diff ...  # turn one sentence into a tested rule that waits for your yes
 oncebitten proposals list         # rules that wait; then show, accept, reject or deliver <id>
 oncebitten check                  # run active rules on your uncommitted changes (a push is judged by its commits)
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit or shell command (hooks install adds it)

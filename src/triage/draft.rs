@@ -4,11 +4,13 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{astgrep, diff};
+use crate::named;
+use crate::pipes::{self, Asked};
 use crate::replay::Verdict;
 use crate::rule::{
     self, example_name, is_fixture_named, is_kebab_case, stored_name, Check, Mode, Status,
 };
-use crate::spellings::{self, Drafted};
+use crate::spellings::{self, Drafted, Valued};
 use crate::steer::{self, SteerEvent};
 
 /// Subcommands that run the tool named after them, as `npx` does.
@@ -17,6 +19,29 @@ const RUNNERS: [(&str, &str); 4] = [
     ("npm", "x"),
     ("pnpm", "dlx"),
     ("yarn", "dlx"),
+];
+/// Subcommands that take one more: `docker volume prune`; `*` is every one.
+const NESTED: [(&str, &str); 17] = [
+    ("aws", "*"),
+    ("brew", "services"),
+    ("bun", "run"),
+    (
+        "docker",
+        "builder|buildx|compose|config|container|context|image|manifest|network|node|plugin|secret|service|stack|swarm|system|trust|volume",
+    ),
+    ("gcloud", "*"),
+    ("gh", "*"),
+    ("git", "bisect|config|lfs|notes|reflog|remote|stash|submodule|worktree"),
+    ("helm", "plugin|repo"),
+    ("kubectl", "config|rollout|set"),
+    ("npm", "run|run-script"),
+    ("pnpm", "run|run-script"),
+    ("podman", "container|image|network|pod|system|volume"),
+    ("poetry", "env|self"),
+    ("terraform", "state|workspace"),
+    ("tofu", "state|workspace"),
+    ("uv", "pip|python|tool"),
+    ("yarn", "run"),
 ];
 pub const MAX_ID_CHARS: usize = 64;
 pub const MAX_TEXT_CHARS: usize = 1000;
@@ -82,6 +107,8 @@ pub struct Draft {
 pub struct CommandTrigger {
     pub tool: String,
     pub command: String,
+    /// Regex of the command that takes the output, when the pipe is the mistake.
+    pub piped_into: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,7 +169,7 @@ struct NeedsToml {
     model: &'static str,
 }
 
-/// A steer rule's `[steer]` table. A steer draft always informs.
+/// A steer rule's `[steer]` table. A command draft denies, a prompt draft can only inform.
 #[derive(Serialize)]
 struct SteerToml<'a> {
     action: &'a str,
@@ -155,13 +182,20 @@ struct SteerToml<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum TriggerToml<'a> {
-    Tool { tool: String, command: String },
-    Prompt { prompt: &'a str },
+    Tool {
+        tool: String,
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        piped_into: Option<String>,
+    },
+    Prompt {
+        prompt: &'a str,
+    },
 }
 
 /// The `[steer]` table for a steer draft. A prompt draft triggers on its own
 /// regex and speaks at stop. A command draft takes the recorded command's
-/// tool and its `default_trigger`. `None` for other engines.
+/// tool and its `recorded_trigger`. `None` for other engines.
 fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     if draft.engine != Engine::Steer {
         return None;
@@ -176,15 +210,32 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     }
     if let Some(trigger) = &draft.trigger {
         return Some(SteerToml {
-            action: "inform",
+            action: "deny",
             at: None,
             message: draft.rationale.trim(),
             trigger: TriggerToml::Tool {
                 tool: trigger.tool.clone(),
                 command: trigger.command.clone(),
+                piped_into: trigger.piped_into.clone(),
             },
         });
     }
+    let trigger = recorded_trigger(draft)?;
+    Some(SteerToml {
+        action: "deny",
+        at: None,
+        message: draft.rationale.trim(),
+        trigger: TriggerToml::Tool {
+            tool: trigger.tool,
+            command: trigger.command,
+            piped_into: trigger.piped_into,
+        },
+    })
+}
+
+/// What a steer draft without a trigger of its own looks for: the pipe in its
+/// `bad` command when that is the mistake, else the command's `default_trigger`.
+pub fn recorded_trigger(draft: &Draft) -> Option<CommandTrigger> {
     let event = steer_event(&draft.bad.content).ok()?;
     let allowed: Vec<String> = std::iter::once(&draft.fixed)
         .chain(draft.corpus.iter().flatten())
@@ -199,23 +250,41 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     else {
         return None;
     };
-    Some(SteerToml {
-        action: "inform",
-        at: None,
-        message: draft.rationale.trim(),
-        trigger: TriggerToml::Tool {
+    let pipe = pipes::drafted(&Asked {
+        sentence: &draft.description,
+        bad: &command,
+        allowed: &allowed,
+        regex: None,
+        piped_into: None,
+        exact: false,
+    });
+    Some(match pipe {
+        Some(pipe) => CommandTrigger {
+            tool,
+            command: pipe.command,
+            piped_into: Some(pipe.piped_into),
+        },
+        None => CommandTrigger {
             tool,
             command: default_trigger(&command, &allowed),
+            piped_into: None,
         },
     })
 }
 
-/// The regex of a drafted rule against `command`: it also finds the forms known to do
-/// the same, unless one is in `allowed`; for other commands it is `command_trigger`.
+/// The regex of a drafted rule against `command`; see [`trigger_for`].
 pub fn default_trigger(command: &str, allowed: &[&str]) -> String {
-    let bad = after_cd(command.trim());
+    trigger_for("", command, allowed)
+}
+
+/// The regex of a drafted rule against `command`: it also finds the forms known to do
+/// the same, unless one is in `allowed`. For other commands it is `command_trigger`,
+/// kept to the words that `sentence` names or that `allowed` lacks.
+pub fn trigger_for(sentence: &str, command: &str, allowed: &[&str]) -> String {
+    let bad = named::without_sudo(sentence, after_cd(command.trim()), allowed);
     let typed = command_trigger(bad);
     let tried = spellings::try_on(&Drafted {
+        sentence,
         regex: &typed,
         written: false,
         bad,
@@ -223,38 +292,77 @@ pub fn default_trigger(command: &str, allowed: &[&str]) -> String {
         closest: true,
     });
     match tried.wider {
-        Some(same) if !tried.broader => same,
-        _ => typed,
+        Some(same) if !tried.broader => return same,
+        _ => {}
     }
+    let sentence = if tried.known { "" } else { sentence };
+    named::narrowed(sentence, bad, allowed, &typed).unwrap_or(typed)
 }
 
-/// A regex for `command`'s program, its first subcommand (a word before any
-/// flag) and its first flag. Only options may stand between the program and the
-/// subcommand, so `npm install` leaves `npm run install` alone. Leading
-/// `NAME=value` assignments are skipped and the program may carry a path, so
-/// `git push --force origin main` becomes a trigger that also matches
-/// `git -C repo push origin dev --force` but not `git push origin main`.
+/// `command_trigger`, narrowed when it also finds an allowed example.
+pub fn exact_trigger(command: &str, allowed: &[&str]) -> String {
+    let typed = command_trigger(command);
+    named::narrowed("", command, allowed, &typed).unwrap_or(typed)
+}
+
+/// A regex for `command`'s program, its subcommand and its first flag. Only
+/// options may stand between the program and the subcommand, so `npm install`
+/// leaves `npm run install` alone. Leading `NAME=value` assignments are skipped
+/// and the program may carry a path, so `git push --force origin main` becomes
+/// a trigger that also matches `git -C repo push origin dev --force` but not
+/// `git push origin main`.
 pub fn command_trigger(command: &str) -> String {
-    let Some((program, subcommand, flag)) = command_head(command) else {
+    let Some(head) = command_head(command) else {
         return format!("^{}$", regex::escape(command));
     };
-    let words: Vec<String> = program.split(' ').map(regex::escape).collect();
-    let mut pattern = format!(r"^\s*(?:\S*/)?{}", words.join(r"\s+"));
-    if let Some(word) = subcommand {
-        let options = spellings::options(&program);
-        pattern.push_str(&format!(r"{options}\s+{}", regex::escape(word)));
+    let mut pattern = head.base();
+    if let Some(flag) = head.flag.map(regex::escape) {
+        let after = format!(r"(?s:\s.*)?\s{flag}");
+        pattern = match head.leading {
+            // The flag may stand on either side of the subcommand.
+            true => {
+                let (start, words) = (head.start(), head.subcommand());
+                let options = spellings::options(&head.program);
+                format!(r"{start}(?:{options}\s+{flag}{words}|{words}{after})")
+            }
+            false => pattern + &after,
+        };
     }
-    if let Some(flag) = flag {
-        pattern.push_str(&format!(r"(?s:\s.*)?\s{}", regex::escape(flag)));
-    }
-    pattern.push_str(r"(?:\s|$)");
-    pattern
+    pattern + spellings::END
 }
 
-/// `command`'s program without its path (`python -m pip` and `npm exec` are one program), its
-/// first word before any flag, and its first flag. Leading `NAME=value`
-/// assignments are skipped.
-fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
+/// What a trigger looks for in a command.
+pub struct Head<'a> {
+    /// Without its path; `python -m pip` and `npm exec` are one program.
+    pub program: String,
+    /// The subcommand, two words for `docker volume prune`.
+    pub words: Vec<&'a str>,
+    /// The first flag, without the options that take a value before the subcommand.
+    pub flag: Option<&'a str>,
+    /// Whether `flag` stands before the subcommand.
+    pub leading: bool,
+}
+
+impl Head<'_> {
+    fn start(&self) -> String {
+        let words: Vec<String> = self.program.split(' ').map(regex::escape).collect();
+        format!("{}{}", spellings::START, words.join(r"\s+"))
+    }
+
+    fn subcommand(&self) -> String {
+        let options = spellings::options(&self.program);
+        let word = |word: &&str| format!(r"{options}\s+{}", regex::escape(word));
+        self.words.iter().map(word).collect()
+    }
+
+    /// A regex for the program and its subcommand.
+    pub fn base(&self) -> String {
+        format!("{}{}", self.start(), self.subcommand())
+    }
+}
+
+/// Leading `NAME=value` assignments are skipped.
+pub fn command_head(command: &str) -> Option<Head<'_>> {
     let mut words = command
         .split_whitespace()
         .skip_while(|word| is_assignment(word));
@@ -267,16 +375,51 @@ fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
     } else if rest.len() > 1 && RUNNERS.contains(&(program.as_str(), rest[0])) {
         program = format!("{program} {}", rest.remove(0));
     }
-    let flag = rest.iter().position(|word| word.starts_with('-'));
-    let subcommand = rest[..flag.unwrap_or(rest.len())].first().copied();
-    Some((program, subcommand, flag.map(|index| rest[index])))
+    let mut leading = None;
+    let mut at = 0;
+    while let Some(word) = rest.get(at).filter(|word| word.starts_with('-')) {
+        // Only in a program whose options are listed is the word after one a subcommand.
+        match spellings::takes_value(&program, word) {
+            None => break,
+            Some(Valued::Next) => at += 1,
+            Some(Valued::Attached) => {}
+            Some(Valued::No) => leading = leading.or(Some(*word)),
+        }
+        at += 1;
+    }
+    let plain = |word: &&&str| !word.starts_with('-');
+    let mut words: Vec<&str> = rest.get(at).filter(plain).copied().into_iter().collect();
+    if words.is_empty() {
+        at = 0;
+        leading = None;
+    }
+    let nested = |sub: &str| {
+        let known = NESTED.iter().find(|(name, _)| *name == program);
+        known.is_some_and(|(_, subs)| *subs == "*" || subs.split('|').any(|known| known == sub))
+    };
+    if words.first().is_some_and(|sub| nested(sub)) {
+        words.extend(rest.get(at + 1).filter(plain));
+    }
+    let mut after = rest.iter().skip(at + words.len()).copied();
+    let flag = leading.or_else(|| after.find(|word| word.starts_with('-')));
+    Some(Head {
+        program,
+        words,
+        flag,
+        leading: leading.is_some(),
+    })
 }
 
 /// Whether both commands run the same program and subcommand, after any
 /// leading `cd <dir> &&`.
 pub fn similar_commands(one: &str, other: &str) -> bool {
     let head = |command: &str| {
-        command_head(after_cd(command)).map(|(program, sub, _)| (program, sub.map(str::to_owned)))
+        command_head(after_cd(command)).map(|head| {
+            (
+                head.program,
+                head.words.first().map(|word| (*word).to_owned()),
+            )
+        })
     };
     head(one).is_some_and(|found| Some(found) == head(other))
 }

@@ -142,7 +142,7 @@ fn relay_markers_come_from_config() {
     .unwrap();
     capture(home.path(), &payload("s1", "[bot] stop, do not push"), &[]);
     assert_eq!(corrections(home.path()), 0);
-    capture(home.path(), &payload("s1", PEER_FRAME), &[]);
+    capture(home.path(), &payload("s1", "[ai-collab] no, stop"), &[]);
     assert_eq!(corrections(home.path()), 1);
 }
 

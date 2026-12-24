@@ -29,7 +29,7 @@ rule:
     - pattern: "datetime.datetime.utcnow()"`;
 
 const stops = [
-  { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command. Accept a drafted one with <code>--deny</code>; without it the rule only reminds the agent. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
+  { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command. A drafted one blocks once you accept it; accept it with <code>--remind</code> and it only reminds the agent. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
   { when: 'After an edit', what: '<b>Reports.</b> Pattern rules, diff rules and linters that run per file check what the agent just wrote. The agent gets the finding right after the edit. Tested live in Claude Code; built from the hosts’ docs for Codex, Copilot CLI and pi.', command: 'oncebitten post-edit', slug: 'lsp' },
   { when: 'On git push', what: '<b>Blocks.</b> The pre-push hook checks each push against the pattern, diff and linter rules, whichever agent or person made it.', command: 'oncebitten gate pre-push', slug: 'gate' },
   { when: 'On a pull request', what: '<b>Fails the CI job.</b> Commit the rule with <code>oncebitten proposals deliver</code> and add the job, and your whole team gets the same check. The job uses the base branch’s rules, so a pull request cannot weaken a rule to pass. Make it a required check to block the merge.', command: 'oncebitten gate pr', slug: 'gate' },
@@ -121,7 +121,7 @@ also tried, blocked:
 …
 
 $ oncebitten proposals accept \
-    9c1c833b039b --deny</code></pre>
+    9c1c833b039b</code></pre>
           </li>
           <li>
             <h2>The agent tries it again</h2>

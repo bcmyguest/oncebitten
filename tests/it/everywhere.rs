@@ -325,7 +325,7 @@ fn a_reminder_promotes_and_rolls_back() {
     let repo = Repo::new();
     let plain = plain(&repo);
     let id = draft(&repo, &plain);
-    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id]);
+    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id, "--remind"]);
     let promote = format!("rules promote {ID}");
     assert!(stdout(&accepted).contains(&promote), "{}", both(&accepted));
     assert_eq!(refused(&repo, &plain, BAD), None);
@@ -344,11 +344,13 @@ fn a_reminder_promotes_and_rolls_back() {
 fn a_waiting_one_shows_in_every_repository() {
     let repo = Repo::new();
     let id = draft(&repo, &repo.project());
-    for cwd in [untouched(&repo), plain(&repo)] {
+    // A session hears of a waiting rule once.
+    for (session, cwd) in [("one", untouched(&repo)), ("two", plain(&repo))] {
         let listed = repo.run_in(&cwd, &["proposals", "list"]);
         let line = stdout(&listed);
         assert!(line.contains(&id) && line.contains("everywhere"), "{line}");
-        let (answer, _) = hook(&repo, &cwd, "SessionStart", &json!({"source": "startup"}));
+        let start = json!({"source": "startup", "session_id": session});
+        let (answer, _) = hook(&repo, &cwd, "SessionStart", &start);
         let said = answer["hookSpecificOutput"]["additionalContext"].as_str();
         assert!(said.is_some_and(|said| said.contains(&id)), "{answer}");
     }
@@ -451,6 +453,40 @@ fn a_sentence_about_all_projects_gets_the_flag_offered() {
     let listed = stdout(&repo.run(&["proposals", "list"], &[]));
     assert!(!listed.contains(&proposal(&drafted)), "{listed}");
     assert!(listed.contains(&proposal(&again)), "{listed}");
+}
+
+#[test]
+fn a_pipe_rule_can_apply_everywhere() {
+    let repo = Repo::new();
+    let mut draft = vec![
+        "draft",
+        "command",
+        "Never pipe npm test in any of my projects",
+        "--bad",
+        "npm test | tail -5",
+        "--fixed",
+        "npm test",
+    ];
+    let here = repo.run(&draft, &[]);
+    assert_eq!(code(&here), 0, "{}", both(&here));
+    let said = stdout(&here);
+    let mut offered = said
+        .lines()
+        .skip_while(|line| !line.contains("all your projects"));
+    let command = offered.nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(command.ends_with("--everywhere"), "{said}");
+
+    draft.push("--everywhere");
+    let plain = plain(&repo);
+    let drafted = repo.run_in(&plain, &draft);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id, "--deny"]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    for cwd in [&repo.project(), &plain] {
+        assert!(refused(&repo, cwd, "npm test 2>&1 | head").is_some());
+        assert_eq!(refused(&repo, cwd, "npm test"), None);
+    }
 }
 
 #[test]

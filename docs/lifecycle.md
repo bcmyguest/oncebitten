@@ -60,6 +60,8 @@ Every exception, for one file or for `**`, needs a person's yes, as [accepting a
 
 ## Change a rule
 
+[`oncebitten stats`](stats.md#refused-calls) shows the last calls each rule refused, with the command that narrows it.
+
 An accepted rule is not edited in place: you draft the new version, and accepting it retires the old one. To also block `npm update` and let `npm ci` stay allowed:
 
 ```sh

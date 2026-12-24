@@ -267,3 +267,79 @@ fn the_removal_names_a_copy_in_the_default_cache() {
     let named = stdout(&output).contains(&copy.display().to_string());
     assert_eq!(named, cfg!(unix), "{}", both(&output));
 }
+
+#[test]
+fn the_folders_that_setup_made_go_and_a_folder_with_your_files_stays() {
+    let repo = Repo::new();
+    let home = repo.root.path().join("home");
+    let codex = home.join(".codex");
+    fs::create_dir_all(&home).unwrap();
+    let ran = |args: &[&str]| {
+        let output = repo.run(args, &[]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        stdout(&output)
+    };
+    let install = ["setup", "--host", "codex", "--yes"];
+    let remove = ["setup", "--remove", "--purge", "--yes"];
+
+    ran(&install);
+    assert!(codex.join("hooks.json").is_file());
+    let planned = ran(&["setup", "--remove", "--dry-run"]);
+    let line = format!("{}: delete if nothing is left in it", codex.display());
+    assert!(planned.contains(&line), "{planned}");
+    let said = ran(&remove);
+    assert!(!codex.exists() && !data(&repo).exists(), "{said}");
+    let again = ran(&remove);
+    assert!(again.contains("nothing to remove"), "{again}");
+
+    ran(&install);
+    touch(&codex.join("config.toml"), "mine");
+    let said = ran(&remove);
+    assert!(codex.join("config.toml").is_file(), "{said}");
+    assert!(!data(&repo).exists(), "{said}");
+
+    // A folder that was there before setup is not setup's, empty or not.
+    fs::remove_file(codex.join("config.toml")).unwrap();
+    ran(&install);
+    let said = ran(&remove);
+    assert!(codex.is_dir(), "{said}");
+}
+
+#[test]
+fn the_removal_names_your_config_and_the_temporary_folders_of_background_runs() {
+    let repo = Repo::new();
+    repo.run(&["setup", "--learn", "off"], &[]);
+    let paths = stdout(&repo.run(&["config", "path"], &[]));
+    let config = paths.lines().find_map(|line| line.strip_prefix("user"));
+    let config = PathBuf::from(config.unwrap().trim());
+    assert!(config.is_file(), "{paths}");
+    let config = config.parent().unwrap().to_owned();
+    let temp = repo.root.path().join("temp");
+    let of_run = temp.join("claude-1002/-tmp-oncebitten-triage-aB3xY9");
+    let theirs = temp.join("claude-1002/-home-you-oncebitten-triage-notes-mine");
+    for dir in [&of_run, &theirs] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let env = [("CLAUDE_CODE_TMPDIR", temp.to_str().unwrap())];
+    let output = repo.run(&["setup", "--remove", "--yes"], &env);
+    let said = stdout(&output);
+    let line = format!(
+        "  your settings: {}",
+        left::delete(&[config], true, Platform::current())
+    );
+    assert!(said.contains(&line), "{line}: {said}");
+    let line = said
+        .lines()
+        .find(|line| line.contains(&temp.display().to_string()) && line.contains("background run"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(line.contains("kept of 1 background run: "), "{line}");
+    assert!(of_run.is_dir());
+
+    #[cfg(unix)]
+    {
+        let command = line.split_once(": ").unwrap().1;
+        let ran = Command::new("/bin/sh").args(["-c", command]).status();
+        assert!(ran.unwrap().success());
+        assert!(!of_run.exists() && theirs.is_dir());
+    }
+}

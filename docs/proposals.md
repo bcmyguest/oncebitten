@@ -13,26 +13,60 @@ oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
+
+oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
+  --changed 'src/api/**' --needs CHANGELOG.md
 ```
+
+`draft diff` is there from 0.12.0.
 
 | Part | Meaning |
 |---|---|
 | the sentence | The rule's description, and what the agent reads when it is blocked |
-| `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
-| `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
+| `code` and `command`: `--bad`, `--fixed` | The mistake and the same thing done right. The rule must find the first and leave the second alone |
+| `code` and `command`: `--clean <text>` | Similar code or a command that must stay allowed; repeatable |
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
 | `command --everywhere` | Apply the rule in every directory you work in, not in this repository only (from 0.12.0); see [Rules for every directory](rules.md#rules-for-every-directory). A draft without it says how to add it, and prints the whole command when your sentence sounds like all your projects |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
-| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake |
+| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake. From 0.12.0 you can leave it out when the sentence names the one call that `--bad` makes and `--fixed` does not: `eval` gives `eval($$$ARGS)`, and the output shows it. Otherwise the error shows a pattern to start from |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
 | `command --regex <regex>` | What to match in each simple command. Default: the program, subcommand and first flag of `--bad`, so a rule from `npm install` leaves `npm run install` alone, and from 0.11.0 also the forms in [the table](#forms-a-draft-knows) that do the same |
 | `command --exact` | Block only the program, subcommand and first flag of `--bad` (from 0.11.0) |
+| `command --piped-into <regex>` | Block the command only when its output is piped into a command the regex matches; `.` is any command (from 0.12.0). See [Pipes](#pipes) |
 | `command --wider` | Add the forms to a `--regex` of your own, and the forms that do less than `--bad` where the draft lists them as not blocked |
+| `diff --changed <glob>` | The files whose change needs another: a path, a directory or a glob from the repository root; repeatable |
+| `diff --needs <glob>` | The file that must change in the same push; repeatable, and any one of them is enough |
 
 The command tests the rule on the examples and exits 2 when one fails; nothing is queued then. The `--clean` examples become the rule's `corpus/`; without one, a code rule uses the fixed example. No file of the repository is copied. A passing rule is written to `.oncebitten/rules.local/<id>/` as `proposed` and queued; its example files end in `.txt`, so your linters and tests skip them ([rules.md](rules.md)). The output shows the rule, its examples, what it already finds in the repository and the `accept` command. Drafting the same id again replaces the waiting proposal; one that `proposals deliver` already sent is refused.
+
+### Changed A without B
+
+`draft diff` refuses a push that changes some files and not another. It makes the examples from your globs and the files git tracks:
+
+```text
+changing-src-api-needs-a-line: Changing src/api/** needs a line in CHANGELOG.md
+effect: blocks the push, and tells the agent after the edit
+matches: a change to src/api/** without one to CHANGELOG.md
+bad:
+  src/api/teams.js
+fixed:
+  src/api/teams.js
+  CHANGELOG.md
+tested: blocks a push that changes src/api/teams.js, lets it through with CHANGELOG.md
+also lets through: CHANGELOG.md alone, README.md alone
+2 tracked files match src/api/**
+it sees which files a push changes, not what changed in them: any edit of CHANGELOG.md is enough, in any commit of the push
+not active yet; to turn it on (an agent shows it to the user first):
+  oncebitten proposals accept 2b697bfcbe73
+```
+
+- It sees which files changed, not what changed in them. A space added to `CHANGELOG.md` passes.
+- A push is judged as a whole: the changelog may come in a later commit of the same push. On Claude Code, Codex, Copilot and pi the agent also hears of it after the edit, and can change the other file next.
+- The output counts the tracked files behind each `--changed`, and names a glob that matches none, which is often a typing error.
+- It refuses globs with which the rule could never block, such as `--needs '**'`.
 
 ### Forms a draft knows
 
@@ -60,15 +94,73 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 | Command | Forms it tries |
 |---|---|
 | `pip`, `npm`, `npx`, `yarn`, `pnpm` | other names of the program and the subcommand (`pip3`, `npm i`); not the short or long form of a flag such as `-g`, and it says so |
+| `git add .`, `-A`, `--all` | each other, `git stage .`, `./`, `:/`, `*`, `$PWD`, `$(pwd)`; `git add '*.rs'` and `git add src/*` stay allowed |
+| `git push origin main`, when the rule names the branch | `-u`, `HEAD:main`, `+main`, `HEAD:refs/heads/main`, `--delete main`; not a plain `git push`, because a rule reads the command and not the branch you are on |
 | `git push --force` | `-f`, `-f` in a cluster such as `-uf`, the flag last, `+ref` |
 | `git reset --hard` | the flag before and after the commit; it has no short form |
 | `git clean -f`, `-fd`, `-fx`, `-fdx` | `--force`, any order and cluster, and the same with more flags, so `-fd` also blocks `-fdx` but not the reverse; a dry run, `-nfd` or `-f -n`, stays allowed |
 | `git commit --no-verify` | `-n`, `-nm`, `-anm`, the flag last |
+| `chmod 777` | `-R`, `0777`, `a+rwx`, `ugo+rwx`, `a=rwx` |
+| `curl … \| sh` | `wget`, other shells, `2>&1 \|`, `\|&`; not `bash <(curl …)` or a download that is run later |
+| an edit of a file the rule names, such as `sed -i … .env` | `>`, `>>`, `tee`, `cp`, `mv`, `truncate`, an editor |
 | `rm -rf` | `-fr`, `-r -f`, `-f -r`, `-Rf`, more letters, `--recursive --force` |
 | `git checkout .`, `git restore .` | each other, `git checkout -- .`, `git checkout HEAD -- .` |
 | `docker system prune` | with and without `-f`, `-af`, `--all --force --volumes`; from `-a`, only the forms with `-a` or `--all`; from `--volumes` or `--filter`, only what you typed |
 
-`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or other ways to the same end such as `find -delete`. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that. For a command that is not in the table, `draft` says that it tried no other form.
+`git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or every other way to the same end; it lists the ones it knows, such as `find build -delete`, under NOT blocked. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that.
+
+For a command that is not in the table, the examples and the sentence say how much the rule blocks. "Never use `systemctl --user restart X`" blocks `systemctl --user restart` of any unit and lets `systemctl --user show` through. A word the sentence names must be there: "Never delete the prod namespace" with `kubectl delete ns prod` lets `kubectl delete ns dev` through. The output says that it tried no other form, and how far the rule reaches:
+
+```text
+it blocks every `kubectl delete`, whatever follows; if one of them must stay allowed, draft it again with that command: --clean 'kubectl delete ...'
+```
+
+When nothing tells the bad example from an allowed one, `draft` asks for another example.
+
+### Pipes
+
+From 0.12.0, `draft command` can block a pipe and leave the command itself alone:
+
+```text
+$ oncebitten draft command "Never pipe npm test" --bad 'npm test | tail -5' --fixed 'npm test'
+never-pipe-npm-test: Never pipe npm test
+effect: blocks the agent's command
+matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+test(?:\s|$)
+  piped into: any command
+bad:
+  npm test | tail -5
+fixed:
+  npm test
+tested: blocks your bad example, lets your fixed example through
+also tried, blocked:
+  npm test 2>&1 | tail -5
+  npm test |& tail -5
+  bash -c 'npm test | tail -5'
+  cd web && npm test | tail -5
+  npm test | cat
+  npm test | tee out.txt
+also tried, NOT blocked:
+  npm test
+  npm test > out.txt
+  npm test > >(tail -5)
+not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; one that must be blocked too needs a rule of its own
+to block only the form you typed, draft it again with --exact
+not active yet; to turn it on (an agent shows it to the user first):
+  oncebitten proposals accept a5213d2b44df --deny
+```
+
+A draft is about the pipe when the sentence says "pipe", "piped" or "piping", when a rule about the command alone would also block the fixed or a `--clean` example, or with `--piped-into`. The rule then blocks the program and subcommand before the pipe, whatever their flags. After the pipe it blocks:
+
+| Given | Blocked after the pipe |
+|---|---|
+| nothing more | any command |
+| a sentence with "into tail or head", when `--bad` pipes into one of them | those commands |
+| a `--bad` that pipes into a shell | `sh`, `bash`, `dash`, `zsh`, `ksh` and `fish` |
+| a fixed or `--clean` example with another pipe, such as `npm test \| tee log` | only the program in `--bad` |
+| `--piped-into <regex>` | what the regex matches |
+| `--exact` | the program, subcommand and first flag in `--bad` |
+
+[steer.md](steer.md#pipes) has the rule format and what counts as a pipe.
 
 `draft code` says what a pattern misses and which linter setting does the same job:
 
@@ -82,7 +174,7 @@ A pattern matches the text of the code and does not follow imports, so oncebitte
 
 A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
-When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
+When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", or one that says a change needs another ("Changing the API needs a changelog line", "when the schema changes, docs/schema.md must change too"; from 0.12.0), the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
 
 ### Write the linter's own setting
 
@@ -154,7 +246,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
 - A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
-- Every steer draft writes `action = "inform"`. The draft has no `action` key, so a model request for `deny` fails to parse. Use `accept --deny` to upgrade a command steer.
+- A command steer is drafted with `action = "deny"`: the draft, `proposals show` and the approval question all say it blocks, and a plain `accept` turns that on. A draft itself blocks nothing. The draft has no `action` key, so a model cannot choose it. `accept --remind` turns the rule on as a reminder.
 
 ### Prompt steer drafts
 
@@ -186,7 +278,8 @@ A steer draft with `prompt` set triggers on the user's prompt and speaks when th
 ```
 oncebitten proposals list [--all] [--held]
 oncebitten proposals show <cluster-id>
-oncebitten proposals accept <cluster-id> [--deny]
+oncebitten proposals accept <cluster-id> [--deny | --remind]
+oncebitten proposals snooze <cluster-id>
 oncebitten proposals linter <cluster-id>
 oncebitten proposals reject <cluster-id> --reason <text>
 oncebitten proposals reject <cluster-id> --duplicate-of <other-cluster-id>
@@ -199,9 +292,11 @@ Proposals are keyed by their evidence cluster id.
 - `show` adds the existing hits with up to three sample lines (`path:line: text`), `existing hits: N hits in M files (cited by suggest)` for a suggested convention's checked violations, or `existing hits: not measured` with the reason for the engine, then the rule directory and the text of its files (`rule.toml` and the check file; not fixtures or proof records), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
 - `accept` flips `status = "proposed"` to `status = "active"` only when the rule has a valid proof, or is a native-linter rule, which replay exempts from proofs as the gate does. Otherwise it exits 2 with the reason: no proof, a stale proof, or a finding. It refuses every judge rule until the rule passes its precision gate (roadmap step 16); [review-comments.md](review-comments.md) drafts such rules. A project draft is committed with its `proof.json`; a local draft is gitignored, so share it with `oncebitten proposals deliver`. On activation, `accept` also writes, in the proposal's own repo whatever the cwd, one baseline entry per existing hit of that rule (in `.oncebitten/baseline.local.json` as `local/<id>` for a local rule, else in `.oncebitten/baseline.json`), and keeps the entries of other rules. Later commits that touch those lines pass the gate; a new hit fails it.
 - `accept` needs a person; see [Who can accept](#who-can-accept).
-- `accept` ends by saying what the rule now does: it `blocks`, `warns` or `reminds`, the word `rules list` and `doctor` print too. For a rule that warns, or reminds about a command, it also prints the command that makes it block: `oncebitten rules promote <id>`.
-- Without `--deny`, `accept` in your own terminal asks about a steer proposal that reminds about a command: `Block the command, or only remind the agent? [block/REMIND]`. It takes `block`, `b`, `remind` or `r`; Enter keeps the reminder, and any other answer exits 2 and leaves the proposal waiting. An agent, or an input that is no terminal, gets no question and the reminder.
-- `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
+- `accept` ends by saying what the rule now does: it `blocks`, `warns` or `reminds`, the word `rules list` and `doctor` print too. `show` prints the same words before you decide, as `effect once accepted: ...`. For a rule that warns, or reminds about a command, it also prints the command that makes it block: `oncebitten rules promote <id>`.
+- Without `--deny` or `--remind`, `accept` turns on the effect that the draft shows. In your own terminal it first asks about a command steer: `Block the command, or only remind the agent? [BLOCK/remind]`. It takes `block`, `b`, `remind` or `r`; Enter takes the one in capitals, which is the drafted effect, and any other answer exits 2 and leaves the proposal waiting. An agent, or an input that is no terminal, gets no question.
+- `accept --remind` turns the rule on without blocking: a command steer gets `action = "inform"`, any other rule `mode = "warn"`. The rule is proven again with that setting.
+- `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. Only a draft with `action = "inform"`, such as one queued before 0.12.0, needs it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
+- `snooze` stops every mention of a waiting proposal, at session start and at push. The proposal still waits: `list` shows it, and `accept` and `reject` work. An agent may run it.
 - `reject` records the rejection in the evidence store (as `evidence reject` does) and removes the rule directory if it is still proposed. The cluster is never proposed again.
 - `reject --duplicate-of <other>` rejects the cluster as a duplicate of `<other>`, which must be a queued or rejected proposal, not a finding, other than the cluster itself. It rejects the cluster with the reason `duplicate of <other>`, then stores the link in the `duplicate_of` column; a failed reject stores no link. It never merges or drops another proposal.
 - `accept` and `reject` delete the cluster's captured events and keep one provenance record: outcome, rule, reason, occurrence and session counts, first and last seen, decision time. The `rejections` table, not the events, keeps a rejected cluster from returning.
@@ -213,7 +308,7 @@ Exit 0 on success, 2 on any error.
 An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)), or write a linter setting with `proposals linter`. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
-- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.
+- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, and the effect shown: a yes to a reminder does not turn on a block, nor the reverse. It expires after an hour.
 
 The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
 
@@ -237,11 +332,11 @@ A match is shown as `possible duplicate of <id> (<reason>)` in `proposals list`,
 2 rule proposals waiting: oncebitten proposals list
 ```
 
-The notice never changes the gate's exit code, and the gate never creates the evidence store.
+The notice leaves out snoozed proposals, and prints nothing in a shell that Claude Code or Codex runs (`CLAUDECODE` or `CODEX_THREAD_ID` set): there the session-start notice has said it. It never changes the gate's exit code, and the gate never creates the evidence store.
 
 ## Session-start notice
 
-On claude and codex the steer hook answers `SessionStart` with the count and ids of the rule proposals waiting for the session's repository, and tells the agent to show each to the user, ask whether to accept or reject it, and run `proposals accept` or `proposals reject`. Findings do not count. The hook prints nothing when no proposal waits, and never creates the evidence store. `oncebitten hooks install` and the claude and codex plugins install it. See [steer.md](steer.md#session-start-notice).
+On claude and codex the steer hook answers `SessionStart` with the count and ids of the rule proposals waiting for the session's repository, and tells the agent to show each to the user, ask whether to accept or reject it, and run `proposals accept` or `proposals reject`. Findings do not count. The hook prints nothing when no proposal waits, and never creates the evidence store. It names a proposal once per session, so a resume or a compaction does not repeat it, and never after `proposals snooze <id>`. A proposal that appears during a session is first named when a session next starts or resumes. `oncebitten hooks install` and the claude and codex plugins install it. See [steer.md](steer.md#session-start-notice).
 
 ## Background triage
 

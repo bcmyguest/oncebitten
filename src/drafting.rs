@@ -12,15 +12,18 @@ use regex::Regex;
 
 use crate::capture::PROMPT_SOURCE_ENV;
 use crate::check;
+use crate::checker;
 use crate::config::{self, Inputs};
 use crate::engine::astgrep::{self, Scanner};
 use crate::evidence;
 use crate::lifecycle;
+use crate::named;
 use crate::pattern_advice::{self, Import, Setting};
+use crate::pipes::{self, Asked, Pipe};
 use crate::proof::Replayed;
 use crate::proposals::{self, ProposalRow, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
-use crate::replay::{host, Verdict, CORPUS_DIR};
+use crate::replay::{host, CheckKind, Verdict, CORPUS_DIR};
 use crate::rule::{self, Check, Mode, Rule, Trigger};
 use crate::rules::Home;
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
@@ -29,7 +32,7 @@ use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
 use crate::triage::draft::{
-    after_cd, command_trigger, default_trigger, CommandTrigger, Draft, DraftFile, Engine,
+    after_cd, command_trigger, exact_trigger, trigger_for, CommandTrigger, Draft, DraftFile, Engine,
 };
 
 /// Every host's shell tool, as the shipped steer rules name it.
@@ -41,14 +44,20 @@ const EXAMPLE_TOOL: &str = "Bash";
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
 /// Languages with one syntax where a pattern reads the same.
 const FAMILY: [&str; 3] = ["javascript", "typescript", "tsx"];
+/// What the grammars name a call.
+const CALLS: [&str; 2] = ["call", "call_expression"];
 const ID_WORDS: usize = 6;
 const MISSES_BAD: &str =
     "the rule does not find the bad example; correct the pattern or the example";
-/// A clause that opens like a standing rule. A miss costs nothing: the person can ask for one.
+/// A clause that opens like a standing rule, or says that one change needs another. A miss costs nothing: the person can ask for one.
 const STATED_RULE: &str = concat!(
     r"(?i)(?:",
     r"(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(?P<next>\w+)",
     r"|(?:^|[.!?;\n]\s*)(?:no,?\s+)?(?:please\s+)?(?:don['\x{2019}]?t use|do not use|stop using)\s+(?P<named>\S+)",
+    r"|(?:^|[.!?;\n]\s*)(?:(?P<pair>changing|changes to|(?:any|every|each) change to)\b",
+    r"|(?P<when>when(?:ever)?|if|every time)\s(?:[^.!?;\n]|\.\w)*?\bchang(?:e|es|ed|ing)\b)",
+    r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b",
+    r"(?:[^.!?;\n]|\.\w)*?(?:\b(?:chang|updat(?:e|es|ed|ing)\b|edit(?:s|ed|ing)?\b|entry\b|lines?\b|tests?\b|docs?\b|migration)|changelog)",
     r")"
 );
 /// Text in quotation marks or backticks: somebody else's words, or a name.
@@ -62,16 +71,20 @@ const VAGUE: [&str; 14] = [
     "the", "it", "that", "this", "them", "those", "these", "any", "more", "so", "too", "your",
     "my", "up",
 ];
+const TO_NARROW: &str = "to block only the form you typed, draft it again with --exact";
 /// "In all my projects": the rule is about the person, not about this repository.
 const EVERY_PROJECT: &str = concat!(
     r"(?i)\b(?:(?:all|any|each|every)(?:\s+of)?(?:\s+(?:my|the|other|single))*",
     r"\s+(?:projects?|repos?|repositor(?:y|ies)|codebases?)|everywhere)\b"
 );
 const HINT: &str = "oncebitten: if the user just stated a standing rule for this repository, draft it now, \
-without asking first: a draft blocks nothing. `oncebitten draft code` (a code pattern) or `oncebitten \
-draft command` (a shell command) takes their sentence, a bad and a fixed example, and tests the rule; \
-see `--help`. When they mean all their projects, or outside a git repository, add `--everywhere` to \
-`draft command`. Show them what it prints and ask whether to turn it on.";
+without asking first: a draft blocks nothing. There are three kinds: `oncebitten draft command` (a shell \
+command the agent must not run), `oncebitten draft code` (a code pattern) and `oncebitten draft diff` (a \
+change to one file that needs a change to another, such as a changelog, tests or docs). Each takes their \
+sentence and tests the rule; see its `--help`. When they mean all their projects, or \
+outside a git repository, add `--everywhere` to `draft command`. Show them what it prints and ask once \
+whether to turn it on; if they want to leave it, run `oncebitten proposals snooze <id>` and never mention \
+that rule again.";
 
 /// What a drafted rule looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +99,18 @@ pub enum Look {
     },
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
+    /// Files whose change needs one to any of `needs`, as globs.
+    Change {
+        changed: Vec<String>,
+        needs: Vec<String>,
+    },
     /// A shell command the agent runs; without a regex, one is made from the bad example.
-    Command { regex: Option<String>, forms: Forms },
+    /// With `piped_into`, only when its output goes down a pipe to such a command.
+    Command {
+        regex: Option<String>,
+        piped_into: Option<String>,
+        forms: Forms,
+    },
 }
 
 /// Which forms of the bad example a command rule blocks.
@@ -144,10 +167,9 @@ fn states_rule(prompt: &str) -> bool {
     let typed = regex(QUOTED).replace_all(&typed, "${before}x");
     let (end, one_off) = (regex(SENTENCE_END), regex(ONE_OFF));
     regex(STATED_RULE).captures_iter(&typed).any(|found| {
-        let (Some(first), named) = (
-            found.name("next").or(found.name("named")),
-            found.name("named"),
-        ) else {
+        let mut named = ["named", "pair", "when"].iter();
+        let named = named.find_map(|name| found.name(name));
+        let Some(first) = found.name("next").or(named) else {
             return false;
         };
         let rest = &typed[first.start()..];
@@ -166,6 +188,12 @@ fn states_rule(prompt: &str) -> bool {
 
 /// What the test of a drafted rule showed, and nothing more.
 pub fn tested(request: &Request) -> String {
+    if let (Look::Change { .. }, Some(needed)) = (&request.look, request.clean.first()) {
+        return format!(
+            "tested: blocks a push that changes {}, lets it through with {needed}",
+            request.bad
+        );
+    }
     let also = match request.clean.len() {
         0 => "example",
         _ => "and clean examples",
@@ -179,16 +207,29 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     let Some(regex) = command_regex(rule) else {
         return Vec::new();
     };
-    let mut lines = report(&spellings::try_on(&drafted(request, regex)), request);
-    let typed = command_trigger(after_cd(request.bad.trim()));
+    if let Some(pipe) = pipe_of(rule) {
+        return tried_pipe(&pipe, request);
+    }
+    let asked = drafted(request, regex);
+    let forms = spellings::try_on(&asked);
+    let mut lines = report(&forms, request);
+    let narrow = forms.wider.is_none() && !forms.missed.is_empty();
+    if !asked.written && (!forms.known || narrow) {
+        lines.extend(named::reach(asked.bad, regex));
+    }
+    let typed = command_trigger(asked.bad);
     let narrow = spellings::try_on(&drafted(request, &typed));
     // The typed regex of `git checkout .` also blocks `git checkout main`, so nobody wants it.
-    if !drafted(request, regex).written
+    if !asked.written
         && regex != typed
         && narrow.harmless.is_empty()
+        && !asked
+            .allowed
+            .iter()
+            .any(|text| spellings::hits(&typed, text))
         && !narrow.missed.is_empty()
     {
-        lines.push("to block only the form you typed, draft it again with --exact".to_owned());
+        lines.push(TO_NARROW.to_owned());
     }
     lines
 }
@@ -215,16 +256,41 @@ pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<S
         .chain(&clean)
         .map(String::as_str)
         .collect();
-    let made = [
-        command_trigger(after_cd(bad.trim())),
-        default_trigger(&bad, &allowed),
-    ];
-    let written = (!made.iter().any(|made| made == regex)).then(|| regex.to_owned());
+    let pipe = pipe_of(&rule);
+    let made = |exact: bool| {
+        pipes::drafted(&Asked {
+            sentence: &rule.description,
+            bad: &bad,
+            allowed: &allowed,
+            regex: None,
+            piped_into: None,
+            exact,
+        })
+    };
+    let look = match &pipe {
+        Some(_) if made(false) == pipe => (None, None, Forms::Same),
+        Some(_) if made(true) == pipe => (None, None, Forms::Typed),
+        Some(pipe) => (
+            Some(regex.to_owned()),
+            Some(pipe.piped_into.clone()),
+            Forms::Same,
+        ),
+        None => {
+            let made = [
+                command_trigger(after_cd(bad.trim())),
+                trigger_for(&rule.description, &bad, &allowed),
+            ];
+            let written = (!made.iter().any(|made| made == regex)).then(|| regex.to_owned());
+            (written, None, Forms::Same)
+        }
+    };
+    let (written, piped_into, forms) = look;
     let request = Request {
         sentence: rule.description.clone(),
         look: Look::Command {
             regex: written,
-            forms: Forms::Same,
+            piped_into,
+            forms,
         },
         bad,
         fixed,
@@ -246,19 +312,122 @@ fn command_regex(rule: &Rule) -> Option<&str> {
     }
 }
 
+fn pipe_of(rule: &Rule) -> Option<Pipe> {
+    let Check::Steer(steer) = &rule.check else {
+        return None;
+    };
+    match &steer.trigger {
+        Trigger::Tool {
+            command: Some(command),
+            piped_into: Some(piped_into),
+            ..
+        } => Some(Pipe {
+            command: command.clone(),
+            piped_into: piped_into.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// What a drafted rule about a pipe does with other forms of its bad example.
+fn tried_pipe(pipe: &Pipe, request: &Request) -> Vec<String> {
+    let Some(tried) = pipes::try_on(pipe, &request.bad) else {
+        return Vec::new();
+    };
+    let listed = |forms: &[String]| -> Vec<String> {
+        forms.iter().map(|text| format!("  {text}")).collect()
+    };
+    let mut missed = listed(&tried.missed);
+    missed.extend(related_lines(&tried.related));
+    let mut lines = Vec::new();
+    for (title, forms) in [
+        ("also tried, blocked:", listed(&tried.blocked)),
+        ("also tried, NOT blocked:", missed),
+    ] {
+        if !forms.is_empty() {
+            lines.push(title.to_owned());
+            lines.extend(forms);
+        }
+    }
+    if !tried.known {
+        lines.push(unknown(&tried.command));
+    }
+    let exact = |exact: bool| pipe_for(request, exact).as_ref() == Some(pipe);
+    let forms = match &request.look {
+        Look::Command { forms, .. } => *forms,
+        _ => Forms::Same,
+    };
+    if forms == Forms::Typed {
+        if let Some(command) = draft_command(request, false) {
+            lines.push(
+                "to block it before other commands too, draft the rule without --exact in its place:"
+                    .to_owned(),
+            );
+            lines.push(format!("  {command}"));
+        }
+        return lines;
+    }
+    if pipe.piped_into != pipes::ANYTHING {
+        lines.push(
+            "to block it before other commands, name them with --piped-into <REGEX>; `.` is any command"
+                .to_owned(),
+        );
+    }
+    if exact(false) && !exact(true) {
+        lines.push(TO_NARROW.to_owned());
+    }
+    lines
+}
+
+/// The rule about a pipe that `request` asks for, if it does.
+fn pipe_for(request: &Request, exact: bool) -> Option<Pipe> {
+    let Look::Command {
+        regex, piped_into, ..
+    } = &request.look
+    else {
+        return None;
+    };
+    pipes::drafted(&Asked {
+        sentence: &request.sentence,
+        bad: &request.bad,
+        allowed: &drafted(request, "").allowed,
+        regex: regex.as_deref(),
+        piped_into: piped_into.as_deref(),
+        exact,
+    })
+}
+
+fn unknown(command: &str) -> String {
+    format!(
+        "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
+         does not know this command; one that must be blocked too needs a rule of its own",
+        named::shown(command)
+    )
+}
+
 fn drafted<'a>(request: &'a Request, regex: &'a str) -> Drafted<'a> {
     let allowed = std::iter::once(&request.fixed).chain(&request.clean);
+    let allowed: Vec<&str> = allowed.map(String::as_str).collect();
     let (written, forms) = match &request.look {
-        Look::Command { regex, forms } => (regex.is_some(), *forms),
+        Look::Command { regex, forms, .. } => (regex.is_some(), *forms),
         _ => (false, Forms::Same),
     };
     Drafted {
+        sentence: &request.sentence,
         regex,
         written,
-        bad: after_cd(request.bad.trim()),
-        allowed: allowed.map(String::as_str).collect(),
+        bad: match written {
+            true => after_cd(request.bad.trim()),
+            false => named::without_sudo(&request.sentence, after_cd(request.bad.trim()), &allowed),
+        },
+        allowed,
         closest: !written && forms != Forms::Wider,
     }
+}
+
+fn related_lines(related: &[(String, &'static str)]) -> Vec<String> {
+    let line = |(text, why): &(String, &str)| format!("  {text}  ({why})");
+    related.iter().map(line).collect()
 }
 
 fn report(tried: &Tried, request: &Request) -> Vec<String> {
@@ -284,6 +453,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
         };
         format!("  {text}  ({kind}: needs a rule of its own)")
     }));
+    missed.extend(related_lines(&tried.related));
     if !missed.is_empty() {
         lines.push("also tried, NOT blocked:".to_owned());
         lines.extend(missed);
@@ -301,12 +471,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
         lines.push(format!("not tried: a short or long form of `{flag}`"));
     }
     if !tried.known {
-        let words: Vec<&str> = after_cd(&request.bad).split_whitespace().take(2).collect();
-        lines.push(format!(
-            "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
-             does not know this command; think of your own and add a --regex",
-            words.join(" ")
-        ));
+        lines.push(unknown(drafted(request, "").bad));
     }
     match &tried.wider {
         Some(_) => {
@@ -327,7 +492,7 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
             }
         }
         None if !tried.missed.is_empty() => lines.push(
-            "no wider rule covers those and leaves your allowed examples alone; write a --regex"
+            "no wider rule covers those and leaves your allowed examples alone; each needs a rule of its own"
                 .to_owned(),
         ),
         None => {}
@@ -359,8 +524,12 @@ fn draft_command(request: &Request, wider: bool) -> Option<String> {
     }
     match &request.look {
         Look::Command {
-            regex: Some(regex), ..
-        } => words.extend(["--regex", regex]),
+            regex, piped_into, ..
+        } => {
+            for (flag, value) in [("--regex", regex), ("--piped-into", piped_into)] {
+                words.extend(value.iter().flat_map(|value| [flag, value]));
+            }
+        }
         Look::Pattern {
             language,
             patterns,
@@ -401,7 +570,7 @@ pub fn offer_everywhere(request: &Request) -> Vec<String> {
     }
     let Look::Command { forms, .. } = &request.look else {
         return vec![
-            "this sounds like a rule for all your projects; a code rule covers one repository, so draft it in each".to_owned(),
+            "this sounds like a rule for all your projects; only a command rule covers them all, so draft this one in each".to_owned(),
         ];
     };
     let everywhere = Request {
@@ -455,6 +624,13 @@ pub fn queue(
         })?;
     }
     draft.validate()?;
+    if let Some(allowed) = alike(request, &draft) {
+        bail!(
+            "the rule fails its examples: `{allowed}` must stay allowed, and nothing tells it from \
+             the bad example\ngive another example: a --bad with a word that only the forbidden \
+             command has, or an allowed command that lacks one of its words"
+        );
+    }
     test(&draft)?;
     let (name, proposal) = proposal_of(&home, &draft, &draft.id);
     if let Some(row) = store.proposal(&proposal)? {
@@ -538,21 +714,24 @@ fn free_id(store: &Store, inputs: &Inputs, home: &Home, draft: &Draft) -> Result
 }
 
 /// `--paths lib` means everything under the directory `lib`.
-fn scoped(repo: &Path, request: &Request) -> Request {
-    let glob = |given: &String| {
-        // Elsewhere a backslash escapes a glob character.
-        let given = match cfg!(windows) {
-            true => astgrep::slashed(given),
-            false => given.clone(),
-        };
-        let given = given.trim_start_matches("./");
-        let path = given.trim_end_matches('/');
-        match path {
-            "" | "." => "**".to_owned(),
-            _ if repo.join(path).is_dir() => format!("{path}/**"),
-            _ => given.to_owned(),
-        }
+pub(crate) fn repo_glob(repo: &Path, given: &str) -> String {
+    // Elsewhere a backslash escapes a glob character.
+    let given = match cfg!(windows) {
+        true => astgrep::slashed(given),
+        false => given.to_owned(),
     };
+    let given = given.trim_start_matches("./");
+    let path = given.trim_end_matches('/');
+    match path {
+        "" | "." => "**".to_owned(),
+        _ if repo.join(path).is_dir() => format!("{path}/**"),
+        _ => given.to_owned(),
+    }
+}
+
+/// `request` with its path filters as globs.
+fn scoped(repo: &Path, request: &Request) -> Request {
+    let glob = |given: &String| repo_glob(repo, given);
     let mut request = request.clone();
     if let Look::Pattern { paths, ignores, .. } = &mut request.look {
         *paths = paths.iter().map(glob).collect();
@@ -771,7 +950,7 @@ fn family_notes(request: &Request, files: &[String]) -> Vec<String> {
             ..
         } => (language, globs_yaml(paths, ignores).unwrap_or_default()),
         Look::CheckFile { language, .. } => (language, String::new()),
-        Look::Command { .. } => return Vec::new(),
+        Look::Command { .. } | Look::Change { .. } => return Vec::new(),
     };
     let Some(own) = family_member(language) else {
         return Vec::new();
@@ -861,6 +1040,50 @@ fn siblings(request: &Request, language: &str, patterns: &[String]) -> Vec<&'sta
     others.filter(same).collect()
 }
 
+/// The pattern for the one call that `bad` makes, `fixed` does not and the
+/// sentence names; else an error that shows one.
+pub fn pattern_from(language: &str, sentence: &str, bad: &str, fixed: &str) -> Result<String> {
+    extension(language)?;
+    let lang: SupportLang = language.parse().map_err(anyhow::Error::msg)?;
+    let allowed = calls(lang, fixed);
+    let mut found = calls(lang, bad);
+    found.retain(|name| !allowed.contains(name));
+    if let [name] = found.as_slice() {
+        if pattern_advice::named_in(name, sentence).is_some() {
+            return Ok(format!("{name}($$$ARGS)"));
+        }
+    }
+    let shown = match found.first() {
+        Some(name) => format!("{name}($$$ARGS)"),
+        None => bad.trim().to_owned(),
+    };
+    let any = found.first().and_then(|name| name.rsplit_once('.'));
+    let any = any.map_or(String::new(), |(_, method)| {
+        format!(", or --pattern '$X.{method}($$$ARGS)' for `{method}` on anything")
+    });
+    bail!(
+        "give --pattern: the examples and the sentence do not say which part is the mistake. Such as --pattern '{shown}'{any}"
+    )
+}
+
+/// The plain or dotted names that `code` calls, each once.
+fn calls(lang: SupportLang, code: &str) -> Vec<String> {
+    let root = lang.ast_grep(code);
+    let mut names: Vec<String> = Vec::new();
+    for node in root.root().dfs() {
+        if !CALLS.contains(&&*node.kind()) {
+            continue;
+        }
+        let Some(name) = node.field("function").map(|name| name.text().into_owned()) else {
+            continue;
+        };
+        if pattern_advice::named_in(&name, &name).is_some() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The kinds of `node` and all below it, in order.
 fn shape(node: &Node<'_, StrDoc<SupportLang>>) -> String {
     let below: Vec<String> = node.children().map(|child| shape(&child)).collect();
@@ -892,6 +1115,23 @@ fn import_of(inputs: &Inputs, repo: &Path, examples: &[&str], root: &str) -> Opt
     imports.all(|import| import == first).then_some(first)
 }
 
+/// The rule `request` describes, when it tells its own examples apart.
+pub fn tested_draft(request: &Request) -> Result<Draft> {
+    let draft = build(request)?;
+    draft.validate()?;
+    test(&draft)?;
+    Ok(draft)
+}
+
+/// Whether `repo` already has the rule `draft` describes, or a person decided about it as
+/// a draft of `queue`.
+pub fn is_known(store: &Store, inputs: &Inputs, repo: &Path, draft: &Draft) -> Result<bool> {
+    let decided =
+        store.proposal(&proposal_of(&Home::Repo(repo.to_path_buf()), draft, &draft.id).1)?;
+    let loaded = proposals::load_rules(inputs)?;
+    Ok(decided.is_some() || loaded.iter().any(|entry| entry.rule.id == draft.id))
+}
+
 /// The rule `request` describes, still untested.
 pub fn build(request: &Request) -> Result<Draft> {
     let sentence = request.sentence.trim();
@@ -900,6 +1140,7 @@ pub fn build(request: &Request) -> Result<Draft> {
         None => id_from(sentence),
     };
     let (engine, language, check, trigger) = match &request.look {
+        Look::Change { .. } => (Engine::Diff, None, None, None),
         Look::Pattern {
             language,
             patterns,
@@ -925,15 +1166,29 @@ pub fn build(request: &Request) -> Result<Draft> {
             Some(text.clone()),
             None,
         ),
-        Look::Command { regex, forms } => {
-            let bad = after_cd(request.bad.trim());
+        Look::Command { regex, forms, .. } => {
+            let pipe = pipe_for(request, *forms == Forms::Typed);
+            let tried = pipe
+                .as_ref()
+                .and_then(|pipe| pipes::try_on(pipe, &request.bad));
+            let bad = match &tried {
+                Some(tried) => tried.command.as_str(),
+                None => after_cd(request.bad.trim()),
+            };
             let mut command = match (regex, forms) {
+                _ if pipe.is_some() => pipe.as_ref().map_or(String::new(), |p| p.command.clone()),
                 (Some(regex), _) => regex.clone(),
-                (None, Forms::Same) => default_trigger(bad, &drafted(request, "").allowed),
+                (None, Forms::Same) => trigger_for(sentence, bad, &drafted(request, "").allowed),
+                (None, Forms::Typed) => exact_trigger(bad, &drafted(request, "").allowed),
                 (None, _) => command_trigger(bad),
             };
             if *forms == Forms::Wider {
-                let tried = spellings::try_on(&drafted(request, &command));
+                let mut drafted = drafted(request, &command);
+                if pipe.is_some() {
+                    // The examples without the pipe stay allowed whatever the regex says.
+                    (drafted.bad, drafted.allowed) = (bad, Vec::new());
+                }
+                let tried = spellings::try_on(&drafted);
                 match tried.wider {
                     Some(regex) => command = regex,
                     None if tried.known && tried.missed.is_empty() => {}
@@ -943,14 +1198,17 @@ pub fn build(request: &Request) -> Result<Draft> {
             let trigger = CommandTrigger {
                 tool: SHELL_TOOLS.to_owned(),
                 command,
+                piped_into: pipe.map(|pipe| pipe.piped_into),
             };
             (Engine::Steer, None, None, Some(trigger))
         }
     };
     let example = |stem: &str, text: &str| -> Result<DraftFile> {
-        let (extension, content) = match &language {
-            Some(language) => (extension(language)?, format!("{}\n", text.trim_end())),
-            None => ("json", shell_event(text)?),
+        let line = || format!("{}\n", text.trim_end());
+        let (extension, content) = match (&language, engine) {
+            (Some(language), _) => (extension(language)?, line()),
+            (None, Engine::Diff) => ("diff", line()),
+            (None, _) => ("json", shell_event(text)?),
         };
         Ok(DraftFile {
             name: format!("{stem}.{extension}"),
@@ -967,6 +1225,10 @@ pub fn build(request: &Request) -> Result<Draft> {
         .enumerate()
         .map(|(index, text)| example(&format!("clean-{}", index + 1), text))
         .collect::<Result<_>>()?;
+    let (when_changed, require_changed) = match &request.look {
+        Look::Change { changed, needs } => (Some(changed.clone()), Some(needs.clone())),
+        _ => (None, None),
+    };
     Ok(Draft {
         mode: match engine {
             Engine::Steer => Mode::Steer,
@@ -985,12 +1247,19 @@ pub fn build(request: &Request) -> Result<Draft> {
         command: None,
         fired_exit_codes: None,
         fired_output_contains: None,
-        when_changed: None,
-        require_changed: None,
+        when_changed,
+        require_changed,
         prompt: None,
         rubric: None,
         files: None,
     })
+}
+
+fn looks_for(trigger: &CommandTrigger) -> String {
+    match &trigger.piped_into {
+        Some(into) => format!("{} piped into {into}", trigger.command),
+        None => trigger.command.clone(),
+    }
 }
 
 /// Fails unless the rule finds the bad example and leaves the others alone.
@@ -1007,12 +1276,13 @@ fn test(draft: &Draft) -> Result<()> {
                 Verdict::Proven => Ok(()),
                 Verdict::Rejected(why) | Verdict::CouldNotRun(why) => bail!(
                     "the rule fails its examples: {why}\nit matches commands by the regex {}",
-                    draft.trigger.as_ref().map_or("", |t| t.command.as_str())
+                    draft.trigger.as_ref().map_or(String::new(), looks_for)
                 ),
             }
         }
+        Check::Diff { .. } => return test_change(&dir, &rule.file),
         Check::AstGrep { file } => file,
-        _ => bail!("only code and command rules can be drafted"),
+        _ => bail!("only code, command and diff rules can be drafted"),
     };
     let check =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -1045,6 +1315,36 @@ fn test(draft: &Draft) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `test` for a diff rule: the checker reads the paths as the proof will.
+fn test_change(dir: &Path, rule: &Path) -> Result<()> {
+    let verdict = |file: &Path| checker::report(CheckKind::Diff, rule, file, "example");
+    let bad = verdict(&rule::fixture(dir, "bad")?);
+    if bad["status"] != "fired" {
+        bail!("{MISSES_BAD}: {bad}");
+    }
+    let mut allowed = vec![rule::fixture(dir, "fixed")?];
+    for entry in std::fs::read_dir(dir.join(CORPUS_DIR))? {
+        allowed.push(entry?.path());
+    }
+    for file in allowed {
+        let found = verdict(&file);
+        if found["status"] != "clean" {
+            bail!("the rule also blocks an example that must pass: {found}");
+        }
+    }
+    Ok(())
+}
+
+/// An allowed example that a drafted command rule blocks, unless the person wrote its regex.
+fn alike<'a>(request: &'a Request, draft: &'a Draft) -> Option<&'a str> {
+    let trigger = draft.trigger.as_ref()?;
+    let asked = drafted(request, &trigger.command);
+    let mut allowed = asked.allowed.into_iter();
+    allowed.find(|text| {
+        !asked.written && trigger.piped_into.is_none() && spellings::hits(&trigger.command, text)
+    })
 }
 
 /// Whether a rule for the language of `path` also filters by path.

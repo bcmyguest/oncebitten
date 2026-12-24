@@ -87,7 +87,7 @@ grep -q "post-edit" "$HOME/.claude/settings.json" || fail "setup installed no po
 step "draft a rule" 0 oncebitten draft code "$sentence" --id no-utcnow --lang python \
     --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
     --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
-accept="$(sed -n 's/^ *\(oncebitten proposals accept .*\)/\1/p' <<<"$out")"
+accept="$(sed -n 's/^ *\(oncebitten proposals accept .*\)/\1/p' <<<"$out" | head -1)"
 [ -n "$accept" ] || fail "draft printed no accept command"
 
 step "accept without a person: refused" 2 bash -c "$accept </dev/null"

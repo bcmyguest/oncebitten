@@ -11,10 +11,12 @@ A rule is a directory. Rules come from four layers: local, project, sources and 
   fixtures/
     bad.<ext>        # exactly one
     fixed.<ext>      # exactly one; diff rules use bad.diff and fixed.diff, steer rules bad.json and fixed.json
-  corpus/            # replay and judge eval: files that must stay clean
+  corpus/            # files that must stay clean; an ast-grep or diff rule needs at least one
   proof.json         # written by a proven replay; not part of the hash
   precision.json     # judge only: written by `judge eval`; not part of the hash
 ```
+
+A rule you write by hand needs at least one file in `corpus/`, or `oncebitten replay` cannot prove it: `missing input: …/corpus`. For a `diff` rule, a `corpus/clean.diff.txt` with one path that may change alone, such as `README.md`, will do. A steer rule may leave `corpus/` empty; `native` rules do not replay. `oncebitten draft` writes these files for you.
 
 `id` must equal the directory name.
 
@@ -188,7 +190,7 @@ curl -s 127.0.0.1:8000/health     # {"status":"ok"} once the model has loaded
 oncebitten judge eval examples/py-constant-source --backend hs-decide
 ```
 
-The server answers one request at a time and takes no API key here. Point `judge.decide_url` (or `ONCEBITTEN_JUDGE_DECIDE_URL`) at another host to use a GPU server started with the model card's vLLM command.
+The server answers one request at a time and takes no API key here. Point `judge.decide_url` (or `ONCEBITTEN_JUDGE_DECIDE_URL`) in your user config at another host to use a GPU server started with the model card's vLLM command.
 
 ### Needs
 
@@ -290,6 +292,7 @@ Git runs through the `git` binary.
 |---|---|---|
 | `oncebitten init [--yes] [--personal] [--dry-run]` | Detect the repository's tools and enable the shipped presets that fit (see [Init](#init)) | 0 written, nothing to write, or declined; 2 not a git repository or an unreadable config |
 | `oncebitten draft code\|command "<sentence>" --bad <text> --fixed <text>` | Test one hand-written rule on its examples and queue it for your yes (see [proposals.md](proposals.md#write-a-rule-yourself)) | 0 drafted; 2 refused |
+| `oncebitten draft diff "<sentence>" --changed <glob> --needs <glob>` | Test a `diff` rule on examples it makes itself and queue it for your yes (from 0.12.0; see [proposals.md](proposals.md#changed-a-without-b)) | 0 drafted; 2 refused |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
 | `oncebitten rules list [--ci]` | Print `id  mode  status  origin  effect` per rule, where effect is `blocks`, `warns` or `reminds`, and `off` for a rule that is not active; first the rules for every directory; without `--ci`, also name on stderr the `warn` rules that fired 3 times | 0; 1 on rule errors; 2 when the check cannot run |

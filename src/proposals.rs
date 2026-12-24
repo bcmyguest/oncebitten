@@ -6,20 +6,23 @@ use anyhow::{bail, Context, Result};
 use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
 use crate::doctor;
+use crate::drafting;
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
 use crate::held;
 use crate::hits;
 use crate::hooks;
+use crate::pipes::Pipe;
 use crate::proof::{self, Replayed, Validity};
 use crate::registry::EVERYWHERE_PREFIX;
 use crate::replay::Verdict;
 use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure, Home};
 use crate::signal;
+use crate::stated;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
-use crate::triage::draft::{default_trigger, Draft, Engine};
+use crate::triage::draft::{default_trigger, recorded_trigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{classes_block, context_block, KnownClass};
 use crate::triage::verdict::Answer;
@@ -28,6 +31,8 @@ pub const LIST_HINT: &str = "oncebitten proposals list";
 const PROPOSED_LINE: &str = "status = \"proposed\"";
 const ACTIVE_LINE: &str = "status = \"active\"";
 const DENY_ACTION: &str = "action = \"deny\"";
+const INFORM_ACTION: &str = "action = \"inform\"";
+const WARN_LINE: &str = "mode = \"warn\"";
 /// Most clean commands a steer draft takes from the store as its corpus.
 const STEER_CORPUS: usize = 5;
 /// A triage lock older than this is taken over. It outlasts two host calls
@@ -263,7 +268,18 @@ fn triage_locked(
     if cluster.rejection.is_some() || store.proposal(id)?.is_some() {
         return Ok(Ran::Skipped);
     }
-    let answer = ask(cluster)?;
+    let answer = match stated::answer(store, inputs, cluster)? {
+        Some(stated) => {
+            let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+            if let Some(draft) = &stated.draft {
+                if drafting::is_known(store, inputs, &repo, draft)? {
+                    return Ok(Ran::Recorded(Recorded::AlreadyQueued));
+                }
+            }
+            stated
+        }
+        None => ask(cluster)?,
+    };
     record(store, inputs, cluster, &answer, prove, now)
         .context(ANSWER_NOT_QUEUED)
         .map(Ran::Recorded)
@@ -379,9 +395,10 @@ fn record_answer(
         return Ok(Recorded::Finding);
     };
     let mut steered = answered.clone();
-    // A suggestion has no recorded command; its fixtures are the agent's own.
+    // A drafted trigger has its own fixtures. A suggestion has no recorded command; its fixtures are the agent's own.
     if steered.engine == Engine::Steer
         && steered.prompt.is_none()
+        && steered.trigger.is_none()
         && cluster.class != signal::SUGGESTION
     {
         steer_fixtures(store, home.path(), cluster, &mut steered)?;
@@ -562,10 +579,20 @@ fn corrected_command(store: &Store, cluster: &Cluster, draft: &Draft) -> Result<
         .context("a steer draft's bad fixture needs a command")?;
     let trigger = regex::Regex::new(&default_trigger(&named, &[]))
         .context("the drafted bad command gives no trigger")?;
+    let piped = recorded_trigger(draft).and_then(|trigger| {
+        Some(Pipe {
+            command: trigger.command,
+            piped_into: trigger.piped_into?,
+        })
+    });
+    let matches = |summary: &str| match &piped {
+        Some(pipe) => pipe.hits(summary),
+        None => trigger.is_match(summary),
+    };
     corrected_turns(store, cluster)?
         .into_iter()
         .flat_map(|turn| turn.actions)
-        .rfind(|(tool, summary)| crate::host::is_command_tool(tool) && trigger.is_match(summary))
+        .rfind(|(tool, summary)| crate::host::is_command_tool(tool) && matches(summary))
         .context(
             "a steer draft for a correction needs a recorded command in a corrected turn that its bad fixture matches",
         )
@@ -635,17 +662,8 @@ pub fn accept(store: &Store, id: &str) -> Result<PathBuf> {
 
 /// `accept`, under a `sandbox.runtime`: `openshell` refuses local proofs.
 pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf> {
+    let dir = waiting_dir(store, id)?;
     let row = find(store, id)?;
-    if row.kind == Kind::Finding {
-        bail!("`{id}` is a finding; it has no rule to accept");
-    }
-    if row.state != State::Waiting {
-        bail!("proposal `{id}` is already {}", row.state.as_str());
-    }
-    let dir = row
-        .dir
-        .clone()
-        .context("the proposal names no rule directory")?;
     let rule = rule::load_rule(&dir)?;
     if rule.status != Status::Proposed {
         bail!(
@@ -695,13 +713,47 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     Ok(dir)
 }
 
-/// Accepts a queued steer proposal with `action = "deny"`. The rewritten rule
-/// must load, activate and prove under `prove`; otherwise the file is restored
-/// and the proposal stays waiting. Denying needs a tool trigger.
+/// Accepts a queued steer proposal with `action = "deny"`. Denying needs a tool trigger.
 pub fn accept_deny<F>(store: &Store, id: &str, prove: F) -> Result<PathBuf>
 where
     F: Fn(&Rule) -> Replayed,
 {
+    let rule = rule::load_rule(&waiting_dir(store, id)?)?;
+    let Check::Steer(steer) = &rule.check else {
+        bail!("`{id}` is not a steer rule; --deny applies only to steer proposals");
+    };
+    if matches!(steer.trigger, Trigger::Prompt { .. }) {
+        bail!("`{id}` is a prompt steer rule; --deny needs a tool trigger, and a prompt rule can only inform");
+    }
+    accept_changed(store, id, |text| steer_action(text, DENY_ACTION), prove)
+}
+
+/// Accepts a queued proposal as a rule that blocks nothing: a steer rule
+/// reminds, any other warns.
+pub fn accept_remind<F>(store: &Store, id: &str, runtime: Runtime, prove: F) -> Result<PathBuf>
+where
+    F: Fn(&Rule) -> Replayed,
+{
+    let rule = rule::load_rule(&waiting_dir(store, id)?)?;
+    if matches!(rule.check, Check::Steer(_)) {
+        return accept_changed(store, id, |text| steer_action(text, INFORM_ACTION), prove);
+    }
+    // `warn` keeps the proof of `block`, so the draft's own proof decides.
+    let original = std::fs::read_to_string(&rule.file)
+        .with_context(|| format!("reading {}", rule.file.display()))?;
+    let warned = warn_mode(&original)
+        .with_context(|| format!("{} has no `mode` line", rule.file.display()))?;
+    std::fs::write(&rule.file, warned)
+        .with_context(|| format!("writing {}", rule.file.display()))?;
+    accept_under(store, id, runtime).or_else(|error| {
+        std::fs::write(&rule.file, &original)
+            .with_context(|| format!("restoring {} after: {error:#}", rule.file.display()))?;
+        Err(error)
+    })
+}
+
+/// The rule directory of the waiting proposal `id`.
+fn waiting_dir(store: &Store, id: &str) -> Result<PathBuf> {
     let row = find(store, id)?;
     if row.kind == Kind::Finding {
         bail!("`{id}` is a finding; it has no rule to accept");
@@ -709,17 +761,24 @@ where
     if row.state != State::Waiting {
         bail!("proposal `{id}` is already {}", row.state.as_str());
     }
-    let dir = row
-        .dir
-        .clone()
-        .context("the proposal names no rule directory")?;
+    row.dir.context("the proposal names no rule directory")
+}
+
+/// Accepts a queued proposal with its rule file as `change` writes it. The rewritten rule
+/// must load, activate and prove under `prove`; otherwise the file is restored
+/// and the proposal stays waiting.
+fn accept_changed<F>(
+    store: &Store,
+    id: &str,
+    change: impl Fn(&str) -> Option<String>,
+    prove: F,
+) -> Result<PathBuf>
+where
+    F: Fn(&Rule) -> Replayed,
+{
+    let dir = waiting_dir(store, id)?;
+    let row = find(store, id)?;
     let rule = rule::load_rule(&dir)?;
-    let Check::Steer(steer) = &rule.check else {
-        bail!("`{id}` is not a steer rule; --deny applies only to steer proposals");
-    };
-    if matches!(steer.trigger, Trigger::Prompt { .. }) {
-        bail!("`{id}` is a prompt steer rule; --deny needs a tool trigger, and a prompt rule can only inform");
-    }
     if rule.status != Status::Proposed {
         bail!(
             "rule `{}` is {}, not proposed",
@@ -729,9 +788,9 @@ where
     }
     let original = std::fs::read_to_string(&rule.file)
         .with_context(|| format!("reading {}", rule.file.display()))?;
-    let denied = deny_action(&original)
-        .with_context(|| format!("{} has no [steer] table", rule.file.display()))?;
-    let flipped = activate(&denied)
+    let changed = change(&original)
+        .with_context(|| format!("{} has no line for its effect", rule.file.display()))?;
+    let flipped = activate(&changed)
         .with_context(|| format!("{} has no `{PROPOSED_LINE}` line", rule.file.display()))?;
     let restore = |error: anyhow::Error| -> anyhow::Error {
         match std::fs::write(&rule.file, &original) {
@@ -749,7 +808,7 @@ where
     if !proven_now {
         let reason = note.unwrap_or_else(|| "no valid proof".to_owned());
         return Err(restore(anyhow::anyhow!(
-            "steer rule `{}` with deny did not prove: {reason}",
+            "rule `{}` did not prove: {reason}",
             active.id
         )));
     }
@@ -865,6 +924,51 @@ pub fn waiting_here(inputs: &Inputs) -> Result<Vec<ProposalRow>> {
     })
 }
 
+/// The waiting proposals `session` has not heard of and no person said to leave. The
+/// session counts as told from here on; without a session every call names them.
+pub fn to_mention(inputs: &Inputs, session: Option<&str>) -> Result<Vec<ProposalRow>> {
+    let waiting = unsnoozed_here(inputs)?;
+    let Some(session) = session.filter(|_| !waiting.is_empty()) else {
+        return Ok(waiting);
+    };
+    let path = crate::store::events_db_path_for(&inputs.vars, config::Platform::current())?;
+    let store = Store::open(&path)?;
+    let now = now_millis()?;
+    let mut out = Vec::new();
+    for row in waiting {
+        if store.mention(session, &row.cluster, now)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// `waiting_here` without the proposals a person said to leave.
+pub fn unsnoozed_here(inputs: &Inputs) -> Result<Vec<ProposalRow>> {
+    let waiting = waiting_here(inputs)?;
+    if waiting.is_empty() {
+        return Ok(waiting);
+    }
+    let path = crate::store::events_db_path_for(&inputs.vars, config::Platform::current())?;
+    let store = Store::open(&path)?;
+    let mut out = Vec::new();
+    for row in waiting {
+        if !store.is_snoozed(&row.cluster)? {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
+/// Leaves a waiting proposal in the list and keeps every agent and gate quiet about it.
+pub fn snooze(store: &Store, id: &str) -> Result<()> {
+    let row = find(store, id)?;
+    if row.state != State::Waiting {
+        bail!("proposal `{id}` is already {}", row.state.as_str());
+    }
+    store.snooze(&row.cluster)
+}
+
 /// The non-blocking line the gate prints when proposals wait in `repo`.
 pub fn notice(store: &Store, repo: &Path) -> Result<Option<String>> {
     Ok(notice_line(waiting(store, repo)?.len()))
@@ -953,10 +1057,10 @@ fn activate(text: &str) -> Option<String> {
     found.then_some(out)
 }
 
-/// `text` with its `[steer]` table's action set to deny, replacing any action
+/// `text` with its `[steer]` table's action set to `action`, replacing any action
 /// line there. `None` when the file has no `[steer]` table.
-fn deny_action(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len() + DENY_ACTION.len() + 2);
+fn steer_action(text: &str, action: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len() + action.len() + 2);
     let mut in_steer = false;
     let mut found = false;
     for line in text.split_inclusive('\n') {
@@ -970,7 +1074,7 @@ fn deny_action(text: &str) -> Option<String> {
                 if !line.ends_with('\n') {
                     out.push('\n');
                 }
-                out.push_str(DENY_ACTION);
+                out.push_str(action);
                 out.push('\n');
             }
         } else if in_steer && trimmed.starts_with("action") && trimmed.contains('=') {
@@ -979,5 +1083,26 @@ fn deny_action(text: &str) -> Option<String> {
             out.push_str(line);
         }
     }
+    found.then_some(out)
+}
+
+/// `text` with its top `mode` line set to warn. `None` when it has no such line.
+fn warn_mode(text: &str) -> Option<String> {
+    let mut found = false;
+    let mut top = true;
+    let out = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_end_matches(['\r', '\n']);
+            top &= !body.trim().starts_with('[');
+            let key = body.split_once('=').map(|(key, _)| key.trim());
+            if top && key == Some("mode") {
+                found = true;
+                format!("{WARN_LINE}{}", &line[body.len()..])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<String>();
     found.then_some(out)
 }

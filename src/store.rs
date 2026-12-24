@@ -40,6 +40,10 @@ const FIX_RUNS: &str = "CREATE TABLE IF NOT EXISTS fix_runs \
     (source TEXT PRIMARY KEY, ts INTEGER NOT NULL, merged_ms INTEGER NOT NULL, pr INTEGER NOT NULL);";
 const REPLACEMENTS: &str = "CREATE TABLE IF NOT EXISTS replacements \
     (cluster TEXT PRIMARY KEY, rule TEXT NOT NULL);";
+/// Waiting proposals an agent was told about, by session, and those a person said to leave.
+const MENTIONS: &str = "CREATE TABLE IF NOT EXISTS mentions \
+    (session TEXT NOT NULL, cluster TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY (session, cluster)); \
+    CREATE TABLE IF NOT EXISTS snoozed (cluster TEXT PRIMARY KEY);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -146,6 +150,18 @@ CREATE TABLE IF NOT EXISTS rule_fires (
     PRIMARY KEY (repo, rule)
 );
 ";
+/// The calls steer rules refused. Claude Code sends `capture` no event for a
+/// refused call, so the hook that refuses it records it.
+const REFUSED_CALLS: &str = "
+CREATE TABLE IF NOT EXISTS refused_calls (
+    id INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    session TEXT,
+    call TEXT NOT NULL
+);
+";
 /// Main checkout of each linked worktree a capture ran in, so its evidence
 /// still has a repository once the worktree is deleted.
 const WORKTREES: &str = "
@@ -217,6 +233,15 @@ pub struct SignalRow {
     pub kind: String,
     pub detail: String,
     pub event: StoredEvent,
+}
+
+/// A tool call one rule refused: the command, or the tool and its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCall {
+    pub ts: i64,
+    pub rule: String,
+    pub session: Option<String>,
+    pub call: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,6 +549,7 @@ impl Store {
         conn.execute_batch(REVIEW_CURSORS)?;
         conn.execute_batch(WORKTREES)?;
         conn.execute_batch(RULE_FIRES)?;
+        conn.execute_batch(REFUSED_CALLS)?;
         add_error_output_column(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
@@ -642,12 +668,23 @@ impl Store {
         session_id: &str,
         limit: usize,
     ) -> Result<Vec<StoredEvent>> {
+        self.history_before(host, session_id, i64::MAX, limit)
+    }
+
+    /// The session's last `limit` events older than event `before`, oldest first.
+    pub fn history_before(
+        &self,
+        host: &str,
+        session_id: &str,
+        before: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredEvent>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, host, session_id, repo, kind, tool, summary, git_head FROM \
-             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 ORDER BY id DESC LIMIT ?3) \
-             ORDER BY id",
+             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 AND id < ?3 \
+              ORDER BY id DESC LIMIT ?4) ORDER BY id",
         )?;
-        let rows = stmt.query_map(params![host, session_id, limit as i64], |row| {
+        let rows = stmt.query_map(params![host, session_id, before, limit as i64], |row| {
             stored_event(row, 0)
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -940,6 +977,42 @@ impl Store {
             .optional()?)
     }
 
+    /// Records that `session` hears of the proposal `cluster`; false when it already did.
+    pub fn mention(&self, session: &str, cluster: &str, ts: i64) -> Result<bool> {
+        self.conn.execute_batch(MENTIONS)?;
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO mentions (session, cluster, ts) VALUES (?1, ?2, ?3)",
+            params![session, cluster, ts],
+        )?;
+        Ok(added == 1)
+    }
+
+    pub fn snooze(&self, cluster: &str) -> Result<()> {
+        self.conn.execute_batch(MENTIONS)?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO snoozed (cluster) VALUES (?1)",
+            [cluster],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a person said to leave the proposal `cluster`.
+    pub fn is_snoozed(&self, cluster: &str) -> Result<bool> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snoozed')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM snoozed WHERE cluster = ?1)",
+            [cluster],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn set_replaces(&self, cluster: &str, rule: Option<&str>) -> Result<()> {
         self.conn.execute_batch(REPLACEMENTS)?;
         self.conn
@@ -957,6 +1030,7 @@ impl Store {
     /// those a waiting proposal names. Returns the number of events deleted.
     pub fn expire(&self, before: i64) -> Result<usize> {
         self.conn.execute_batch(EXPIRY_INDEXES)?;
+        self.conn.execute_batch(MENTIONS)?;
         let tx = self.conn.unchecked_transaction()?;
         let expired =
             format!("SELECT id FROM events WHERE ts < ?1 AND id NOT IN ({WAITING_EVENTS})");
@@ -969,6 +1043,8 @@ impl Store {
             [before],
         )?;
         tx.execute("DELETE FROM steer_pending WHERE ts < ?1", [before])?;
+        tx.execute("DELETE FROM mentions WHERE ts < ?1", [before])?;
+        tx.execute("DELETE FROM refused_calls WHERE ts < ?1", [before])?;
         tx.commit()?;
         Ok(deleted)
     }
@@ -998,6 +1074,52 @@ impl Store {
             .conn
             .prepare("SELECT rule, fires, last_ts FROM rule_fires WHERE repo = ?1")?;
         let rows = stmt.query_map([repo], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores `call`, without known secrets, once for each of the `rules` that
+    /// refused it, and deletes the refusals older than `before`.
+    pub fn record_refused(
+        &self,
+        repo: &str,
+        rules: &[&str],
+        session: Option<&str>,
+        call: &str,
+        ts: i64,
+        before: i64,
+    ) -> Result<()> {
+        let call = truncate_chars(&redact(call), SUMMARY_LIMIT);
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM refused_calls WHERE ts < ?1", [before])?;
+        for rule in rules {
+            tx.execute(
+                "INSERT INTO refused_calls (ts, repo, rule, session, call) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ts, repo, rule, session, call],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The calls refused in `repo` since `since` (ms), newest first. Empty for a
+    /// store no write has opened since the table was added.
+    pub fn refused_calls(&self, repo: &str, since: i64) -> Result<Vec<RefusedCall>> {
+        if !self.conn.table_exists(None, "refused_calls")? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT ts, rule, session, call FROM refused_calls \
+             WHERE repo = ?1 AND ts >= ?2 ORDER BY ts DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![repo, since], |row| {
+            Ok(RefusedCall {
+                ts: row.get(0)?,
+                rule: row.get(1)?,
+                session: row.get(2)?,
+                call: row.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1095,6 +1217,9 @@ impl Store {
             "DELETE FROM proposals WHERE cluster = ?1 AND state = ?2",
             params![cluster, State::Waiting.as_str()],
         )?;
+        self.conn.execute_batch(MENTIONS)?;
+        self.conn
+            .execute("DELETE FROM snoozed WHERE cluster = ?1", [cluster])?;
         Ok(())
     }
 
@@ -1397,6 +1522,39 @@ impl Store {
                 ts: row.get(1)?,
                 host: row.get(2)?,
                 error: outcome[prefix..].to_string(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The background runs that failed or met a usage limit, newest first. A
+    /// cluster with a later run or a proposal is out, and so is every failure before a run of
+    /// the same host that gave a proposal. Empty for a store from before runs were recorded.
+    pub fn failed_triage_runs(&self) -> Result<Vec<TriageFailure>> {
+        if self.triage_outcomes()?.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT t.cluster, t.ts, t.host, t.outcome FROM triage_runs t \
+             WHERE (instr(t.outcome, ?1) = 1 OR instr(t.outcome, ?2) = 1) \
+             AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.cluster = t.cluster) \
+             AND NOT EXISTS (SELECT 1 FROM triage_runs l WHERE l.id > t.id \
+               AND instr(l.outcome, 'skipped') <> 1 \
+               AND (l.cluster = t.cluster OR (l.host IS t.host AND EXISTS (\
+                 SELECT 1 FROM proposals p WHERE p.cluster = l.cluster)))) \
+             ORDER BY t.ts DESC, t.id DESC",
+        )?;
+        let args = params![TRIAGE_FAILED_PREFIX, TRIAGE_LIMITED_PREFIX];
+        let rows = stmt.query_map(args, |row| {
+            let outcome: String = row.get(3)?;
+            let error = outcome
+                .strip_prefix(TRIAGE_FAILED_PREFIX)
+                .or_else(|| outcome.strip_prefix(TRIAGE_LIMITED_PREFIX));
+            Ok(TriageFailure {
+                cluster: row.get(0)?,
+                ts: row.get(1)?,
+                host: row.get(2)?,
+                error: error.unwrap_or(&outcome).to_owned(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

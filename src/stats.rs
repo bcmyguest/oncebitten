@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use serde::Serialize;
 
+use crate::approval::visible;
 use crate::evidence::{self, Cluster, CLASS_FAILURE};
-use crate::fires::{OldWarning, RuleFires};
+use crate::fires::{OldWarning, Refused, RuleFires};
 use crate::signal::{REPEAT_FAILURE, REVERT, TEST_FAIL_THEN_PASS, TOOL_FAILURE, USER_CORRECTION};
 use crate::store::{
     Decision, Kind, Rejection, SignalRow, State, Store, TriageOutcome, TRIAGE_LIMITED_PREFIX,
 };
+use crate::suggest::one_line;
 
 pub const NO_DATA: &str = "no data: no evidence store yet; the first capture creates it";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -20,6 +23,8 @@ const OLD_WARNINGS_TITLE: &str =
 const NOT_RECORDED: &str = "n/a";
 const ACCEPTED_NOTE: &str =
     "accepted from queue counts drafts accepted through `proposals accept`; hand-written rules are not counted: oncebitten rules list";
+const CALL_CHARS: usize = 100;
+const UNEXPLAINED: &str = "    no refused call recorded: it only asked, or an oncebitten before 0.12.0 counted it without the command";
 const SKIPPED_PREFIX: &str = "skipped:";
 const UNKNOWN_CLASS: &str = "unknown";
 pub const VERSION_DIFFERS: &str =
@@ -277,7 +282,19 @@ pub fn text(report: &Report) -> String {
     if !report.rules.is_empty() {
         lines.push(String::new());
         lines.push(FIRES_TITLE.to_owned());
-        lines.extend(report.rules.iter().map(fires_line));
+        for rule in &report.rules {
+            lines.push(fires_line(rule));
+            lines.extend(rule.refused.iter().flat_map(refused_lines));
+        }
+        let refusing: Vec<&Refused> = report.rules.iter().flat_map(|r| &r.refused).collect();
+        if let Some(first) = refusing.first() {
+            if refusing.iter().all(|refused| refused.count == 0) {
+                lines.push(format!(
+                    "No refused call is recorded here in the last {}.",
+                    plural(first.days as usize, "day")
+                ));
+            }
+        }
     }
     if !report.old_warnings.is_empty() {
         lines.push(String::new());
@@ -290,16 +307,56 @@ pub fn text(report: &Report) -> String {
 }
 
 fn fires_line(rule: &RuleFires) -> String {
-    let last = rule
-        .last_fire
-        .and_then(|ms| Timestamp::from_millisecond(ms).ok());
-    match last {
-        Some(last) => format!(
-            "  {}  {}, last {}",
-            rule.id,
-            rule.fires,
-            last.to_zoned(TimeZone::system()).date()
-        ),
+    match rule.last_fire.and_then(day) {
+        Some(last) => format!("  {}  {}, last {last}", rule.id, rule.fires),
         None => format!("  {}  never fired", rule.id),
+    }
+}
+
+/// What a person needs to judge one rule's refusals, and to change the rule.
+fn refused_lines(refused: &Refused) -> Vec<String> {
+    if refused.unexplained {
+        return vec![UNEXPLAINED.to_owned()];
+    }
+    if refused.count == 0 {
+        return Vec::new();
+    }
+    let sessions = match refused.sessions {
+        0 => String::new(),
+        sessions => format!(" in {}", plural(sessions, "session")),
+    };
+    let mut lines = vec![format!(
+        "    refused {}{sessions} in the last {}; the latest:",
+        plural(refused.count, "call"),
+        plural(refused.days as usize, "day")
+    )];
+    lines.extend(refused.calls.iter().map(|call| {
+        let day = day(call.ts).map(|day| day.to_string()).unwrap_or_default();
+        format!("      {day}  {}", shown(&call.call))
+    }));
+    if let Some(narrow) = &refused.narrow {
+        lines.push(format!("    if one was wrong, narrow the rule: {narrow}"));
+    }
+    lines.push(format!("    to turn it off: {}", refused.turn_off));
+    lines
+}
+
+fn day(ms: i64) -> Option<Date> {
+    let at = Timestamp::from_millisecond(ms).ok()?;
+    Some(at.to_zoned(TimeZone::system()).date())
+}
+
+fn shown(call: &str) -> String {
+    let line = visible(&one_line(call));
+    match line.char_indices().nth(CALL_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+pub fn plural(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        _ => format!("{count} {noun}s"),
     }
 }
