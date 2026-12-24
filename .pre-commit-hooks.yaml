@@ -35,4 +35,4 @@
   id: oncebitten-gate-python
   entry: oncebitten gate pre-push
   language: python
-  additional_dependencies: ["oncebitten==0.12.1"]
+  additional_dependencies: ["oncebitten==0.13.0"]
