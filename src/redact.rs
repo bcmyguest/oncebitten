@@ -91,7 +91,7 @@ const FLAG_VALUE: &str = r#"(?P<value>"[^"]*"?|'[^']*'?|[^\s"'`;|&=\\-][^\s"'`;|
 const ARGUMENTS: &str = r#"(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\\r?\n|[^|;&\n"'])*?"#;
 /// The password after a flag. `80:80` after `-p` is a port mapping, as in
 /// `docker run --name mysql -p3306:3306`.
-const PASSWORD: &str = r#"(?:["']?[\d.]*\d:[\d.:-]+(?:/\w+)?(?:[\s"']|$)|(?P<value>"[^"]*"?|'[^']*'?|(?:\\[^"'\n]|[^\s"'`;|&\\])+))"#;
+const PASSWORD: &str = r#"(?:["']?[\d.-]*\d:[\d.:-]+(?:/\w+)?(?:[\s"']|$)|(?P<value>"[^"]*"?|'[^']*'?|(?:\\[^"'\n]|[^\s"'`;|&\\])+))"#;
 const MYSQL: &str = r"\b(?:mysql(?:dump|admin|import|show|check|slap|pump|binlog|sh)?|mariadb(?:-[a-z-]+)?)(?:\.exe)?";
 const MONGO: &str = r"\bmongo(?:sh|dump|restore|export|import|stat|top|files)?";
 const LOGIN: &str =
@@ -114,7 +114,8 @@ static LABELLED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(r"{MYSQL}\s(?:{ARGUMENTS}\s)?'-p(?P<value>[^']+)"),
         format!(r#"{MYSQL}\s(?:{ARGUMENTS}\s)?"-p(?P<value>[^"]+)"#),
         format!(r"{MYSQL}\s(?:{ARGUMENTS}\s)?-p{PASSWORD}"),
-        format!(r"{MONGO}\s(?:{ARGUMENTS}\s)?-p\s*{PASSWORD}"),
+        // `mongosh -p --host db` asks for the password.
+        format!(r"{MONGO}\s(?:{ARGUMENTS}\s)?-p(?:\s+-|\s*{PASSWORD})"),
         format!(r"{LOGIN}\s(?:{ARGUMENTS}\s)?-p\s*{PASSWORD}"),
         format!(r"\bredis-cli\s(?:{ARGUMENTS}\s)?-a\s*{PASSWORD}"),
         // Only its own options before `-p`: after `sshpass -e ssh`, `-p` is a port.
