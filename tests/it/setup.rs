@@ -661,6 +661,18 @@ mod cli {
     }
 
     #[test]
+    fn setup_counts_an_agent_on_path_that_never_ran() {
+        let repo = sandbox();
+        fake(repo.root.path(), "claude", "exit 1");
+        repo.write("a.md", "a\n");
+        repo.commit_all("start");
+        let out = stdout(&setup(&repo, &["--dry-run"]));
+        assert!(!home(&repo).join(".claude").exists());
+        assert!(!out.contains("install a coding agent"), "{out}");
+        assert!(out.contains("next: tell your agent"), "{out}");
+    }
+
+    #[test]
     fn setup_says_there_is_nothing_to_do_without_a_github_remote() {
         let repo = sandbox();
         repo.write("app.py", "x = 1\n");

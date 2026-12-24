@@ -5,7 +5,7 @@ use regex::Regex;
 
 use crate::named;
 use crate::shell;
-use crate::spellings::{self, Drafted};
+use crate::spellings::{self, Drafted, END};
 use crate::triage::draft::{after_cd, command_head, command_trigger, default_trigger, trigger_for};
 
 /// `piped_into` of a rule that names no command after the pipe.
@@ -278,6 +278,9 @@ fn bare_trigger(command: &str) -> String {
     let Some(head) = command_head(command) else {
         return command_trigger(command);
     };
+    if head.odd() {
+        return format!("{}{END}", head.base());
+    }
     let subcommand = head.words.iter().copied();
     let words: Vec<&str> = std::iter::once(head.program.as_str())
         .chain(subcommand.filter(|word| !word.contains("://")))

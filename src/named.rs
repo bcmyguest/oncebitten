@@ -229,10 +229,7 @@ pub fn nearby(bad: &str) -> Vec<String> {
     let (Some(head), Some(words)) = (command_head(bad), words_of(bad)) else {
         return Vec::new();
     };
-    let named: Vec<&str> = std::iter::once(head.program.as_str())
-        .chain(head.words.iter().copied())
-        .collect();
-    let base = named.join(" ");
+    let base = head.said();
     let mut forms = vec![base.clone(), format!("{base} other")];
     if let Some(flag) = head.flag {
         let args = arguments(&head, &words);
@@ -240,13 +237,7 @@ pub fn nearby(bad: &str) -> Vec<String> {
         forms.push(rest.collect::<Vec<_>>().join(" "));
         forms.push(format!("{base} {flag} other"));
     }
-    let another = match head.words.is_empty() {
-        true => head
-            .program
-            .rsplit_once(' ')
-            .map(|(runner, _)| runner.to_owned()),
-        false => Some(named[..named.len() - 1].join(" ")),
-    };
+    let another = base.rsplit_once(' ').map(|(start, _)| start);
     forms.extend(another.map(|start| format!("{start} other")));
     let typed = one_line(bad);
     let mut unique = Vec::new();
@@ -280,11 +271,8 @@ pub fn shown(bad: &str) -> String {
         return bad.to_owned();
     };
     let flag = head.flag.filter(|_| head.words.is_empty());
-    let words = head.words.iter().copied().chain(flag);
-    let words: Vec<&str> = std::iter::once(head.program.as_str())
-        .chain(words)
-        .collect();
-    words.join(" ")
+    let said = head.said();
+    flag.map_or(said.clone(), |flag| format!("{said} {flag}"))
 }
 
 /// What a person should know about a rule drafted from `bad` alone: how much

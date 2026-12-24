@@ -32,12 +32,13 @@ use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
 use crate::triage::draft::{
-    after_cd, command_trigger, exact_trigger, trigger_for, CommandTrigger, Draft, DraftFile, Engine,
+    after_cd, command_trigger, exact_trigger, trigger_for, unsure, CommandTrigger, Draft,
+    DraftFile, Engine,
 };
 
-/// Every host's shell tool, as the shipped steer rules name it.
 /// What a comment starts with in the languages a pattern can be in.
 const COMMENT_MARKS: [&str; 4] = ["#", "//", "/*", "--"];
+/// Every host's shell tool, as the shipped steer rules name it.
 const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
 /// Host recorded on the evidence of a rule a person asked for.
 pub const HOST: &str = "draft";
@@ -246,6 +247,9 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     let (blocked, spared): (Vec<_>, Vec<_>) = nearby.partition(|text| spellings::hits(regex, text));
     forms.blocked.extend(blocked);
     let mut lines = report(&forms, &spared, request);
+    if !asked.written {
+        lines.extend(unsure(asked.bad));
+    }
     let narrow = forms.wider.is_none() && missed_some;
     if !asked.written && (!forms.known || narrow) {
         lines.extend(named::reach(asked.bad, regex));
@@ -385,6 +389,7 @@ fn tried_pipe(pipe: &Pipe, request: &Request) -> Vec<String> {
     if !tried.known {
         lines.push(unknown(&tried.command));
     }
+    lines.extend(unsure(&tried.command));
     let exact = |exact: bool| pipe_for(request, exact).as_ref() == Some(pipe);
     let forms = match &request.look {
         Look::Command { forms, .. } => *forms,

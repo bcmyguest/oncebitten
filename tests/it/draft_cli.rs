@@ -1524,3 +1524,29 @@ fn list_and_show_say_that_only_the_rules_own_examples_were_tried() {
     assert!(show.contains(tested), "{show}");
     assert!(!format!("{list}{show}").contains("proven"), "{list}{show}");
 }
+
+#[test]
+fn a_draft_says_when_it_is_unsure_which_word_is_the_program() {
+    for (sentence, pipe) in [("Never do that", ""), ("Never pipe rake", " | tail")] {
+        let bad = format!("bundle exec --odd x rake{pipe}");
+        let drafted = shown(sentence, &bad, "bin/rake");
+        let line = "not sure which word is the program: oncebitten does not know whether `--odd` of `bundle exec` takes a value, so it took `x`";
+        assert!(drafted.contains(line), "{drafted}");
+        let way = "if that is wrong, draft the rule again with the program right after `bundle exec`: --bad 'bundle exec <program> ...'";
+        assert!(drafted.contains(way), "{drafted}");
+        let bad = format!("bundle exec --gemfile x rake{pipe}");
+        let drafted = shown(sentence, &bad, "bin/rake");
+        assert!(!drafted.contains("not sure"), "{drafted}");
+    }
+    let drafted = shown(
+        "Never pipe rake",
+        "mise exec node@20 -- node | tail",
+        "mise exec node@20 -- node",
+    );
+    let (blocked, missed) = nearby(&drafted);
+    assert!(
+        blocked.contains(&"mise exec -- node other | tail"),
+        "{drafted}"
+    );
+    assert!(missed.contains(&"mise exec -- other | tail"), "{drafted}");
+}

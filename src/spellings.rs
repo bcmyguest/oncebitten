@@ -10,24 +10,45 @@ use crate::triage::draft::{before_tool, command_head};
 /// Program options that take the next word as their value, per program.
 const VALUE_OPTIONS: &[(&str, &str)] = &[
     ("aws", "--profile|--region|--output|--endpoint-url"),
+    ("bundle", "-r|--gemfile|--retry"),
     ("docker", "-c|-H|-l|--context|--config|--host|--log-level|--tlscacert|--tlscert|--tlskey"),
     ("gh", "-R|--repo"),
     ("git", "-C|-c|--git-dir|--work-tree|--namespace|--config-env"),
+    ("hatch", "-e|-p|--cache-dir|--config|--data-dir|--env|--project"),
     ("helm", "-n|--namespace|--kube-context|--kubeconfig"),
     ("kubectl", "-n|-s|-l|--namespace|--selector|--context|--cluster|--user|--kubeconfig|--server|--token|--as"),
     ("make", "-C|-f|-I|-o|-W|--directory|--file"),
+    ("mise", "-C|-E|-c|-j|--allow-env|--allow-net|--allow-read|--allow-write|--cd|--command|--env|--jobs"),
     ("npm", "-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig"),
     ("npx", "-p|-w|--package|--workspace|--registry|--prefix"),
+    ("pdm", "-c|-k|-p|--config|--env|--env-file|--project|--skip|--venv|--working-dir"),
     ("pip", "--python|--log|--proxy|--timeout|--retries|--cache-dir|--cert|--client-cert|--trusted-host"),
-    ("pnpm", "-C|-F|--dir|--filter|--reporter|--loglevel"),
+    ("pipenv", "--pypi-mirror|--python"),
+    ("pixi", "-e|-m|-p|-s|-w|--auth-file|--concurrent-downloads|--concurrent-solves|--config-file|--environment|--manifest-path|--pinning-strategy|--platform|--pypi-keyring-provider|--script|--tls-root-certs|--workspace"),
+    ("pnpm", "-C|-F|--dir|--filter|--reporter|--loglevel|--changed-files-ignore-pattern|--env-file|--filter-prod|--http-proxy|--https-proxy|--no-proxy|--npmrc-auth-file|--registry|--state-dir|--store-dir|--test-pattern|--userconfig|--workspace-concurrency|--workspace-packages"),
     ("pnpx", "--package"),
-    ("poetry", "-C|-P|--directory|--project"),
     ("podman", "-c|--connection|--log-level|--root|--url"),
+    ("poetry", "-C|-P|--directory|--project"),
+    ("rye", "--env-file|--pyproject"),
     ("systemctl", "-H|-M|-n|-o|-p|-s|-t|--host|--machine|--lines|--output|--property|--signal|--type|--root"),
     ("terraform", "-chdir"),
     ("tofu", "-chdir"),
-    ("uv", "-p|--python|--with|--with-editable|--with-requirements|--extra|--group|--no-group|--only-group|--package|--directory|--project|--env-file|--index|--index-url|--extra-index-url|--default-index|--cache-dir|--config-file|--color|--from"),
-    ("yarn", "--cwd|--registry|--cache-folder|--modules-folder"),
+    ("uv", "-p|--python|--with|--with-editable|--with-requirements|--extra|--group|--no-group|--only-group|--package|--directory|--project|--env-file|--index|--index-url|--extra-index-url|--default-index|--cache-dir|--config-file|--color|--from|-C|-P|-f|-i|-w|--allow-insecure-host|--config-setting|--config-settings-package|--exclude-newer|--exclude-newer-package|--find-links|--fork-strategy|--index-strategy|--keyring-provider|--link-mode|--no-binary-package|--no-build-isolation-package|--no-build-package|--no-editable-package|--no-extra|--no-sources-package|--prerelease|--prerelease-package|--python-platform|--refresh-package|--reinstall-package|--resolution|--upgrade-group|--upgrade-package"),
+    ("yarn", "--cwd|--registry|--cache-folder|--modules-folder|--global-folder|--https-proxy|--link-folder|--mutex|--network-concurrency|--network-timeout|--otp|--preferred-cache-folder|--proxy|--use-yarnrc"),
+];
+/// Options without a value of the programs that start another one, from their own help.
+const FLAGS: &[(&str, &str)] = &[
+    ("bundle", "-V|--keep-file-descriptors|--no-color|--verbose"),
+    ("hatch", "-q|-v|--color|--interactive|--no-color|--no-interactive|--quiet|--verbose"),
+    ("mise", "-q|-v|-y|--deny-all|--deny-env|--deny-net|--deny-read|--deny-write|--fresh-env|--locked|--no-deps|--quiet|--raw|--silent|--verbose|--yes"),
+    ("pdm", "-g|-j|-l|-q|-s|-v|--global|--json|--list|--quiet|--recreate|--site-packages|--verbose"),
+    ("pipenv", "--system"),
+    ("pixi", "-n|-x|--as-is|--clean-env|--dry-run|--executable|--experimental|--force-activate|--frozen|--locked|--no-completions|--no-config|--no-hard-links|--no-install|--no-ref-links|--no-symbolic-links|--offline|--run-post-link-scripts|--skip-deps|--templated|--tls-no-verify|--use-environment-activation-cache"),
+    ("pnpm", "-r|-w|-y|--aggregate-output|--color|--fail-if-no-match|--ignore-workspace|--include-workspace-root|--no-fail-if-no-match|--no-include-workspace-root|--no-progress|--no-sort|--parallel|--recursive|--reverse|--sort|--stream|--use-stderr|--workspace-root|--yes"),
+    ("poetry", "-n|-q|-v|-vv|-vvv|--ansi|--no-ansi|--no-cache|--no-interaction|--no-plugins|--quiet|--verbose"),
+    ("rye", "-l|--list"),
+    ("uv", "-U|-m|-n|-q|-s|-v|--active|--all-extras|--all-groups|--all-packages|--compile-bytecode|--exact|--frozen|--gui-script|--isolated|--locked|--managed-python|--module|--no-binary|--no-build|--no-build-isolation|--no-cache|--no-config|--no-default-groups|--no-dev|--no-editable|--no-env-file|--no-index|--no-managed-python|--no-progress|--no-project|--no-python-downloads|--no-sources|--no-sync|--offline|--only-dev|--quiet|--refresh|--reinstall|--script|--system-certs|--upgrade|--verbose"),
+    ("yarn", "-s|--force|--json|--no-progress|--non-interactive|--offline|--prefer-offline|--silent|--verbose"),
 ];
 /// The shell reader puts a word such as `--prefix=web` in quotes.
 const OPTION: &str = r"(?:'-[^']*'|-\S+)";
@@ -36,6 +57,8 @@ const PLAIN_WORD: &str = r"(?:'(?:[^'-][^']*)?'|[^\s'-]\S*)";
 const VALUE: &str = r"(?:'[^']*'|\S+)";
 /// `cargo +nightly publish`: a toolchain in front of the subcommand.
 const TOOLCHAIN: &str = r"\+\S+";
+/// `hatch run +py=3.12 test`: a choice of environment, which the shell reader puts in quotes.
+const HATCH_VARIABLE: &str = r"(?:'\+[^']*'|\+\S+)";
 /// `yarn workspace web add`: yarn's word for one package of a monorepo.
 const YARN_WORKSPACE: &str = r"(?:workspace\s+\S+|global)";
 /// Any program may carry a path.
@@ -602,12 +625,24 @@ pub struct Tried {
 pub fn options(program: &str) -> String {
     let workspace = match program {
         "yarn" => format!(r"|\s+{YARN_WORKSPACE}"),
+        "hatch" => format!(r"|\s+{HATCH_VARIABLE}"),
         _ => String::new(),
     };
     match value_options(program) {
         Some(valued) => format!(r"(?:{valued}|\s+{OPTION}{workspace})*"),
         None => format!(r"(?:\s+{TOOLCHAIN}|\s+{OPTION}(?:\s+{PLAIN_WORD})?)*"),
     }
+}
+
+/// What stands between `mise exec` and its program: tools and options up to the first `--`.
+pub fn before_dashes() -> String {
+    format!(r"(?:\s+(?:'-[^']*'|-[^-\s]\S*|--\S+|{PLAIN_WORD}))*\s+--")
+}
+
+/// `options`, and `option` with a value although `program` does not list it.
+pub fn options_and(program: &str, option: &str) -> String {
+    let option = regex::escape(option);
+    format!(r"{}(?:\s+{option}\s+{VALUE}{0})?", options(program))
 }
 
 /// A regex for one option of `program` that takes a value, and that value.
@@ -645,6 +680,18 @@ pub fn takes_value(program: &str, option: &str) -> Option<Valued> {
         (true, false) => Valued::Next,
         (false, _) => Valued::No,
     })
+}
+
+/// Whether the word after `option` of `program` may as well be its value as the next argument.
+pub fn may_take_value(program: &str, option: &str) -> bool {
+    let listed = |rows: &[(&str, &str)], option: &str| {
+        let row = rows.iter().find(|(name, _)| *name == program);
+        row.is_some_and(|(_, names)| names.split('|').any(|known| known == option))
+    };
+    // `-p3.12` carries its value.
+    let short = option.get(..2).filter(|start| *start != "--");
+    let attached = option.contains('=') || short.is_some_and(|short| listed(VALUE_OPTIONS, short));
+    !attached && !listed(FLAGS, option)
 }
 
 /// Tries `drafted` on other spellings of its bad example.
@@ -749,8 +796,7 @@ fn related(bad: &str, words: &[&str]) -> Vec<(String, &'static str)> {
     let Some(head) = command_head(bad) else {
         return Vec::new();
     };
-    let start = std::iter::once(head.program.as_str()).chain(head.words.iter().copied());
-    let start = start.collect::<Vec<_>>().join(" ");
+    let start = head.said();
     let row = RELATED.iter().find(|(command, word, _)| {
         // `chmod` takes a mode where another program has its subcommand.
         (*command == start || *command == head.program)
