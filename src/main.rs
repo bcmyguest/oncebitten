@@ -21,6 +21,7 @@ use oncebitten::gate::{self, Stage};
 use oncebitten::gate_json;
 use oncebitten::gate_sarif;
 use oncebitten::harvest;
+use oncebitten::held;
 use oncebitten::hits;
 use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
@@ -382,6 +383,9 @@ enum ProposalsAction {
         /// Include rows and triage failures from every repository
         #[arg(long)]
         all: bool,
+        /// Print only the drafts held back from review, each with its reason
+        #[arg(long)]
+        held: bool,
     },
     /// Print one proposal: its rule, rationale, verdict, proof note and evidence
     Show { id: String },
@@ -1468,7 +1472,7 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
     let result = match action {
-        ProposalsAction::List { all } => list_proposals(&store, &inputs, all),
+        ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
         ProposalsAction::Show { id } => show_proposal(&store, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
         ProposalsAction::Deliver { id, to, push } => run_deliver(&store, &inputs, &id, to, push),
@@ -1527,7 +1531,7 @@ fn run_deliver(
 
 /// `proposals list`: this repository's rows, or every row with `all`, then
 /// the counts that explain what the session-start notice reports.
-fn list_proposals(store: &Store, inputs: &Inputs, all: bool) -> Result<()> {
+fn list_proposals(store: &Store, inputs: &Inputs, all: bool, held: bool) -> Result<()> {
     let here = config::repo_root(&inputs.cwd);
     let scoped = |repo: &str| {
         all || here
@@ -1535,13 +1539,34 @@ fn list_proposals(store: &Store, inputs: &Inputs, all: bool) -> Result<()> {
             .is_none_or(|root| proposals::queued_in(repo, root))
     };
     let rows = store.proposals()?;
-    let (shown, hidden): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| scoped(&row.repo));
-    for row in &shown {
-        println!("{}", proposal_line(row));
+    let (here_rows, hidden): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| scoped(&row.repo));
+    let mut shown = Vec::new();
+    let mut held_back = 0;
+    for row in here_rows {
+        let reason = held::reason(store, &row)?;
+        held_back += usize::from(reason.is_some());
+        if reason.is_some() != held {
+            continue;
+        }
+        println!("{}", proposal_line(&row));
+        if let Some(reason) = reason {
+            println!("  held back: {reason}");
+        }
         for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default())
         {
             println!("  {line}");
         }
+        shown.push(row);
+    }
+    if held {
+        return Ok(());
+    }
+    if held_back > 0 {
+        println!(
+            "{held_back} draft{} held back: oncebitten proposals list --held{}",
+            plural(held_back),
+            if all { " --all" } else { "" }
+        );
     }
     let clusters = evidence::load(store)?;
     let failure_here = |cluster: &str| {
@@ -1642,6 +1667,9 @@ fn show_proposal(store: &Store, id: &str) -> Result<()> {
     println!("{}", proposal_line(&row));
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
+    }
+    if let Some(reason) = held::reason(store, &row)? {
+        println!("held back: {reason}");
     }
     let check = row
         .dir

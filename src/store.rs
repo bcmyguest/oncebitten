@@ -1092,6 +1092,19 @@ impl Store {
         Ok(out)
     }
 
+    /// The host and commit of each event in `ids` that still exists.
+    pub fn event_origins(&self, ids: &[i64]) -> Result<Vec<(String, Option<String>)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT host, git_head FROM events WHERE id = ?1")?;
+        let mut out = Vec::new();
+        for id in ids {
+            let origin = stmt.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)));
+            out.extend(origin.optional()?);
+        }
+        Ok(out)
+    }
+
     pub fn mark_candidates(&self) -> Result<Vec<MarkCandidate>> {
         let mut stmt = self.conn.prepare(
             "SELECT cluster, mistake_class, rationale FROM proposals ORDER BY ts, cluster",
