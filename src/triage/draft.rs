@@ -9,6 +9,13 @@ use crate::rule::{self, is_fixture_named, is_kebab_case, Check, Mode, Status};
 use crate::spellings;
 use crate::steer::{self, SteerEvent};
 
+/// Subcommands that run the tool named after them, as `npx` does.
+const RUNNERS: [(&str, &str); 4] = [
+    ("npm", "exec"),
+    ("npm", "x"),
+    ("pnpm", "dlx"),
+    ("yarn", "dlx"),
+];
 pub const MAX_ID_CHARS: usize = 64;
 pub const MAX_TEXT_CHARS: usize = 1000;
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -220,7 +227,7 @@ pub fn command_trigger(command: &str) -> String {
     pattern
 }
 
-/// `command`'s program without its path (`python -m pip` is one program), its
+/// `command`'s program without its path (`python -m pip` and `npm exec` are one program), its
 /// first word before any flag, and its first flag. Leading `NAME=value`
 /// assignments are skipped.
 fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
@@ -233,6 +240,8 @@ fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
     if program.starts_with("python") && rest.len() > 1 && rest[0] == "-m" {
         program = format!("{program} -m {}", rest[1]);
         rest.drain(..2);
+    } else if rest.len() > 1 && RUNNERS.contains(&(program.as_str(), rest[0])) {
+        program = format!("{program} {}", rest.remove(0));
     }
     let flag = rest.iter().position(|word| word.starts_with('-'));
     let subcommand = rest[..flag.unwrap_or(rest.len())].first().copied();

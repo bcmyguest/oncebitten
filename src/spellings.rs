@@ -18,6 +18,10 @@ const VALUE_OPTIONS: &[(&str, &str)] = &[
 /// The shell reader puts a word such as `--prefix=web` in quotes.
 const OPTION: &str = r"(?:'-[^']*'|-\S+)";
 const VALUE: &str = r"(?:'[^']*'|\S+)";
+/// `cargo +nightly publish`: a toolchain in front of the subcommand.
+const TOOLCHAIN: &str = r"\+\S+";
+/// `yarn workspace web add`: yarn's word for one package of a monorepo.
+const YARN_WORKSPACE: &str = r"workspace\s+\S+";
 /// Any program may carry a path.
 const START: &str = r"^\s*(?:\S*/)?";
 const END: &str = r"(?:\s|$)";
@@ -95,16 +99,25 @@ pub struct Tried {
     pub known: bool,
 }
 
-/// A regex for the options between `program` and its subcommand.
+/// A regex for what may stand between `program` and its subcommand.
 pub fn options(program: &str) -> String {
+    let workspace = match program {
+        "yarn" => format!(r"|\s+{YARN_WORKSPACE}"),
+        _ => String::new(),
+    };
+    match value_options(program) {
+        Some(valued) => format!(r"(?:{valued}|\s+{OPTION}{workspace})*"),
+        None => format!(r"(?:\s+{TOOLCHAIN}|\s+{OPTION}(?:\s+[^\s'-]\S*)?)*"),
+    }
+}
+
+/// A regex for one option of `program` that takes a value, and that value.
+fn value_options(program: &str) -> Option<String> {
     let program = program.rsplit(' ').next().unwrap_or(program);
     let known = VALUE_OPTIONS
         .iter()
         .find(|(name, _)| *name == program || (*name == "pip" && program == "pip3"));
-    match known {
-        Some((_, names)) => format!(r"(?:\s+(?:{names})\s+{VALUE}|\s+{OPTION})*"),
-        None => format!(r"(?:\s+{OPTION}(?:\s+[^\s'-]\S*)?)*"),
-    }
+    known.map(|(_, names)| format!(r"\s+(?:{names})\s+{VALUE}"))
 }
 
 /// Tries `drafted` on other spellings of its bad example.
@@ -121,6 +134,13 @@ pub fn try_on(drafted: &Drafted) -> Tried {
     if drafted.bad.contains('\n') {
         return tried;
     }
+    let written = bad.join(" ");
+    let written = match written.split_once(' ') {
+        Some((program, rest)) => {
+            format!("{} {rest}", program.rsplit('/').next().unwrap_or(program))
+        }
+        None => written,
+    };
     let mut alternatives = Vec::new();
     if let Some((group, rest)) = group_of(SAME, &bad) {
         tried.known = true;
@@ -135,7 +155,7 @@ pub fn try_on(drafted: &Drafted) -> Tried {
             {
                 continue;
             }
-            if spelling.text != bad.join(" ") {
+            if spelling.text != written {
                 match blocks(&spelling.text) {
                     true => tried.blocked.push(spelling.text.clone()),
                     false => tried.missed.push(spelling.text.clone()),
@@ -249,7 +269,11 @@ impl Spelling {
             program: program_regex(program),
             options: match named {
                 None if !program_alone => String::new(),
-                _ => options(program),
+                // `yarn --version` installs nothing, so the bare form takes only options with a value.
+                None => {
+                    value_options(program).map_or(String::new(), |valued| format!("(?:{valued})*"))
+                }
+                Some(_) => options(program),
             },
             word: named.map_or(String::new(), regex::escape),
             tail,

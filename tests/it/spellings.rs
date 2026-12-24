@@ -80,6 +80,21 @@ fn a_drafted_trigger_needs_the_subcommand_in_its_place() {
             ],
             &["kubectl get delete"],
         ),
+        (
+            "yarn add lodash",
+            &["yarn workspace web add lodash", "yarn --cwd web add lodash"],
+            &["yarn run add", "yarn workspace add test"],
+        ),
+        (
+            "cargo publish",
+            &["cargo +nightly publish", "cargo +1.80 --locked publish"],
+            &["cargo +nightly build"],
+        ),
+        (
+            "npm exec prettier",
+            &["npm exec -- prettier .", "npm exec --yes prettier"],
+            &["npm exec cowsay", "npm run prettier"],
+        ),
     ] {
         assert_blocks(&command_trigger(bad), blocked, left_alone);
     }
@@ -124,8 +139,14 @@ fn the_wider_regex_covers_the_same_tool_and_no_other_command() {
             "yarn install",
             "pnpm install",
             &["yarn"],
-            &["yarn --silent"],
-            &["yarn add x", "yarn test"],
+            &["yarn --cwd web", "yarn --silent install"],
+            &[
+                "yarn add x",
+                "yarn test",
+                "yarn --version",
+                "yarn -v",
+                "yarn --help",
+            ],
         ),
         (
             "pnpm remove x",
@@ -143,6 +164,14 @@ fn the_wider_regex_covers_the_same_tool_and_no_other_command() {
         assert_blocks(&wider, missed, &[]);
         assert_blocks(&wider, blocked, left_alone);
     }
+}
+
+#[test]
+fn a_bad_example_with_a_path_is_not_its_own_other_spelling() {
+    let bad = "/usr/bin/pip install x";
+    let tried = tried(bad, &["uv add x"], &command_trigger(bad), false);
+    assert_eq!(tried.blocked, Vec::<String>::new());
+    assert_eq!(tried.missed.len(), 3, "{tried:?}");
 }
 
 #[test]
