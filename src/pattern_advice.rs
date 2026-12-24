@@ -173,6 +173,26 @@ impl Setting {
             | Setting::EslintRestricted { rule, .. } => rule,
         }
     }
+
+    /// What the setting flags, where that can be more than the pattern matches.
+    pub fn reach(&self) -> Option<String> {
+        match self {
+            Setting::RuffBanned(name) => {
+                Some(format!("it flags every use of {name}, its import too"))
+            }
+            Setting::RuffRule(rule) | Setting::EslintRule(rule) => Some(format!(
+                "it flags everything that the linter's rule {rule} covers"
+            )),
+            Setting::EslintRestricted { option, .. } => match &option[..] {
+                [("object", object), ("property", property)] => Some(format!(
+                    "it flags every use of {}.{}, with any arguments or without a call",
+                    object.as_str()?,
+                    property.as_str()?
+                )),
+                _ => None,
+            },
+        }
+    }
 }
 
 impl std::fmt::Display for Setting {

@@ -104,7 +104,10 @@ impl Paste {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![
             format!("nothing written: {}", self.why),
-            format!("to add the setting yourself, put this in {}:", self.file),
+            format!(
+                "to add the setting yourself, put this in {}, merged with what is there:",
+                self.file
+            ),
         ];
         lines.extend(self.setting.lines().map(|line| format!("  {line}")));
         lines
@@ -184,6 +187,9 @@ pub fn plan(inputs: &Inputs, row: &ProposalRow) -> Result<Plan> {
         Err(why) => return paste(why),
     };
     // The project's own version first: it is the one that reads this configuration.
+    if after == before {
+        bail!("{file} already selects {}", settings[0].rule());
+    }
     let program = native::find_in_project(tool, &repo);
     let program = match program.or_else(|_| native::find_program(tool, &repo)) {
         Ok(program) => program,
@@ -214,8 +220,14 @@ pub fn plan(inputs: &Inputs, row: &ProposalRow) -> Result<Plan> {
 impl Edit {
     /// The question a person answers before anything is written.
     pub fn shown(&self) -> String {
+        let reach: String = self
+            .settings
+            .iter()
+            .filter_map(Setting::reach)
+            .map(|reach| format!("{reach}\n"))
+            .collect();
         format!(
-            "Write this rule into your {} configuration?\n{}: {}\nchange to {}:\n{}\n\
+            "Write this rule into your {} configuration?\n{}: {}\n{reach}change to {}:\n{}\n\
              then {} runs on the bad and the fixed example, and {} goes back to what it was if \
              that fails",
             self.tool, self.id, self.message, self.file, self.diff, self.tool, self.file
@@ -527,8 +539,10 @@ pub fn edit_ruff(
             "{file} has {TIDY_IMPORTS} outside of `lint`, where ruff no longer wants it"
         ));
     }
-    let tidy = base.get("lint").and_then(|lint| lint.get(TIDY_IMPORTS));
-    if bans && base.contains_key("extend") && tidy.is_none() {
+    let banned = base
+        .get("lint")
+        .and_then(|lint| lint.get(TIDY_IMPORTS)?.get(BANNED_API));
+    if bans && base.contains_key("extend") && banned.is_none() {
         return Err(format!(
             "{file} extends another file, whose bans this one would replace"
         ));

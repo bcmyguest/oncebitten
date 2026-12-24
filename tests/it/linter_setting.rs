@@ -95,6 +95,7 @@ fn a_ruff_rule_is_selected_once() {
 fn a_ruff_file_that_needs_care_is_left_to_the_person() {
     for (text, why) in [
         ("extend = \"../ruff.toml\"\n", "extends another file"),
+        ("extend = \"../ruff.toml\"\n[lint.flake8-tidy-imports]\nban-relative-imports = \"all\"\n", "extends another file"),
         (
             "[flake8-tidy-imports]\nban-relative-imports = \"all\"\n",
             "outside of `lint`",
@@ -336,6 +337,7 @@ echo '[]'
         let answer = project.ask();
         let question = answer["hookSpecificOutput"]["permissionDecisionReason"].to_string();
         for part in [
+            "it flags every use of time.time, its import too",
             "change to pyproject.toml",
             "+extend-select = [",
             "time.time",
