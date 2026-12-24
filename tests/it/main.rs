@@ -29,6 +29,7 @@ mod exceptions;
 mod forge;
 mod gate;
 mod gate_attachments;
+mod gate_base;
 mod hits;
 mod home;
 mod hooks;

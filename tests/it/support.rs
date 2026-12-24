@@ -56,6 +56,15 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// Commits the working tree to `main` and merges it into `feature`, as when
+    /// a rule change lands before the change it judges.
+    pub fn land_on_main(&self, message: &str) {
+        self.git(&["checkout", "-q", "main"]);
+        self.commit_all(message);
+        self.git(&["checkout", "-q", "feature"]);
+        self.git(&["merge", "-q", "--no-edit", "main"]);
+    }
+
     pub fn rule_dir(&self, id: &str) -> PathBuf {
         self.project().join(".oncebitten").join("rules").join(id)
     }
