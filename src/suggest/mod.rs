@@ -341,7 +341,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
     }
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     bound(
         &text.split_whitespace().collect::<Vec<_>>().join(" "),
         MAX_LINE_BYTES,

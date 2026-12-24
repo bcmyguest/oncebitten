@@ -33,6 +33,7 @@ use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
+use oncebitten::review_draft;
 use oncebitten::reviews;
 use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
@@ -153,6 +154,12 @@ enum Command {
     ReviewAgent {
         /// One or more names, replacing the earlier choice, or `none`
         agents: Vec<String>,
+        /// Ask a model once for rules the agent repeats in other words; prints what it sends and asks first
+        #[arg(long, conflicts_with = "agents")]
+        draft: bool,
+        /// With --draft, send without asking
+        #[arg(long, requires = "draft")]
+        yes: bool,
     },
     /// Review rules triage drafted: list, show, accept or reject
     Proposals {
@@ -559,8 +566,13 @@ fn main() -> Result<()> {
             dry_run,
             no_corrections,
         } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
-        Command::ReviewAgent { agents } => {
-            if let Err(error) = review_agent::run(&agents, &ask_at_terminal) {
+        Command::ReviewAgent { agents, draft, yes } => {
+            let done = if draft {
+                run_review_draft(yes)
+            } else {
+                review_agent::run(&agents, &ask_at_terminal)
+            };
+            if let Err(error) = done {
                 eprintln!("oncebitten review-agent: {error:#}");
                 std::process::exit(2);
             }
@@ -1162,9 +1174,31 @@ fn run_suggest(
     let checker = default_checker()?;
     let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let now = now_millis()?;
-    for candidate in candidates.iter().take(settings.max_candidates) {
+    queue_candidates(
+        &store,
+        &inputs,
+        &repo,
+        &candidates[..candidates.len().min(settings.max_candidates)],
+        &rules,
+        &prove,
+        now,
+    );
+    Ok(())
+}
+
+/// Queues each candidate as a proposal and prints what became of it.
+fn queue_candidates(
+    store: &Store,
+    inputs: &Inputs,
+    repo: &Path,
+    candidates: &[suggest::Candidate],
+    rules: &[suggest::RuleSummary],
+    prove: &dyn Fn(&Rule) -> proof::Replayed,
+    now: i64,
+) {
+    for candidate in candidates {
         let id = &candidate.draft.id;
-        match suggest::queue(&store, &inputs, &repo, candidate, &rules, &prove, now) {
+        match suggest::queue(store, inputs, repo, candidate, rules, prove, now) {
             Ok(suggest::Outcome::Queued { cluster, recorded }) => {
                 let what = match recorded {
                     Recorded::Proposed { proven: true } => "a proven rule",
@@ -1185,6 +1219,41 @@ fn run_suggest(
         }
     }
     println!("next: {}", proposals::LIST_HINT);
+}
+
+/// The paid step of `review-agent`: shows what one model call would send, asks,
+/// and queues the drafts it returns.
+fn run_review_draft(yes: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let plan = review_draft::plan(&inputs, &repo)?;
+    println!("{}", plan.estimate());
+    if !yes {
+        match ask_at_terminal("Run it?")? {
+            Some(true) => {}
+            Some(false) => {
+                println!("nothing sent");
+                return Ok(());
+            }
+            None => {
+                println!("nothing sent; to run it: oncebitten review-agent --draft --yes");
+                return Ok(());
+            }
+        }
+    }
+    let (drafts, dropped) = plan.ask(&repo)?;
+    for line in &dropped {
+        eprintln!("dropped {line}");
+    }
+    if drafts.is_empty() {
+        println!("no draft: the model found no rule that repeats");
+        return Ok(());
+    }
+    let store = open_store(&inputs)?;
+    let checker = default_checker()?;
+    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
+    let now = now_millis()?;
+    queue_candidates(&store, &inputs, &repo, &drafts, &plan.rules, &prove, now);
     Ok(())
 }
 
