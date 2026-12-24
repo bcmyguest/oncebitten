@@ -250,7 +250,7 @@ fn baselined_finding_is_suppressed_and_a_new_one_is_not() {
     let repo = utcnow_repo();
     repo.write("src/old.py", BAD);
     repo.commit_all("old violation");
-    let update = repo.run(&["baseline", "update"], &[]);
+    let update = repo.run(&["baseline", "update", "--yes"], &[]);
     assert_eq!(code(&update), 0, "{}", both(&update));
     let mut server = Server::start(&repo);
 

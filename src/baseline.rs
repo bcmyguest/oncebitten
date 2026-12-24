@@ -76,6 +76,29 @@ pub fn read_all(repo: &Path, ci: bool) -> Result<Baseline> {
     Ok(all)
 }
 
+/// The baseline files that hold an entry for one of `known`, each a rule and a path:
+/// relative to `repo`, or absolute for the main checkout's.
+pub fn files_with(repo: &Path, known: &BTreeSet<(String, String)>) -> Vec<String> {
+    let main = config::main_repo(repo);
+    let mut files = vec![path(repo), local_path(repo)];
+    if main != repo {
+        files.push(local_path(&main));
+    }
+    files
+        .into_iter()
+        .filter(|file| {
+            read_file(file).is_ok_and(|held| {
+                held.entries.iter().any(|entry| {
+                    known.iter().any(|(rule, path)| {
+                        entry.rule == *rule && entry.path.as_deref() == Some(path)
+                    })
+                })
+            })
+        })
+        .map(|file| relative(repo, &file))
+        .collect()
+}
+
 fn read_file(path: &Path) -> Result<Baseline> {
     if !path.exists() {
         return Ok(Baseline::default());
@@ -251,8 +274,11 @@ pub fn promote(repo: &Path, id: &str) -> Result<Option<Vec<Entry>>> {
     Ok(Some(moved))
 }
 
-/// Says how many findings `current` lets through that `known` did not, and in which files.
-pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
+/// The findings by file, with their rules, that `current` lets through and `known` did not.
+fn allowed<'a>(
+    known: &Baseline,
+    current: &'a Baseline,
+) -> BTreeMap<&'a str, (usize, BTreeSet<&'a str>)> {
     let mut files: BTreeMap<&str, (usize, BTreeSet<&str>)> = BTreeMap::new();
     for entry in &current.entries {
         let (Some(path), Some(sha)) = (entry.path.as_deref(), entry.sha256.as_deref()) else {
@@ -270,6 +296,24 @@ pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
             rules.insert(&entry.rule);
         }
     }
+    files
+}
+
+/// One line for each file in which `current` lets findings through that `known` did not.
+pub fn allowed_lines(known: &Baseline, current: &Baseline) -> Vec<String> {
+    allowed(known, current)
+        .into_iter()
+        .map(|(path, (count, rules))| {
+            let rules: Vec<&str> = rules.into_iter().collect();
+            let path = check::terminal_safe(path);
+            format!("  {path}: {count} ({})", rules.join(", "))
+        })
+        .collect()
+}
+
+/// Says how many findings `current` lets through that `known` did not, and in which files.
+pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
+    let files = allowed(known, current);
     if files.is_empty() {
         return "allowed no finding that was not in the baseline before\n".to_owned();
     }
@@ -278,10 +322,8 @@ pub fn allowed_text(known: &Baseline, current: &Baseline) -> String {
         files.values().map(|(count, _)| count).sum::<usize>(),
         files.len()
     );
-    for (path, (count, rules)) in files {
-        let rules: Vec<&str> = rules.into_iter().collect();
-        let path = check::terminal_safe(path);
-        text.push_str(&format!("  {path}: {count} ({})\n", rules.join(", ")));
+    for line in allowed_lines(known, current) {
+        text.push_str(&format!("{line}\n"));
     }
     if known.has_uncounted() {
         text.push_str("the baseline before had entries without a count, so the gate may have let some of these through already\n");

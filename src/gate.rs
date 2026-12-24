@@ -14,7 +14,7 @@ use crate::baseline::{self, Baseline};
 use crate::check::{self, Checked};
 use crate::config::{self, Config, Inputs, Runtime};
 use crate::engine::judge::{self, Judged};
-use crate::engine::Outcome;
+use crate::engine::{Finding, Outcome};
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
 use crate::hooks;
@@ -33,6 +33,8 @@ use crate::sources;
 pub const FROM_REF: &str = "PRE_COMMIT_FROM_REF";
 pub const TO_REF: &str = "PRE_COMMIT_TO_REF";
 
+/// The baseline that judges a pull request, as its messages name it.
+const SHARED_BASELINE: &str = ".oncebitten/baseline.json";
 /// The warning when the base branch has no `.oncebitten/`.
 const NO_BASE_RULES: &str =
     "the base has no .oncebitten/, so no rule gated this pull request; rules it adds gate the next one";
@@ -66,6 +68,8 @@ pub struct Report {
     pub warn_only: BTreeSet<String>,
     /// Findings the baseline matched.
     pub known: usize,
+    /// The baseline files that matched them.
+    pub known_in: Vec<String>,
     /// Findings a live exception covered.
     pub excepted: usize,
     /// Exceptions past their `expires` date; they cover nothing.
@@ -234,9 +238,14 @@ pub fn run_with_forge(
         own_baseline: judged_by.is_some(),
         renames,
         on_disk: true,
+        text: None,
         written_at: WrittenAt::default(),
     };
     let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
+    let known_in = match &judged_by {
+        Some(_) => vec![SHARED_BASELINE.to_owned()],
+        None => baseline::files_with(&repo, &known.iter().cloned().collect()),
+    };
     let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
     let excepted = excepted + waived;
     let expired = exceptions
@@ -251,7 +260,8 @@ pub fn run_with_forge(
         warn_proofs,
         checked,
         warn_only: check::warn_only(gated.iter().copied()),
-        known,
+        known: known.len(),
+        known_in,
         excepted,
         expired,
         warnings,
@@ -669,19 +679,19 @@ fn range_paths(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String
 }
 
 /// Removes the findings `baseline` covers, given what the files held in the
-/// `past`. Returns the remaining outcomes and how many findings it removed.
+/// `past`. Returns the remaining outcomes, and the rule and path of each finding it removed.
 pub fn apply_baseline(
     checked: Vec<Checked>,
     gated: &[&Resolved],
     baseline: &Baseline,
     past: &Past,
     warnings: &mut Vec<String>,
-) -> (Vec<Checked>, usize) {
+) -> (Vec<Checked>, Vec<(String, String)>) {
     let checks: HashMap<&str, &Check> = gated
         .iter()
         .map(|resolved| (resolved.id.as_str(), &resolved.rule.check))
         .collect();
-    let mut known = 0;
+    let mut known = Vec::new();
     let checked = checked
         .into_iter()
         .map(|item| {
@@ -690,10 +700,21 @@ pub fn apply_baseline(
             else {
                 return item;
             };
-            let total = findings.len();
             let new =
                 known::new_findings(&item.id, file, findings.clone(), baseline, past, warnings);
-            known += total - new.len();
+            let paths = |findings: &[Finding]| -> Vec<String> {
+                let paths = findings.iter().filter_map(|found| found.path.as_deref());
+                paths
+                    .map(|path| baseline::relative(past.repo, path))
+                    .collect()
+            };
+            let mut left = paths(&new);
+            for path in paths(findings) {
+                match left.iter().position(|new| *new == path) {
+                    Some(at) => drop(left.swap_remove(at)),
+                    None => known.push((item.id.clone(), path)),
+                }
+            }
             Checked {
                 outcome: if new.is_empty() {
                     Outcome::Clean

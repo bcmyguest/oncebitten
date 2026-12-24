@@ -160,6 +160,7 @@ pub fn scan_file(
                 own_baseline: false,
                 renames: BTreeMap::new(),
                 on_disk: std::fs::read_to_string(path).is_ok_and(|disk| disk == text),
+                text: Some(text),
                 written_at: WrittenAt::default(),
             });
             kept(resolved, &baseline, past, &exceptions, today, hits)

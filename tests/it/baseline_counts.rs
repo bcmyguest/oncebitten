@@ -44,7 +44,7 @@ fn push_main(repo: &Repo) {
 }
 
 fn counted(repo: &Repo) {
-    ok(repo, &["baseline", "update"]);
+    ok(repo, &["baseline", "update", "--yes"]);
 }
 
 /// The file oncebitten 0.9.0 writes: one entry per distinct match, no count.
@@ -473,4 +473,156 @@ fn the_hook_counts_without_any_remote() {
 
     assert!(told.contains(&format!("{FILE}:3:")), "{told}");
     assert!(!told.contains(&format!("{FILE}:2:")), "{told}");
+}
+
+/// `main` holds `source`, baselined and pushed, and a rule whose matches can differ in text.
+fn repo_with_eval(source: &str) -> Repo {
+    let repo = Repo::new();
+    let dir = ".oncebitten/rules/py-eval";
+    repo.write(
+        &format!("{dir}/rule.toml"),
+        "id = \"py-eval\"\ndescription = \"no eval\"\nmode = \"block\"\nstatus = \"active\"\nengine = \"ast-grep\"\nlanguage = \"python\"\n",
+    );
+    repo.write(
+        &format!("{dir}/check.yml"),
+        "id: py-eval\nlanguage: python\nseverity: error\nmessage: no eval\nrule:\n  any:\n    - pattern: eval($$$ARGS)\n    - pattern: each($$$ARGS)\n",
+    );
+    repo.write(&format!("{dir}/fixtures/bad.py.txt"), "eval(a)\n");
+    repo.write(&format!("{dir}/fixtures/fixed.py.txt"), "parse(a)\n");
+    repo.write(&format!("{dir}/corpus/clean.py.txt"), "x = 1\n");
+    ok(&repo, &["replay", "py-eval"]);
+    ok(&repo, &["rules", "sync"]);
+    repo.write(FILE, source);
+    repo.commit_all("base");
+    pushed(&repo, counted);
+    repo
+}
+
+const EACH: &str = "each(items, [\n    first,\n    'x',\n    last,\n])\n";
+const GONE: &str = "not clearly an edit of it";
+
+#[test]
+fn an_edit_inside_an_old_match_passes() {
+    let source = format!("{HEAD}{EACH}y = 1\nv = eval(text)\n");
+    let repo = repo_with_eval(&source);
+    for edited in [
+        source.replace("'x'", "' '"),
+        source.replace("eval(text)", "eval(text.strip())"),
+        // Above it, new code; inside it, more code than before.
+        format!(
+            "a = 1\n{}",
+            source.replace("'x'", "'x',\n    b,\n    c,\n    d,\n    e,\n    f,\n    g")
+        ),
+        // The first line changes too.
+        source.replace("each(items", "each(rows"),
+        source
+            .replace("'x'", "' '")
+            .replace("eval(text)", "eval(text, scope)"),
+        format!("{HEAD}if True:\n    v = eval(text, scope)\n"),
+    ] {
+        allowed(&repo, &edited);
+        repo.git(&["reset", "-q", "--hard", "main"]);
+    }
+}
+
+#[test]
+fn an_edited_match_stays_known_in_the_next_change() {
+    let source = format!("{HEAD}v = eval(text)\n");
+    let repo = repo_with_eval(&source);
+    let edited = source.replace("text", "text.strip()");
+    allowed(&repo, &edited);
+    repo.git(&["push", "-q", "origin", "feature", "feature:main"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--ff-only", "feature"]);
+    repo.git(&["checkout", "-q", "feature"]);
+
+    allowed(&repo, &format!("{edited}w = 1\n"));
+    refused(
+        &repo,
+        &format!("{edited}w = 1\nx = eval(text.strip())\n"),
+        &[4],
+        REFUSED_TWO,
+    );
+}
+
+#[test]
+fn an_edit_and_a_second_match_refuse_the_second() {
+    let source = format!("{HEAD}v = eval(text)\ny = 1\n");
+    let repo = repo_with_eval(&source);
+    for (added, line) in [
+        // The old one is edited, another stands in new code.
+        (
+            format!("{HEAD}v = eval(text, scope)\ny = 1\n\n\ndef f():\n    return eval(other)\n"),
+            7,
+        ),
+        // Both in one block: the closer one is the edit.
+        (
+            format!("{HEAD}v = eval(text, scope)\nw = eval(raw.body, 1)\ny = 1\n"),
+            3,
+        ),
+        // The old one is unchanged.
+        (
+            format!("{HEAD}v = eval(text)\ny = 1\nz = eval(text, scope)\n"),
+            4,
+        ),
+    ] {
+        refused(&repo, &added, &[line], "src/app.py:");
+        repo.git(&["reset", "-q", "--hard", "main"]);
+    }
+}
+
+#[test]
+fn a_match_inside_an_old_one_is_counted_on_its_own() {
+    let nested = "each(items, [\n    first,\n    each(rows, [\n        'x',\n        z,\n    ]),\n    last,\n])\n";
+    let repo = repo_with_eval(&format!("{HEAD}{nested}"));
+    allowed(&repo, &format!("{HEAD}{}", nested.replace("'x'", "' '")));
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    // An edit of both that also adds a third.
+    refused(
+        &repo,
+        &format!("{HEAD}{}", nested.replace("'x'", "eval(a)")),
+        &[5],
+        "src/app.py:",
+    );
+}
+
+#[test]
+fn an_old_match_that_goes_does_not_pay_for_one_in_new_code() {
+    let source = format!("{HEAD}v = eval(text)\ny = 1\n");
+    let repo = repo_with_eval(&source);
+    for (moved, line) in [
+        (format!("{HEAD}y = 1\n\n\ndef f():\n    return eval(other)\n"), 6),
+        (format!("{HEAD}def f(first, second):\n    return [first, eval(second.body or 'none')]\ny = 1\n"), 3),
+    ] {
+        refused(&repo, &moved, &[line], GONE);
+        repo.git(&["reset", "-q", "--hard", "main"]);
+    }
+    // Into another file, which has no entry.
+    repo.write("src/other.py", "v = eval(text, scope)\n");
+    repo.write(FILE, &format!("{HEAD}y = 1\n"));
+    repo.commit_all("other file");
+    assert_eq!(code(&pre_push(&repo)), 1);
+    assert_eq!(code(&pr(&repo)), 1);
+}
+
+#[test]
+fn an_edit_of_a_match_the_baseline_never_held_is_refused() {
+    let repo = repo_with_eval(&format!("{HEAD}v = eval(text)\n"));
+    // In the base, yet in no entry: somebody pushed past the gate.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write(
+        FILE,
+        &format!("{HEAD}v = eval(text)\ny = 1\nw = eval(raw)\n"),
+    );
+    repo.commit_all("past the gate");
+    repo.git(&["push", "-q", "--no-verify", "origin", "main"]);
+    repo.git(&["checkout", "-q", "feature"]);
+    repo.git(&["merge", "-q", "--ff-only", "main"]);
+
+    refused(
+        &repo,
+        &format!("{HEAD}v = eval(text)\ny = 1\nw = eval(raw, 1)\n"),
+        &[4],
+        "src/app.py:",
+    );
 }

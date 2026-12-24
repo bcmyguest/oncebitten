@@ -782,6 +782,65 @@ mod cli {
     }
 
     #[test]
+    fn remove_deletes_the_empty_settings_files_that_setup_created() {
+        let repo = sandbox();
+        let (claude, cursor) = (
+            home(&repo).join(".claude/settings.json"),
+            home(&repo).join(".cursor/hooks.json"),
+        );
+        for file in [&claude, &cursor] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        assert!(claude.exists() && cursor.exists());
+        // A second setup must not take the file for somebody else's.
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        let output = setup(&repo, &["--remove", "--yes"]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        assert!(!claude.exists() && !cursor.exists(), "{}", both(&output));
+
+        // One that was there, and one that somebody added to.
+        super::write(&claude, "{}\n");
+        assert_eq!(code(&setup(&repo, &["--yes"])), 0);
+        let mut theirs: serde_json::Value = serde_json::from_str(&text(cursor.clone())).unwrap();
+        theirs["mine"] = serde_json::json!(1);
+        super::write(&cursor, &theirs.to_string());
+        assert_eq!(code(&setup(&repo, &["--remove", "--yes"])), 0);
+        assert_eq!(text(claude), "{}\n");
+        assert!(text(cursor).contains("mine"));
+    }
+
+    #[test]
+    fn remove_says_how_the_project_files_go() {
+        let repo = sandbox();
+        let dir = dunce::canonicalize(repo.project())
+            .unwrap()
+            .join(".oncebitten");
+        super::write(&dir.join("rules.local/r/rule.toml"), "x");
+        let said = stdout(&setup(&repo, &["--remove", "--yes"]));
+        let command = said
+            .lines()
+            .find_map(|line| line.split_once("to delete it: "))
+            .unwrap_or_else(|| panic!("{said}"))
+            .1;
+        assert!(std::process::Command::new("/bin/sh")
+            .args(["-c", command])
+            .status()
+            .unwrap()
+            .success());
+        assert!(!dir.exists());
+
+        super::write(&dir.join("rules/r/rule.toml"), "x");
+        repo.commit_all("team rule");
+        let said = stdout(&setup(&repo, &["--remove", "--yes"]));
+        assert!(
+            said.contains("it is committed, so it belongs to the team"),
+            "{said}"
+        );
+        assert!(!said.contains("to delete it: "), "{said}");
+    }
+
+    #[test]
     fn remove_restores_the_hook_a_runner_set_aside() {
         let repo = sandbox();
         let hook = repo.project().join(".git/hooks/pre-push");
@@ -1531,10 +1590,9 @@ mod cli {
         repo.commit_all("old hits");
         let pushed = push(&repo, &["origin", "HEAD:refs/heads/main"]);
         assert!(pushed.status.success(), "{}", both(&pushed));
-        let ran = paste(
-            &repo,
-            after(&both(&pushed), "identical matches passed; run "),
-        );
+        let said = both(&pushed);
+        let command = after(&said, "identical matches passed; run ");
+        let ran = paste(&repo, &format!("{command} --yes"));
         assert_eq!(code(&ran), 0, "{}{}", both(&pushed), both(&ran));
     }
 

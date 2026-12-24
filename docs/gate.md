@@ -144,7 +144,7 @@ A shipped example from `rules.use_examples` needs no `proof.json`, also with `sa
 
 ## Baseline
 
-`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `<n> known violation(s) matched .oncebitten/baseline.json` to stderr. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files, and in a linked worktree also the main checkout's local one; `gate pr` and `--ci` never read the local one.
+`.oncebitten/baseline.json` lists violations that predate the gate. A finding that matches an entry is known: it does not fail the gate, and the gate prints `<n> known violation(s) matched <file>` to stderr, with each baseline file that held one. A missing file is an empty baseline; a file that does not parse exits 2. Entries of local rules (`local/<id>`) live in the gitignored `.oncebitten/baseline.local.json`, in the same format. Outside CI the gate reads the union of both files, and in a linked worktree also the main checkout's local one; `gate pr` and `--ci` never read the local one.
 
 ```json
 {
@@ -181,7 +181,26 @@ The finding names the added line. When git cannot tell which match is the added 
 
 - Moving, reordering or removing a match passes. So does reindenting one: matches that differ only in the whitespace around their lines count together.
 - Removing one match and adding an identical one elsewhere in the file passes, because the number stays the same. When matches were removed earlier, they can come back up to `count` until `baseline update` lowers it.
+- Editing the code of a known match passes: see [Edits inside a known match](#edits-inside-a-known-match).
 - A renamed file keeps its number in `gate pr`, as its entries follow the rename. `gate pre-push` and the hook do not follow renames: run `baseline update` after one.
+
+### Edits inside a known match
+
+A match whose text changed is still the known one when git-style line matching puts it in the same place and enough of its code is left. For example, `''` becomes `' '` inside an old `.forEach` callback, or an argument is added to an old call. The number of matches never rises this way: each old match stands for one new match at most, the closest one.
+
+| The change | Result |
+|---|---|
+| the first line of the match is unchanged, and half of the old code is still in it; new code may be added | passes |
+| the first line changed too, and half of the code, of the longer version, is the same | passes |
+| an edited match, plus another one | the other one is refused |
+| a match inside a known match | counted on its own: an edit passes, an added one is refused |
+| the old match is deleted, and a similar one is written on the same lines | passes: it cannot be told from an edit |
+| the old match moves to another place in the file and changes too | refused, with a note that an old match is gone |
+| the old match is replaced by one with little in common | refused, with the same note |
+| the old match moves to another file | refused |
+| the code was a match before, but the baseline never held it | refused |
+
+"Before" is the same commit as above, so a run on every tracked file knows no edits. After a merge, the edited match stays known until the next `baseline update`, which records its new text and asks a person, as the text is new to the file.
 
 **Entries without `count`.** oncebitten 0.9.0 and older wrote none. Such an entry allows what the file held before the change or, outside `gate pr`, when the baseline was written: at the last commit whose `baseline.json` has no `count` at all, or for the gitignored `baseline.local.json` the last commit before the file's modification time. Accepting another rule keeps that time while the file holds an entry without `count`, so it does not raise what the entry allows. When the file had no match at either point, for example because it was never pushed, `gate pre-push` passes the matches once and prints `warning: the baseline entry for <rule> on <path> has no count`; the next push compares with this one. `gate pr` then allows one match. `baseline update` writes the counts.
 
@@ -192,10 +211,14 @@ The finding names the added line. When git cannot tell which match is the added 
 ### `oncebitten baseline update`
 
 ```sh
-oncebitten baseline update
+oncebitten baseline update [--yes]
 ```
 
 Replaces `.oncebitten/baseline.json` with the violations that the active block rules find now. It loads rules as `check` does and runs them on every tracked file, minus `.oncebitten/rules/` and `.oncebitten/rules.local/`. Diff and native rules do not run, so a native rule whose tool is missing does not stop the update. Entries of local rules go to `baseline.local.json`, all others to `baseline.json`; each file is replaced with its own share, and the local file is not created when no local rule has an entry. In a linked worktree both files are the worktree's own, also for the main checkout's local rules. It prints `wrote <n> entries to <path>` per file written, then how many findings it newly allowed, with the count and the rules per file, and exits 0. A rule that could not run exits 2 and writes nothing; it never writes a partial baseline. A violation fixed since the last update drops out.
+
+An update that lets new findings through needs a person's yes, as [`exception add`](lifecycle.md#exceptions) does. In your own terminal the command lists them per file and asks once. When Claude Code's agent runs it, the permission prompt shows the same list, and the yes covers exactly those findings. On other hosts, and in a script, it writes nothing, exits 2 and names the command for your terminal. An update that only removes entries or lowers counts asks nobody.
+
+For a script or a CI job without an agent, `oncebitten baseline update --yes` skips the question. It does nothing in an agent's shell: with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set the command still needs a person.
 
 The file is pretty-printed JSON, entries sorted by `rule`, then `path`, then `sha256`, with the `count` of each, one key per line, ending in a newline. Running it twice on the same tree writes the same bytes, so a baseline change reads as a short diff.
 

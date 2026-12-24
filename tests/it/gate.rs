@@ -1024,3 +1024,40 @@ fn a_shipped_example_needs_no_proof_file() {
         both(&doctor)
     );
 }
+
+#[test]
+fn pre_push_names_the_baseline_file_that_matched() {
+    const SHARED: &str = ".oncebitten/baseline.json";
+    const LOCAL: &str = ".oncebitten/baseline.local.json";
+    let known = |shared: bool, local: bool| {
+        let repo = Repo::new();
+        if shared {
+            repo.add_example("py-utcnow", "active");
+        }
+        if local {
+            repo.add_local_example("py-utcnow", "active");
+            let file = repo.local_rule_dir("py-utcnow").join("rule.toml");
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, text.replace("\"py-utcnow\"", "\"clock\"")).unwrap();
+            fs::rename(
+                repo.local_rule_dir("py-utcnow"),
+                repo.local_rule_dir("clock"),
+            )
+            .unwrap();
+        }
+        repo.write("src/app.py", BAD);
+        repo.commit_all("known");
+        let update = repo.run(&["baseline", "update", "--yes"], &[]);
+        assert_eq!(code(&update), 0, "{}", both(&update));
+        let output = repo.run(&["gate", "pre-push"], &[]);
+        assert_eq!(code(&output), 0, "{}", both(&output));
+        let said = stderr(&output);
+        said.lines()
+            .find(|line| line.contains("known violation"))
+            .unwrap_or_else(|| panic!("{said}"))
+            .to_owned()
+    };
+    assert!(known(true, false).ends_with(&format!("matched {SHARED}")));
+    assert!(known(false, true).ends_with(&format!("matched {LOCAL}")));
+    assert!(known(true, true).ends_with(&format!("matched {SHARED} and {LOCAL}")));
+}

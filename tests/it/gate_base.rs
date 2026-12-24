@@ -372,7 +372,7 @@ fn baselined_repo() -> Repo {
 fn fixing_a_baselined_violation_and_dropping_its_entry_passes() {
     let repo = baselined_repo();
     repo.write("src/old.py", "x = 1\n");
-    run_ok(&repo, &["baseline", "update"]);
+    run_ok(&repo, &["baseline", "update", "--yes"]);
     repo.commit_all("fix");
 
     let output = pr(&repo);

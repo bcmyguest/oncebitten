@@ -1,6 +1,7 @@
 //! Which ast-grep findings the baseline covers. A file may hold as many
 //! identical matches as its entry counts, or as many as it held before the
-//! change; one more is a new violation. docs/gate.md, "Baseline".
+//! change; one more is a new violation. A match that is an old one edited in
+//! place is not new either (`edits.rs`). docs/gate.md, "Baseline".
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,11 +10,16 @@ use std::time::UNIX_EPOCH;
 
 use crate::baseline::{self, shape, Baseline};
 use crate::config;
+use crate::edits::{self, Edits, Match};
 use crate::engine::astgrep::Scanner;
 use crate::engine::Finding;
 use crate::hooks;
 use crate::proof::text_sha256;
 use crate::sources::{git, git_bytes};
+
+/// Added to a refused match when the file lost an old one that it may stand for.
+const GONE: &str =
+    " (an old match is gone from this file, and this one is not clearly an edit of it";
 
 /// What a file held before the change under review.
 pub struct Past<'a> {
@@ -29,6 +35,8 @@ pub struct Past<'a> {
     pub renames: BTreeMap<String, String>,
     /// The scanned text is the file on disk, so git can tell its old lines.
     pub on_disk: bool,
+    /// The scanned text of the one file scanned; `None` reads each file from disk.
+    pub text: Option<&'a str>,
     pub written_at: WrittenAt,
 }
 
@@ -43,6 +51,22 @@ pub struct WrittenAt {
 struct Group {
     text: String,
     members: Vec<usize>,
+}
+
+/// A file at the start of the change, and the matches the baseline knew there.
+#[derive(Default)]
+struct Old {
+    source: String,
+    matches: Vec<Match>,
+}
+
+/// Matches of one shape that the baseline does not cover.
+struct Refused {
+    /// Every match that may be a new one, by index in the file's findings.
+    reported: Vec<usize>,
+    /// How many of them are new.
+    excess: usize,
+    note: String,
 }
 
 /// The findings of rule `id` that `baseline` does not cover, in order. When a
@@ -105,7 +129,8 @@ fn new_in_file(
     let (before, when_written) = (OnceCell::new(), OnceCell::new());
     let uncounted = recorded.values().any(Option::is_none);
     let mut old_lines: Option<Option<BTreeSet<usize>>> = None;
-    let mut new = Vec::new();
+    let known_before = OnceCell::new();
+    let mut refused: Vec<Refused> = Vec::new();
     for group in groups(&texts) {
         let hash = text_sha256(&group.text);
         let total = group.members.len();
@@ -133,23 +158,21 @@ fn new_in_file(
         if total <= allowed {
             continue;
         }
-        if allowed == 0 && !uncounted {
-            new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
-            continue;
-        }
-        let before = before.get_or_init(|| past.matches(check_file, past.from.as_deref(), path));
+        let before: &Old =
+            before.get_or_init(|| past.matches(check_file, past.from.as_deref(), path));
         let when_written = when_written.get_or_init(|| {
             if !uncounted {
-                return Vec::new();
+                return Old::default();
             }
             let commit = past.written_at(id.starts_with(baseline::LOCAL_PREFIX));
             past.matches(check_file, commit, path)
         });
-        let mut like = |texts: &[String]| {
-            let same: Vec<String> = texts
+        let mut like = |old: &Old| {
+            let same: Vec<String> = old
+                .matches
                 .iter()
-                .filter(|text| shape(text) == group.text)
-                .map(|text| text_sha256(text))
+                .filter(|found| shape(&found.text) == group.text)
+                .map(|found| text_sha256(&found.text))
                 .collect();
             let count = same.len();
             hashes.extend(same);
@@ -162,9 +185,18 @@ fn new_in_file(
         } else {
             at_start.max(at_writing)
         };
-        let (allowed, no_count) = entries(&hashes);
+        let (mut allowed, no_count) = entries(&hashes);
         if allowed == 0 {
-            new.extend(group.members.iter().map(|at| (found[*at].0, String::new())));
+            let known = known_before.get_or_init(|| known_matches(&recorded, before));
+            let edited_before = known.iter().filter(|old| shape(&old.text) == group.text);
+            allowed = edited_before.count();
+        }
+        if allowed == 0 {
+            refused.push(Refused {
+                excess: total,
+                reported: group.members,
+                note: String::new(),
+            });
             continue;
         }
         let mut allowed = allowed.max(earlier);
@@ -204,9 +236,151 @@ fn new_in_file(
         };
         let note =
             format!(" ({total} identical matches in this file; the baseline allows {allowed})");
-        new.extend(reported.into_iter().map(|at| (found[at].0, note.clone())));
+        refused.push(Refused {
+            reported,
+            excess,
+            note,
+        });
     }
-    new
+    if refused.is_empty() {
+        return Vec::new();
+    }
+    let known = known_before.get_or_init(|| {
+        known_matches(
+            &recorded,
+            before.get_or_init(|| past.matches(check_file, past.from.as_deref(), path)),
+        )
+    });
+    let source = before.get().map_or("", |old| old.source.as_str());
+    let gone = without_edits(&mut refused, found, known, source, past, path);
+    let gone = match (gone, past.own_baseline) {
+        (false, _) => String::new(),
+        (true, true) => format!("{GONE})"),
+        (true, false) => format!(
+            "{GONE}; a person can allow it: {} baseline update)",
+            hooks::command_name()
+        ),
+    };
+    refused
+        .into_iter()
+        .flat_map(|group| {
+            let note = format!("{}{gone}", group.note);
+            group.reported.into_iter().map(move |at| (at, note.clone()))
+        })
+        .map(|(at, note)| (found[at].0, note))
+        .collect()
+}
+
+/// The matches of `old` that the entries let through. A match no entry names
+/// counts when enough entries have lost theirs: it is one of those, edited by
+/// an earlier change.
+fn known_matches(recorded: &BTreeMap<&str, Option<usize>>, old: &Old) -> Vec<Match> {
+    let texts: Vec<&str> = old
+        .matches
+        .iter()
+        .map(|found| found.text.as_str())
+        .collect();
+    let slots = |count: Option<usize>| count.unwrap_or(1);
+    let total = recorded
+        .values()
+        .fold(0usize, |sum, count| sum.saturating_add(slots(*count)));
+    let (mut known, mut unnamed, mut used) = (Vec::new(), Vec::new(), 0usize);
+    for group in groups(&texts) {
+        let mut hashes = BTreeSet::from([text_sha256(&group.text)]);
+        hashes.extend(group.members.iter().map(|at| text_sha256(texts[*at])));
+        let named: Vec<usize> = recorded
+            .iter()
+            .filter(|(sha, _)| hashes.contains(**sha))
+            .map(|(_, count)| slots(*count))
+            .collect();
+        if named.is_empty() {
+            unnamed.extend(group.members);
+        } else {
+            used += named.into_iter().sum::<usize>().min(group.members.len());
+            known.extend(group.members);
+        }
+    }
+    if unnamed.len() <= total.saturating_sub(used) {
+        known.extend(unnamed);
+    }
+    known.sort_unstable();
+    known
+        .into_iter()
+        .map(|at| old.matches[at].clone())
+        .collect()
+}
+
+/// Takes out of `refused` each match that is a known old one, edited in place.
+/// Returns whether an old match is left that no match of the file stands for.
+fn without_edits(
+    refused: &mut Vec<Refused>,
+    found: &[(usize, &Finding)],
+    known: &[Match],
+    source: &str,
+    past: &Past,
+    path: &str,
+) -> bool {
+    if known.is_empty() {
+        return false;
+    }
+    let now: Vec<Match> = found
+        .iter()
+        .map(|(_, finding)| Match::of(finding))
+        .collect();
+    let shapes = |matches: &[Match]| -> Vec<String> {
+        matches.iter().map(|found| shape(&found.text)).collect()
+    };
+    let (old_shapes, new_shapes) = (shapes(known), shapes(&now));
+    let count =
+        |shapes: &[String], wanted: &String| shapes.iter().filter(|shape| *shape == wanted).count();
+    // How many matches of each shape are gone: an unchanged one stands for itself.
+    let mut gone: BTreeMap<&String, usize> = old_shapes
+        .iter()
+        .map(|shape| {
+            let left = count(&old_shapes, shape).saturating_sub(count(&new_shapes, shape));
+            (shape, left)
+        })
+        .collect();
+    if gone.values().all(|left| *left == 0) {
+        return false;
+    }
+    let text = match past.text {
+        Some(text) => text.to_owned(),
+        None => match std::fs::read(past.repo.join(path)) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => return true,
+        },
+    };
+    let edits = Edits::new(source, &text);
+    let unchanged = edits::pairs(&edits, known, &now, |old, new| {
+        old_shapes[old] == new_shapes[new]
+    });
+    let changed = |old: usize, new: usize| {
+        let mut kept = unchanged.iter();
+        kept.all(|pair| pair.0 != old && pair.1 != new)
+    };
+    let reported: BTreeMap<usize, usize> = refused
+        .iter()
+        .enumerate()
+        .flat_map(|(group, refused)| refused.reported.iter().map(move |at| (*at, group)))
+        .collect();
+    for (old, new) in edits::pairs(&edits, known, &now, |old, new| {
+        reported.contains_key(&new) && changed(old, new)
+    }) {
+        let group = &mut refused[reported[&new]];
+        let left = gone.get_mut(&old_shapes[old]).expect("every shape is in");
+        if *left == 0 || group.excess == 0 {
+            continue;
+        }
+        *left -= 1;
+        group.excess -= 1;
+        // With more matches listed than new ones, nobody can say which one the edit is.
+        if group.reported.len() == group.excess + 1 {
+            group.reported.retain(|at| *at != new);
+        }
+    }
+    refused.retain(|group| group.excess > 0);
+    gone.values().any(|left| *left > 0)
 }
 
 fn groups(texts: &[&str]) -> Vec<Group> {
@@ -225,29 +399,25 @@ fn groups(texts: &[&str]) -> Vec<Group> {
 }
 
 impl Past<'_> {
-    /// The texts the check matches in `path` as `rev` has it; none when `rev` lacks the file.
-    fn matches(&self, check_file: &Path, rev: Option<&str>, path: &str) -> Vec<String> {
+    /// `path` as `rev` has it, with what the check matches there; empty when `rev` lacks the file.
+    fn matches(&self, check_file: &Path, rev: Option<&str>, path: &str) -> Old {
         let Some(rev) = rev else {
-            return Vec::new();
+            return Old::default();
         };
         let old = self.renames.get(path).map_or(path, String::as_str);
         let Ok(source) = git_bytes(self.vars, self.repo, &["show", &format!("{rev}:{old}")]) else {
-            return Vec::new();
+            return Old::default();
         };
+        let source = String::from_utf8_lossy(&source).into_owned();
         let shown = check_file.display().to_string();
         let scanner = std::fs::read_to_string(check_file)
             .map_err(|error| error.to_string())
             .and_then(|text| Scanner::new(&text, &shown));
-        scanner.map_or_else(
+        let matches = scanner.map_or_else(
             |_| Vec::new(),
-            |scanner| {
-                scanner
-                    .scan(path, &String::from_utf8_lossy(&source))
-                    .into_iter()
-                    .filter_map(|finding| finding.text)
-                    .collect()
-            },
-        )
+            |scanner| scanner.scan(path, &source).iter().map(Match::of).collect(),
+        );
+        Old { source, matches }
     }
 
     /// The commit whose matches oncebitten 0.9.0 or older wrote the entries without a count for.

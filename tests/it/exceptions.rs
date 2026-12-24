@@ -312,7 +312,7 @@ fn baseline_update_leaves_out_excepted_findings() {
     repo.write("src/other.py", BAD);
     repo.commit_all("violations");
 
-    let output = repo.run(&["baseline", "update"], &[]);
+    let output = repo.run(&["baseline", "update", "--yes"], &[]);
 
     assert_eq!(code(&output), 0, "{}", both(&output));
     let text = fs::read_to_string(repo.project().join(".oncebitten/baseline.json")).unwrap();
