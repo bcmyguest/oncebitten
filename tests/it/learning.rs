@@ -240,6 +240,7 @@ mod asked {
             let plan = said.find("Apply this plan?").expect("a plan question");
             assert!(said.find(QUESTION).expect("a learning question") > plan);
             for part in [
+                "your rules here and why you rejected earlier drafts",
                 "it runs your own claude (haiku) on your account",
                 "at most 10 runs a day",
                 "To stop: oncebitten setup --learn off",

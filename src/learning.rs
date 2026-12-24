@@ -128,7 +128,7 @@ pub fn question(config: &Config) -> String {
     format!(
         "\nMay oncebitten draft rules for you in the background?\n  \
          What you get: {WHEN}, it tries to draft a rule against it. A draft does nothing until you accept it.\n  \
-         What it reads: the message in which you corrected the agent, the agent's commands and file names{code}{output}. It removes known secret formats first.\n  \
+         What it reads: the message in which you corrected the agent, your rules here and why you rejected earlier drafts, the agent's commands and file names{code}{output}. It removes known secret formats first.\n  \
          What it uses: it runs {} on your account, {}.{calls}\n  \
          To stop: {} setup --learn off\n  \
          If you say no, oncebitten still records corrections in a file on this machine. That calls no model and spends nothing.\n\

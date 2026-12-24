@@ -66,7 +66,7 @@ From 0.11.0, `setup` asks about this apart from the plan, and never asks again o
 ```text
 May oncebitten draft rules for you in the background?
   What you get: after one correction, or the same mistake in two sessions, it tries to draft a rule against it. A draft does nothing until you accept it.
-  What it reads: the message in which you corrected the agent, the agent's commands and file names, the code it changed and the end of failed commands' output. It removes known secret formats first.
+  What it reads: the message in which you corrected the agent, your rules here and why you rejected earlier drafts, the agent's commands and file names, the code it changed and the end of failed commands' output. It removes known secret formats first.
   What it uses: it runs your own claude (haiku) on your account, at most 10 runs a day, not counting the day's first 3 that fail. Each run makes two calls.
   To stop: oncebitten setup --learn off
   If you say no, oncebitten still records corrections in a file on this machine. That calls no model and spends nothing.
