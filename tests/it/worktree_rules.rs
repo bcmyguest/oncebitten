@@ -88,7 +88,7 @@ fn a_worktree_honours_the_main_checkouts_local_baseline() {
     repo.add_local_example("py-utcnow", "active");
     repo.write("src/app.py", BAD);
     let tree = worktree(&repo);
-    let update = repo.run(&["baseline", "update"], &[]);
+    let update = repo.run(&["baseline", "update", "--yes"], &[]);
     assert_eq!(code(&update), 0, "{}", both(&update));
     fs::write(tree.join("src/app.py"), format!("{BAD}y = 1\n")).unwrap();
     repo.git(&["-C", tree.to_str().unwrap(), "commit", "-qam", "touch"]);

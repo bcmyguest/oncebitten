@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{astgrep, diff};
 use crate::replay::Verdict;
-use crate::rule::{self, is_fixture_named, is_kebab_case, Check, Mode, Status};
+use crate::rule::{
+    self, example_name, is_fixture_named, is_kebab_case, stored_name, Check, Mode, Status,
+};
 use crate::spellings;
 use crate::steer::{self, SteerEvent};
 
@@ -339,7 +341,7 @@ impl Draft {
         let mut names = std::collections::BTreeSet::new();
         for file in corpus {
             check_file_name(file, None)?;
-            if !names.insert(file.name.as_str()) {
+            if !names.insert(stored_name(&file.name)) {
                 bail!("draft corpus names `{}` twice", file.name);
             }
         }
@@ -402,15 +404,21 @@ impl Draft {
         let fixtures = dir.join(FIXTURES_DIR);
         std::fs::create_dir(&fixtures)
             .with_context(|| format!("creating {}", fixtures.display()))?;
-        write_file(&fixtures.join(&self.bad.name), &self.bad.content)?;
-        write_file(&fixtures.join(&self.fixed.name), &self.fixed.content)?;
+        write_file(
+            &fixtures.join(stored_name(&self.bad.name)),
+            &self.bad.content,
+        )?;
+        write_file(
+            &fixtures.join(stored_name(&self.fixed.name)),
+            &self.fixed.content,
+        )?;
         let corpus = self.corpus.as_deref().unwrap_or_default();
         if !corpus.is_empty() {
             let corpus_dir = dir.join(CORPUS_DIR);
             std::fs::create_dir(&corpus_dir)
                 .with_context(|| format!("creating {}", corpus_dir.display()))?;
             for file in corpus {
-                write_file(&corpus_dir.join(&file.name), &file.content)?;
+                write_file(&corpus_dir.join(stored_name(&file.name)), &file.content)?;
             }
         }
         Ok(())
@@ -428,7 +436,7 @@ impl Draft {
         }
         let corpus = self.corpus.as_deref().unwrap_or_default();
         for file in corpus {
-            let json = Path::new(&file.name)
+            let json = Path::new(example_name(&file.name))
                 .extension()
                 .is_some_and(|ext| ext == EVENT_EXTENSION);
             if !json {

@@ -127,7 +127,7 @@ fn a_code_rule_shows_what_it_finds_here_and_waits() {
         .collect();
     assert_eq!(
         names,
-        ["clean-1.py"],
+        ["clean-1.py.txt"],
         "no repository file travels with a rule"
     );
 }
@@ -339,7 +339,7 @@ fn every_supported_language_drafts() {
         assert!(repo
             .local_rule_dir(&id)
             .join("fixtures")
-            .join(file)
+            .join(format!("{file}.txt"))
             .is_file());
     }
     let mut unknown = CODE;
@@ -965,4 +965,68 @@ fn a_typescript_only_pattern_names_the_files_it_does_not_cover() {
     let shown = stdout(&repo.run(&scoped, &[]));
     let missed = "NOT covered: 1 javascript file (.mjs)";
     assert!(shown.contains(missed), "{shown}");
+}
+
+/// Every file a draft leaves in the repository, relative to its rule folder.
+fn files_of(repo: &Repo, id: &str) -> Vec<String> {
+    let dir = repo.local_rule_dir(id);
+    let mut names: Vec<String> = ["fixtures", "corpus"]
+        .iter()
+        .filter_map(|sub| fs::read_dir(dir.join(sub)).ok().map(|found| (sub, found)))
+        .flat_map(|(sub, found)| {
+            found.map(move |entry| format!("{sub}/{}", entry.unwrap().file_name().display()))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn drafted_examples_are_named_so_that_no_linter_reads_them() {
+    let repo = Repo::new();
+    for (args, id, extension) in [
+        (&CODE[..], "never-use-eval", "py"),
+        (&COMMAND[..], "never-run-npm-install", "json"),
+    ] {
+        let mut args = args.to_vec();
+        if extension == "json" {
+            args.extend(["--clean", "pnpm install"]);
+        }
+        let drafted = repo.run(&args, &[]);
+        assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+        assert_eq!(
+            files_of(&repo, id),
+            [
+                format!("corpus/clean-1.{extension}.txt"),
+                format!("fixtures/bad.{extension}.txt"),
+                format!("fixtures/fixed.{extension}.txt"),
+            ]
+        );
+        let replayed = repo.run(&["replay", id], &[]);
+        assert_eq!(code(&replayed), 0, "{}", both(&replayed));
+    }
+}
+
+#[test]
+fn a_rule_with_the_old_example_names_still_replays_and_is_accepted() {
+    let repo = Repo::new();
+    for (args, id, extra) in [
+        (&CODE[..], "never-use-eval", None),
+        (&COMMAND[..], "never-run-npm-install", Some("--deny")),
+    ] {
+        let id_of = proposal(&repo.run(args, &[]));
+        let dir = repo.local_rule_dir(id);
+        for file in files_of(&repo, id) {
+            let old = file.strip_suffix(".txt").unwrap();
+            fs::rename(dir.join(&file), dir.join(old)).unwrap();
+        }
+        let replayed = repo.run(&["replay", id], &[]);
+        assert_eq!(code(&replayed), 0, "{}", both(&replayed));
+        let accept: Vec<&str> = ["proposals", "accept", &id_of]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        let (_, accepted) = accept_as(&repo, &accept);
+        assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    }
 }

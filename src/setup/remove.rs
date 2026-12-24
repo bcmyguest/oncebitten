@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use super::{
-    calls_gate, claude_plugin_version, is_ours, plugin_installed, prek_registered, push_paths,
-    GATE_REPO, OWN_HOOK_LINE, PREK, PREK_KEY, PREK_TOML, PRE_COMMIT_CONFIG, PRE_COMMIT_CONFIG_YML,
-    PUSH_EVENT,
+    calls_gate, claude_plugin_version, created, is_ours, plugin_installed, prek_registered,
+    push_paths, GATE_REPO, OWN_HOOK_LINE, PREK, PREK_KEY, PREK_TOML, PRE_COMMIT_CONFIG,
+    PRE_COMMIT_CONFIG_YML, PUSH_EVENT,
 };
 use crate::config::Inputs;
 use crate::doctor;
@@ -58,6 +58,8 @@ pub enum Step {
         host: Host,
         path: PathBuf,
     },
+    /// The agent settings file that setup created goes, once nothing is left in it.
+    Bare { path: PathBuf, record: PathBuf },
 }
 
 #[derive(Debug, Default)]
@@ -111,6 +113,10 @@ impl Step {
                 path.display(),
                 host.name(),
                 kind.name()
+            ),
+            Step::Bare { path, .. } => format!(
+                "settings file {}: delete if nothing else is in it; setup created it",
+                path.display()
             ),
         }
     }
@@ -173,6 +179,13 @@ impl Step {
                     HookKind::PostEdit => hooks::uninstall_post_edit(*host, path)?,
                 };
             }
+            Step::Bare { path, record } => {
+                if path.exists() && hooks::is_bare(path)? {
+                    fs::remove_file(path)
+                        .with_context(|| format!("cannot delete {}", path.display()))?;
+                }
+                created::forget(record, path)?;
+            }
         }
         Ok(())
     }
@@ -192,10 +205,15 @@ pub fn plan(inputs: &Inputs, home: &Path, root: Option<&Path>) -> Result<Plan> {
 }
 
 fn plan_agent(inputs: &Inputs, home: &Path, host: Host, plan: &mut Plan) -> Result<()> {
+    let created = created::read(&inputs.vars)?;
+    let mut bare = Vec::new();
     for scope in [Scope::User, Scope::Project] {
         for kind in ALL_HOOK_KINDS {
             let target = hooks::hook_target(kind, host, scope, home, &inputs.cwd, &inputs.vars)?;
             let Some(path) = target else { continue };
+            if created.contains(&path) && !bare.contains(&path) {
+                bare.push(path.clone());
+            }
             match hooks::has_hook(kind, host, &path) {
                 Ok(true) => {
                     let step = Step::Agent { kind, host, path };
@@ -213,6 +231,11 @@ fn plan_agent(inputs: &Inputs, home: &Path, host: Host, plan: &mut Plan) -> Resu
             }
         }
     }
+    let record = created::record_path(&inputs.vars)?;
+    plan.steps.extend(bare.into_iter().map(|path| Step::Bare {
+        path,
+        record: record.clone(),
+    }));
     if plugin_installed(host, home, &inputs.cwd, &inputs.vars) {
         let id = match host {
             Host::Claude => claude_plugin_version(home, &inputs.cwd, &inputs.vars),

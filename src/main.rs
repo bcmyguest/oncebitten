@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use oncebitten::approval::{self, Change, Off};
-use oncebitten::baseline;
+use oncebitten::baseline::{self, Baseline};
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
 use oncebitten::commit;
@@ -475,7 +475,14 @@ enum DeliverTarget {
 #[derive(Subcommand)]
 enum BaselineAction {
     /// Replace the baseline with the current violations of active block rules in every tracked file
-    Update,
+    ///
+    /// Letting more findings through needs a person's yes: in a terminal, or at the agent's
+    /// permission prompt. Removing entries does not.
+    Update {
+        /// Do not ask: for a script or CI job; refused in an agent's shell
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -711,8 +718,8 @@ fn main() -> Result<()> {
             std::process::exit(doctor::exit_code(&lines))
         }
         Command::Baseline {
-            action: BaselineAction::Update,
-        } => run_baseline_update(),
+            action: BaselineAction::Update { yes },
+        } => run_baseline_update(yes),
         Command::Replay {
             rule,
             stale,
@@ -2640,8 +2647,9 @@ fn report_gate(
     }
     if report.known > 0 {
         eprintln!(
-            "{} known violation(s) matched .oncebitten/baseline.json",
-            report.known
+            "{} known violation(s) matched {}",
+            report.known,
+            report.known_in.join(" and ")
         );
     }
     report_excepted(report.excepted);
@@ -2725,7 +2733,28 @@ fn run_exception(action: ExceptionAction) -> Result<()> {
     Ok(())
 }
 
-fn run_baseline_update() -> Result<()> {
+/// Fails unless a person, or a script with `--yes`, lets through what `current` adds to `known`.
+fn agree_to_baseline(
+    inputs: &Inputs,
+    repo: &Path,
+    known: &Baseline,
+    current: &Baseline,
+    yes: bool,
+) -> Result<()> {
+    let by_agent = approval::agent(inputs).is_some();
+    if yes && !by_agent {
+        return Ok(());
+    }
+    let Some(change) = Change::allow(repo, known, current)? else {
+        return Ok(());
+    };
+    person_agrees(inputs, &change, "Let them through?").map_err(|error| match by_agent {
+        true => error,
+        false => error.context("nothing written (for a script or CI job, see --help)"),
+    })
+}
+
+fn run_baseline_update(yes: bool) -> Result<()> {
     let inputs = Inputs::from_process()?;
     let (repo, current) = match gate::current_baseline(&inputs) {
         Ok(found) => found,
@@ -2733,6 +2762,8 @@ fn run_baseline_update() -> Result<()> {
     };
     // A file that does not parse knows nothing; the update replaces it.
     let known = baseline::read_all(&repo, false).unwrap_or_default();
+    agree_to_baseline(&inputs, &repo, &known, &current, yes)
+        .unwrap_or_else(|error| exit_could_not_run(Failure::CouldNotRun(error)));
     let (path, local) = match baseline::write_split(&repo, &current) {
         Ok(paths) => paths,
         Err(error) => exit_could_not_run(Failure::CouldNotRun(error)),
@@ -3205,13 +3236,31 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
     if plan.steps.iter().any(edited) {
         println!("note: if you committed the gate entry, committing its removal turns the push check off for everybody");
     }
-    let mine = root.iter().map(|root| root.join(".oncebitten"));
+    if let Some(root) = &root {
+        print_project_left(&inputs, root)?;
+    }
     let config = config::config_paths(&inputs)?.user;
-    for path in mine.chain([config]).filter(|path| path.exists()) {
-        println!("still there: {}", path.display());
+    if config.exists() {
+        println!("still there: {}", config.display());
     }
     print_left(&inputs, others)?;
     Ok(i32::from(failed || !plan.by_hand.is_empty()))
+}
+
+/// How `.oncebitten/` goes, when removal left it.
+fn print_project_left(inputs: &Inputs, root: &Path) -> Result<()> {
+    let dir = root.join(init::PROJECT_DIR);
+    if !dir.exists() {
+        return Ok(());
+    }
+    println!("still there: {}", dir.display());
+    if init::project_dir_tracked(inputs, root)? {
+        println!("  it is committed, so it belongs to the team: delete it in a commit that they agree to");
+    } else {
+        let command = setup::left::delete(&[dir], true, Platform::current());
+        println!("  your rules, drafts and baseline of this repository; to delete it: {command}");
+    }
+    Ok(())
 }
 
 /// What is left on the machine, in the order to remove it.

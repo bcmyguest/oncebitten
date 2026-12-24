@@ -125,11 +125,10 @@ A local rule is gitignored and has no history: rollback prints no git commands f
 
 ## What an agent can still turn off
 
-An agent needs your yes to run `rules retire`, `rules rollback`, `exception add`, or `proposals accept` on a draft made with `--replaces`. These stay open to it:
+An agent needs your yes to run `rules retire`, `rules rollback`, `exception add`, a `baseline update` that lets new findings through, or `proposals accept` on a draft made with `--replaces`. These stay open to it:
 
 | What the agent does | What stops |
 | --- | --- |
-| `oncebitten baseline update` | today's findings of each code pattern rule, not of a linter's or a `diff` rule; a new one still blocks. The command prints how many findings it allowed, and in which files |
 | `oncebitten rules sync` | a rule that a source changed or dropped since the last sync, when the config pins no `rev` |
 | `oncebitten hooks uninstall`, `oncebitten setup --remove --yes` | the rules in the agent; `setup --remove` also takes the push hook out |
 | `git push --no-verify`, or `core.hooksPath` set elsewhere | the check before that push |

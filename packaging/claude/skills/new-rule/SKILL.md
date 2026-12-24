@@ -54,9 +54,9 @@ Create `.oncebitten/rules/<id>/`. Field reference: <https://bcmyguest.github.io/
 
 ```
 rule.toml              # id (the directory name), description, mode, status = "proposed", engine
-fixtures/bad.<ext>     # the mistake, minimal
-fixtures/fixed.<ext>   # the same thing done right
-corpus/                # similar files that must stay clean
+fixtures/bad.<ext>.txt     # the mistake, minimal; .txt keeps the project's linters away from it
+fixtures/fixed.<ext>.txt   # the same thing done right
+corpus/                    # similar files that must stay clean, such as clean.py.txt
 ```
 
 - `diff`: `mode = "block"`, or `"warn"` to report a finding without failing the check, with `when_changed` and `require_changed` glob arrays. Fixtures are `bad.diff` and `fixed.diff`: changed paths, one per line. The corpus needs at least one such file.
@@ -66,6 +66,6 @@ corpus/                # similar files that must stay clean
 
 Run `oncebitten rules validate`, then `oncebitten replay <id>` (not for `native` and `judge`). On `rejected`, fix the rule, not the examples.
 
-Show the user the files and ask them to set `status = "active"`; the proof stays valid. Then run `oncebitten check --base <default branch>` and report what it finds in the existing code. For findings the user wants to keep, offer `oncebitten baseline update` (say how many findings it allowed and where) or `oncebitten exception add <id> --paths '<glob>' --reason '<why>' --expires <YYYY-MM-DD>`. The user is asked for a yes before an exception is added; where the host cannot ask, give them the command for their own terminal.
+Show the user the files and ask them to set `status = "active"`; the proof stays valid. Then run `oncebitten check --base <default branch>` and report what it finds in the existing code. For findings the user wants to keep, offer `oncebitten baseline update` (say how many findings it allowed and where) or `oncebitten exception add <id> --paths '<glob>' --reason '<why>' --expires <YYYY-MM-DD>`. The user is asked for a yes before findings enter the baseline or an exception is added; where the host cannot ask, give them the command for their own terminal.
 
 Done when the user has turned it on or said no.

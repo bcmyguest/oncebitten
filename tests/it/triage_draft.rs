@@ -82,8 +82,8 @@ fn a_valid_diff_draft_parses_and_writes_a_proposed_rule() {
             require_changed: vec!["docs/**".into()],
         }
     );
-    assert!(written.join("fixtures").join("bad.diff").is_file());
-    assert!(written.join("corpus").join("only-docs.diff").is_file());
+    assert!(written.join("fixtures").join("bad.diff.txt").is_file());
+    assert!(written.join("corpus").join("only-docs.diff.txt").is_file());
     let text = std::fs::read_to_string(written.join("rule.toml")).unwrap();
     assert!(text.contains("status = \"proposed\""), "{text}");
 }
@@ -504,10 +504,13 @@ fn a_prompt_steer_draft_writes_a_stop_rule_with_its_own_fixtures() {
         "{text}"
     );
     for (file, prompt) in [
-        ("fixtures/bad.json", "address the review comments on my PR"),
-        ("fixtures/fixed.json", "review this function for bugs"),
-        ("corpus/tests.json", "run the tests"),
-        ("corpus/rename.json", "rename the config module"),
+        (
+            "fixtures/bad.json.txt",
+            "address the review comments on my PR",
+        ),
+        ("fixtures/fixed.json.txt", "review this function for bugs"),
+        ("corpus/tests.json.txt", "run the tests"),
+        ("corpus/rename.json.txt", "rename the config module"),
     ] {
         let event: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();

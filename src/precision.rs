@@ -13,7 +13,7 @@ use crate::config;
 use crate::engine::judge::{self, NewLine, Source};
 use crate::engine::Outcome;
 use crate::proof::{dir_hash, rule_dir};
-use crate::rule::{is_fixture_named, Rule};
+use crate::rule::{example_name, is_fixture_named, Rule};
 
 pub const PRECISION_FILE: &str = "precision.json";
 const FIXTURES_DIR: &str = "fixtures";
@@ -252,7 +252,7 @@ fn whole_file(dir: &Path, relative: &str) -> Result<Source> {
         })
         .collect();
     Ok(Source {
-        path: relative.to_owned(),
+        path: example_name(relative).to_owned(),
         lines,
     })
 }

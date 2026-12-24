@@ -22,7 +22,9 @@ use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
-use crate::rule::{Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger};
+use crate::rule::{
+    example_name, stored_file, Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger,
+};
 use crate::rules::{self, Failure};
 use crate::shell;
 use crate::store::{self, Store};
@@ -232,13 +234,13 @@ pub fn replay_for(dir: &Path, steer: &Steer, checkout: Option<Checkout>) -> Verd
         Err(error) => return Verdict::CouldNotRun(error),
     };
     let fixtures = dir.join(FIXTURES_DIR);
-    let mut clean = vec![fixtures.join(FIXED_FIXTURE)];
+    let mut clean = vec![stored_file(&fixtures, FIXED_FIXTURE)];
     match corpus(&dir.join(CORPUS_DIR)) {
         Ok(files) => clean.extend(files),
         Err(error) => return Verdict::CouldNotRun(error),
     }
     let mut rejected = Vec::new();
-    for (path, expect) in std::iter::once((fixtures.join(BAD_FIXTURE), true))
+    for (path, expect) in std::iter::once((stored_file(&fixtures, BAD_FIXTURE), true))
         .chain(clean.into_iter().map(|path| (path, false)))
     {
         let (event, input) = match read_fixture(&path) {
@@ -288,12 +290,20 @@ fn corpus(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
         let path = entry
             .map_err(|error| format!("reading {}: {error}", dir.display()))?
             .path();
-        if path.is_file() && path.extension().is_some_and(|ext| ext == FIXTURE_EXTENSION) {
+        if path.is_file() && is_event_file(&path) {
             files.push(path);
         }
     }
     files.sort();
     Ok(files)
+}
+
+/// Whether the file holds a recorded event: `x.json` or `x.json.txt`.
+fn is_event_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Path::new(example_name(&name))
+        .extension()
+        .is_some_and(|ext| ext == FIXTURE_EXTENSION)
 }
 
 fn regex(pattern: &str) -> Result<Regex, String> {

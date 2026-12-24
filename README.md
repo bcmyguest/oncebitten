@@ -67,7 +67,7 @@ The hit that was already there does not block you, wherever you move it in its f
 ## What a rule needs before you can accept it
 
 - A bad example that the rule finds and a fixed one that it leaves alone. oncebitten tests both on your machine; Docker is not needed.
-- You. An agent needs your yes to accept, replace, retire or roll back a rule, and to add an exception; only you can promote one ([who can accept](docs/proposals.md#who-can-accept)). It works with your account's rights, though: it can still edit or delete the files under `.oncebitten/`, take the hooks out, or put today's findings in the baseline. The [CI gate](docs/lifecycle.md#what-an-agent-can-still-turn-off) counts such a change only after its merge.
+- You. An agent needs your yes to accept, replace, retire or roll back a rule, to add an exception and to put findings in the baseline; only you can promote one ([who can accept](docs/proposals.md#who-can-accept)). It works with your account's rights, though: it can still edit or delete the files under `.oncebitten/` or take the hooks out. The [CI gate](docs/lifecycle.md#what-an-agent-can-still-turn-off) counts such a change only after its merge.
 
 ## Limits
 
