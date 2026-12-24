@@ -22,10 +22,11 @@ use crate::host::{self, Boundary, Host};
 use crate::proposals::{self, ProposalRow};
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
-use crate::rule::{Action, At, Check, OnOpaque, Status, Steer, Trigger};
+use crate::rule::{Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger};
 use crate::rules::{self, Failure};
 use crate::shell;
 use crate::store::{self, Store};
+use crate::workdir::Here;
 
 const BAD_FIXTURE: &str = "bad.json";
 const FIXED_FIXTURE: &str = "fixed.json";
@@ -124,7 +125,11 @@ impl Matcher {
     /// Matches an event together with the tool's raw input object. An
     /// opaque hit counts unless the rule's `on_opaque` is `allow`.
     pub fn matches_input(&self, event: &SteerEvent, tool_input: &Value) -> bool {
-        match self.hit(event, tool_input) {
+        self.matches_at(event, tool_input, None)
+    }
+
+    fn matches_at(&self, event: &SteerEvent, tool_input: &Value, main: Option<&Here>) -> bool {
+        match self.hit_at(event, tool_input, main) {
             Some(Hit::Plain) => true,
             Some(Hit::Opaque) => self.on_opaque != OnOpaque::Allow,
             None => false,
@@ -135,6 +140,17 @@ impl Matcher {
     /// command pattern runs against every simple command of the line (see
     /// [`shell::parse`]), never the raw text.
     pub fn hit(&self, event: &SteerEvent, tool_input: &Value) -> Option<Hit> {
+        self.hit_at(event, tool_input, None)
+    }
+
+    /// [`Matcher::hit`]; with `main`, for a rule with `checkout = "main"`, a
+    /// command counts only when it acts on the main checkout.
+    pub fn hit_at(
+        &self,
+        event: &SteerEvent,
+        tool_input: &Value,
+        main: Option<&Here>,
+    ) -> Option<Hit> {
         let plain = match (&self.kind, event) {
             (
                 Kind::Tool {
@@ -156,7 +172,9 @@ impl Matcher {
                     && match command {
                         None => true,
                         Some(pattern) => {
-                            return given.as_deref().and_then(|text| command_hit(pattern, text));
+                            return given
+                                .as_deref()
+                                .and_then(|text| command_hit(pattern, text, main));
                         }
                     }
             }
@@ -170,22 +188,45 @@ impl Matcher {
     }
 }
 
-fn command_hit(pattern: &Regex, command: &str) -> Option<Hit> {
+fn command_hit(pattern: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
     let line = shell::parse(command);
-    if line.commands.iter().any(|simple| pattern.is_match(simple)) {
-        return Some(Hit::Plain);
+    let in_opaque = |text: &str| shell::word_starts(text).any(|suffix| pattern.is_match(suffix));
+    let (plain, opaque) = match main {
+        None => (
+            line.commands.iter().any(|simple| pattern.is_match(simple)),
+            line.opaque.iter().any(|text| in_opaque(text)),
+        ),
+        Some(here) => {
+            let hit = |opaque: bool| {
+                line.acts
+                    .iter()
+                    .filter(|act| act.opaque == opaque)
+                    .filter(|act| match opaque {
+                        true => in_opaque(&act.text),
+                        false => pattern.is_match(&act.text),
+                    })
+                    .any(|act| act.places.iter().any(|place| here.is_main(place)))
+            };
+            (hit(false), hit(true))
+        }
+    };
+    match (plain, opaque) {
+        (true, _) => Some(Hit::Plain),
+        (false, true) => Some(Hit::Opaque),
+        (false, false) => None,
     }
-    let opaque = line
-        .opaque
-        .iter()
-        .any(|text| shell::word_starts(text).any(|suffix| pattern.is_match(suffix)));
-    opaque.then_some(Hit::Opaque)
 }
 
 /// Replays a steer rule against its fixtures: `fixtures/bad.json` must match,
 /// `fixtures/fixed.json` and every `corpus/*.json` must not. Pure and local:
 /// the matcher reads only the fixtures.
 pub fn replay(dir: &Path, steer: &Steer) -> Verdict {
+    replay_for(dir, steer, None)
+}
+
+/// [`replay`] of a rule with this `checkout`: `main` judges each command's
+/// directory as if the session ran in the main checkout that holds `dir`.
+pub fn replay_for(dir: &Path, steer: &Steer, checkout: Option<Checkout>) -> Verdict {
     let matcher = match Matcher::new(steer) {
         Ok(matcher) => matcher,
         Err(error) => return Verdict::CouldNotRun(error),
@@ -205,7 +246,8 @@ pub fn replay(dir: &Path, steer: &Steer) -> Verdict {
             Err(error) => return Verdict::CouldNotRun(error),
         };
         let name = path.display();
-        match (matcher.matches_input(&event, &input), expect) {
+        let main = checkout.map(|_| Here::fixture(dir, expect));
+        match (matcher.matches_at(&event, &input, main.as_ref()), expect) {
             (false, true) => rejected.push(format!("{name} did not trigger")),
             (true, false) => rejected.push(format!("{name} triggered")),
             _ => {}
@@ -300,9 +342,22 @@ pub fn decide_input<'a>(
     tool_input: &Value,
     rules: impl IntoIterator<Item = (&'a str, &'a Steer)>,
 ) -> Decision {
+    decide_at(
+        event,
+        tool_input,
+        rules.into_iter().map(|(id, steer)| (id, steer, None)),
+    )
+}
+
+/// [`decide_input`], with the main checkout for each rule limited to it.
+fn decide_at<'a>(
+    event: &SteerEvent,
+    tool_input: &Value,
+    rules: impl IntoIterator<Item = (&'a str, &'a Steer, Option<&'a Here>)>,
+) -> Decision {
     let mut decision = Decision::default();
-    for (id, steer) in rules {
-        let list = match effect(event, tool_input, steer) {
+    for (id, steer, main) in rules {
+        let list = match effect(event, tool_input, steer, main) {
             None => continue,
             Some(Effect::Deny) => &mut decision.deny,
             Some(Effect::Ask) => &mut decision.ask,
@@ -315,11 +370,16 @@ pub fn decide_input<'a>(
 
 /// What a rule does about `event` now; `None` for no match and for a rule
 /// that waits for the stop.
-fn effect(event: &SteerEvent, tool_input: &Value, steer: &Steer) -> Option<Effect> {
+fn effect(
+    event: &SteerEvent,
+    tool_input: &Value,
+    steer: &Steer,
+    main: Option<&Here>,
+) -> Option<Effect> {
     if steer.at == At::Stop {
         return None;
     }
-    let hit = Matcher::new(steer).ok()?.hit(event, tool_input)?;
+    let hit = Matcher::new(steer).ok()?.hit_at(event, tool_input, main)?;
     match (hit, steer.on_opaque, steer.action) {
         (Hit::Opaque, OnOpaque::Allow, _) => None,
         (Hit::Opaque, OnOpaque::Ask, _) => Some(Effect::Ask),
@@ -476,15 +536,20 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     };
     let inputs = at_cwd(inputs, input.cwd.as_deref());
     let rules = load(&inputs)?;
-    let active = active(&rules);
-    let held = held_input(&input.event, &input.input, active.iter().copied());
+    let main = Here::session(&inputs.cwd, &inputs.vars);
+    let active = active(&rules, &main);
+    let held = held_input(
+        &input.event,
+        &input.input,
+        active.iter().map(|(id, steer, _)| (*id, *steer)),
+    );
     if has_boundaries(host) && !held.is_empty() {
         // The other rules still answer when the store fails.
         if let Err(error) = hold(&inputs, input.session.as_deref(), &held) {
             eprintln!("oncebitten steer: stop reminder not held: {error:#}");
         }
     }
-    let mut decision = decide_input(&input.event, &input.input, active.iter().copied());
+    let mut decision = decide_at(&input.event, &input.input, active.iter().copied());
     // `accept` itself refuses what this review missed, so the other rules still speak.
     let approved = approval::review(host, &input, &inputs, now_millis()?, &mut decision)
         .unwrap_or_else(|error| {
@@ -500,8 +565,8 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     if output.is_some() {
         let fired: Vec<&str> = active
             .iter()
-            .filter(|(_, steer)| effect(&input.event, &input.input, steer).is_some())
-            .map(|(id, _)| *id)
+            .filter(|(_, steer, main)| effect(&input.event, &input.input, steer, *main).is_some())
+            .map(|(id, ..)| *id)
             .collect();
         fires::record(&inputs.vars, &inputs.cwd, &fired);
     }
@@ -530,8 +595,10 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
         return Ok(None);
     }
     let rules = load(inputs)?;
-    let due: Vec<(&str, &Steer)> = active(&rules)
+    let main = Here::session(&inputs.cwd, &inputs.vars);
+    let due: Vec<(&str, &Steer)> = active(&rules, &main)
         .into_iter()
+        .map(|(id, steer, _)| (id, steer))
         .filter(|(id, _)| held.iter().any(|rule| rule == id))
         .collect();
     let fired: Vec<&str> = due.iter().map(|(id, _)| *id).collect();
@@ -620,13 +687,19 @@ fn load(inputs: &Inputs) -> Result<Vec<Resolved>> {
     }
 }
 
-fn active(rules: &[Resolved]) -> Vec<(&str, &Steer)> {
+/// The active steer rules, with `main` for each one limited to the main checkout.
+fn active<'a>(
+    rules: &'a [Resolved],
+    main: &'a Here,
+) -> Vec<(&'a str, &'a Steer, Option<&'a Here>)> {
     rules
         .iter()
         .filter_map(|resolved| match &resolved.rule.check {
-            Check::Steer(steer) if resolved.rule.status == Status::Active => {
-                Some((resolved.id.as_str(), steer))
-            }
+            Check::Steer(steer) if resolved.rule.status == Status::Active => Some((
+                resolved.id.as_str(),
+                steer,
+                resolved.rule.checkout.map(|_| main),
+            )),
             _ => None,
         })
         .collect()

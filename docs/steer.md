@@ -97,7 +97,7 @@ Scripts nest up to 8 levels (`sudo bash -c "env X=1 sh -c 'npm i'"`); deeper tex
 
 Known gaps:
 
-- A relative path after `cd` keeps its relative form: `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
+- A relative path after `cd` keeps its relative form (a `git` command under `checkout = "main"` excepted): `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
 - A pattern never spans two commands of a pipeline: `pgrep -f x | xargs kill` is matched as `pgrep -f x`, `xargs kill` and `kill`, so `kill\b.*pgrep` misses it. To cover it, match the `pgrep` alone (`^pgrep\b.*temmo`).
 - A redirection written inside a word without a space before it (`echo x>out`) stays part of that word, quoted: `'x>out'`.
 
@@ -125,6 +125,31 @@ command = '^npm\s+(i|install|ci)\b'
 ```
 
 `tests/it/steer_shell.rs` holds the forms above as fixtures.
+
+### Rules for the main checkout
+
+A rule with a `command` and the top-level key `checkout = "main"` applies to a command only when the directory it acts on is in the main checkout of the session's repository, wherever the session runs. A checkout of another repository does not count. With the pattern `^git\s+merge\b`:
+
+| Command | Session in the main checkout | Session in a linked worktree |
+|---|---|---|
+| `git merge x` | applies | does not apply |
+| `git -C <worktree> merge x`, `cd <worktree> && git merge x` | does not apply | does not apply |
+| `git -C <main> merge x`, `cd <main> && git merge x` | applies | applies |
+| `git -C <worktree> merge x && git -C <main> merge x` | applies | applies |
+| `git -C "$DIR" merge x`, `cd "$(cmd)" && git merge x`, a directory that does not exist | applies | applies |
+
+oncebitten reads the directory from the text, starting at the session's:
+
+- `cd`, `pushd`, and the options `env -C`, `sudo -D`, `run0 -D`, `systemd-run --working-directory`, `unshare --wd`, `nsenter --wd` and `wsl --cd`. A `cd` in a subshell, a pipe or a background job ends with it. After a `cd` that may not have run (`git fetch && cd <worktree>; git merge x`), both directories count; join the commands with `&&`.
+- For `git`: `-C`, repeated ones added up, then `--git-dir`, `--work-tree`, `GIT_DIR=` and `GIT_WORK_TREE=`. The command acts on its work tree and on the checkout its git directory belongs to; either one in the main checkout is enough.
+- `~`, `$HOME` and `${HOME}` are your home directory. Any other expansion, `cd -` and `popd` leave the directory unknown, and the rule applies.
+- A path that `git worktree add` creates earlier on the line is a worktree.
+
+A pattern may name the checkout by its path: a `git` command that runs in another directory than the session's is also matched as `git -C <that directory> <subcommand>`, so `^git\s+-C\s+~/app\s+merge\b` matches `cd ~/app && git merge x`. Text behind an opaque program acts where that program starts. A `cd` inside a sourced file (`. ./env.sh`) is not read.
+
+Refs are shared by all worktrees. A rule against `git branch -f main` or `git push --force origin main` must not carry the key: from a worktree those commands move the same `main`.
+
+`replay` reads the fixtures as if the session ran in the main checkout that holds the rule. A fixture path that does not exist on this machine counts as the main checkout in `bad.json` and as another directory in `fixed.json` and `corpus/`.
 
 ## At stop
 

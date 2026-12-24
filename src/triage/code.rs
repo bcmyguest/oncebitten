@@ -180,7 +180,7 @@ fn repo_relative(repo: &Path, raw: &str) -> Option<String> {
 /// `path` with `\` as `/`, and on Windows an MSYS drive (`/c/...`) as `c:/...`.
 /// The drive swap keeps the byte length, so offsets into the result match the input.
 #[cfg(windows)]
-fn native(path: &str) -> String {
+pub(crate) fn native(path: &str) -> String {
     let text = path.replace('\\', "/");
     let bytes = text.as_bytes();
     if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b'/' {
@@ -191,7 +191,7 @@ fn native(path: &str) -> String {
 }
 
 #[cfg(not(windows))]
-fn native(path: &str) -> String {
+pub(crate) fn native(path: &str) -> String {
     path.to_string()
 }
 

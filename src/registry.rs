@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
-use crate::rule::{load_rule, Checkout, Rule};
+use crate::rule::{load_rule, Check, Rule, Trigger};
 
 const EXAMPLES_SOURCE: &str = "examples";
 const LOCAL_SOURCE: &str = "local";
@@ -57,7 +57,7 @@ pub fn resolve_skipping_broken(
 
 /// `main_local` is the local layer of the main checkout, given in a linked
 /// worktree: its rules join the worktree's own, which win a shared id, and rules
-/// for the main checkout only are left out.
+/// for the main checkout only are left out unless they judge commands.
 pub fn resolve_with(
     layers: &Layers,
     main_local: Option<&Path>,
@@ -205,8 +205,17 @@ pub fn resolve_with(
         }
     }
     // Last, so that a rule left out here still replaces the one it overrides.
-    out.retain(|r| main_local.is_none() || r.rule.checkout != Some(Checkout::Main));
+    out.retain(|r| main_local.is_none() || r.rule.checkout.is_none() || judges_commands(&r.rule));
     Ok((out, skipped))
+}
+
+/// Whether the rule reads command lines: `checkout` then judges the directory
+/// each command acts on, not the session's.
+fn judges_commands(rule: &Rule) -> bool {
+    matches!(
+        &rule.check,
+        Check::Steer(steer) if matches!(steer.trigger, Trigger::Tool { command: Some(_), .. })
+    )
 }
 
 fn take(loaded: (Vec<Rule>, Vec<anyhow::Error>), errors: &mut Vec<anyhow::Error>) -> Vec<Rule> {

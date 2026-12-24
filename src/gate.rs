@@ -490,7 +490,10 @@ pub fn proof_validity(entry: &Resolved, runtime: Runtime) -> Validity {
 fn rerun(rule: &Rule) -> Validity {
     let dir = proof::rule_dir(rule);
     let (what, verdict) = match &rule.check {
-        Check::Steer(steer) => ("matcher replay", crate::steer::replay(dir, steer)),
+        Check::Steer(steer) => (
+            "matcher replay",
+            crate::steer::replay_for(dir, steer, rule.checkout),
+        ),
         Check::AstGrep { .. } | Check::Diff { .. } => (
             "rerun of its fixtures",
             // InProcess starts no checker, so the path stays empty.
