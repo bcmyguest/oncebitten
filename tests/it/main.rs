@@ -2,6 +2,7 @@
 
 mod support;
 
+mod approval;
 mod baseline_cli;
 mod capture;
 mod capture_provenance;
@@ -61,6 +62,7 @@ mod proposals_review;
 mod proposals_workflow;
 mod registry;
 mod replay;
+mod replay_host;
 mod replay_openshell;
 mod review_comments;
 mod review_harvest;

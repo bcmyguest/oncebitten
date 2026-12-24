@@ -14,6 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::approval;
 use crate::config::{self, Inputs, Platform};
 use crate::fires;
 use crate::host::{self, Boundary, Host};
@@ -369,6 +370,16 @@ fn line(id: &str, steer: &Steer) -> String {
 /// The hook output `host` reads, or `None` when there is nothing to say or
 /// the host has no way to say it (see docs/steer.md for each host).
 pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<String> {
+    render_approved(host, event, decision, None)
+}
+
+/// `render`, with the tool input Claude Code runs instead when the person says yes.
+fn render_approved(
+    host: Host,
+    event: &SteerEvent,
+    decision: &Decision,
+    approved: Option<Value>,
+) -> Option<String> {
     if decision.is_empty() {
         return None;
     }
@@ -399,6 +410,9 @@ pub fn render(host: Host, event: &SteerEvent, decision: &Decision) -> Option<Str
                 (true, None, Some(reason)) => {
                     output.insert("permissionDecision".into(), json!("ask"));
                     output.insert("permissionDecisionReason".into(), json!(reason));
+                    if let Some(input) = approved {
+                        output.insert("updatedInput".into(), input);
+                    }
                 }
                 _ => {}
             }
@@ -469,8 +483,14 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
             eprintln!("oncebitten steer: stop reminder not held: {error:#}");
         }
     }
-    let decision = decide_input(&input.event, &input.input, active.iter().copied());
-    let output = render(host, &input.event, &decision);
+    let mut decision = decide_input(&input.event, &input.input, active.iter().copied());
+    // `accept` itself refuses what this review missed, so the other rules still speak.
+    let approved = approval::review(host, &input, &inputs, now_millis()?, &mut decision)
+        .unwrap_or_else(|error| {
+            eprintln!("oncebitten steer: {error:#}");
+            None
+        });
+    let output = render_approved(host, &input.event, &decision, approved);
     if output.is_some() {
         let fired: Vec<&str> = active
             .iter()
@@ -561,7 +581,8 @@ fn waiting_notice(waiting: &[ProposalRow]) -> String {
         "oncebitten: {} rule suggestion(s) wait for review in this repository. Tell the user, \
          show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; \
          apply the answer with `oncebitten proposals accept <id>` or \
-         `oncebitten proposals reject <id> --reason <text>`. Ids: {}",
+         `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: \
+         accept makes the host ask them, or names the command for their own terminal. Ids: {}",
         ids.len(),
         ids.join(", ")
     )

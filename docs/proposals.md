@@ -7,14 +7,14 @@ Triage turns an evidence cluster into a queued result (see [triage.md](triage.md
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="media/proposals-flow-dark.svg" />
-<img src="media/proposals-flow.svg" alt="Flowchart: a cluster reaching its threshold, or oncebitten triage id, yields a verdict. A rule-shaped verdict with a valid draft is written to .oncebitten/rules.local/id/ as proposed and replayed in OpenShell: proven writes proof.json, while no sandbox, rejection, or a failed run leaves it unproven. A verdict without a draft queues a finding." width="624" />
+<img src="media/proposals-flow.svg" alt="Flowchart: a cluster reaching its threshold, or oncebitten triage id, yields a verdict. A rule-shaped verdict with a valid draft is written to .oncebitten/rules.local/id/ as proposed and replayed: proven writes proof.json, while rejection or a failed run leaves it unproven. A verdict without a draft queues a finding." width="624" />
 </picture>
 </p>
 
 - A verdict is rule-shaped when `repeatable` is true, `proposed_fix_kind` is not `none` and `generality` is not `one-off`. A draft beside any other verdict is dropped; the verdict queues as a finding.
 - An invalid draft rejects the whole answer as "could not run": nothing is printed or written.
 - The draft lands in the repo's local layer, `.oncebitten/rules.local/<id>/`, the repo being the git root of the triage working directory. The layer is gitignored (see [rules.md](rules.md#local-rules)): an accepted draft is an active rule on this machine only, until `proposals deliver` shares it. A draft whose id matches a loaded rule, or that breaks the rule set, is not written.
-- Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. Without a sandbox, or when replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. When `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
+- Replay runs as `oncebitten replay` does: a proven verdict writes `proof.json`. By default it runs on this machine and needs nothing else installed; see [What a replay can run](rules.md#what-a-replay-can-run). When replay rejects the rule or cannot run, the proposal stays unproven and its reason is kept. In a project with `sandbox.runtime = "openshell"` the replay needs OpenShell; when `openshell` is not on `PATH`, `oncebitten triage <id>` adds one stderr line saying so; see [doctor.md](doctor.md).
 - A cluster queues at most once, with one exception: a manual `oncebitten triage <id>` on a cluster whose row is a waiting finding asks the host again and, when the answer carries a valid draft, replaces the finding with the proposal in one transaction. Without a draft the finding stays. Background triage never replaces a row, and a queued proposal or a decided cluster is never replaced. A rejected cluster is never queued.
 
 ## Draft
@@ -45,7 +45,7 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 - A user-correction cluster's evidence is a prompt, not a command. Its `bad` is the latest command in the corrected turns (see [triage.md](triage.md#call-contract)) that the model's own `bad` command matches once turned into the trigger below. With no such command nothing is written and triage warns `not queued`.
 - The trigger is `bad`'s tool plus a regex on its program, its first subcommand (a word before any flag) and its first flag, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. Leading `NAME=value` assignments and a path on the program are ignored.
 - The corpus is up to 5 other successful commands from the same repo in the store. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
-- A steer draft is proven when it is queued, with the matcher in the running binary. It needs no OpenShell sandbox; every other engine does.
+- A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
 - Every steer draft writes `action = "inform"`. The draft has no `action` key, so a model request for `deny` fails to parse. Use `accept --deny` to upgrade a command steer.
 
@@ -89,12 +89,24 @@ Proposals are keyed by their evidence cluster id.
 - `list` prints `cluster  state  kind  rule  proof  hits  repo` per queued result of the current repository; `--all` adds every other repository's rows and triage failures. State is `waiting`, `accepted` or `rejected`; kind is `proposal` or `finding`; proof is `proven`, `unproven`, `rule-dir-missing` (the rule directory is gone, as when it was drafted in a deleted worktree; `accept` cannot load it) or `-`; hits is `N hits in M files` or `-`. Proven means only that the fixtures agree with the rule: read the hits too. Without `--all`, a closing line counts the rule proposals waiting here, the number the session-start notice and the gate report, and the findings waiting here; a second line counts the rows and triage failures it hid.
 - `show` adds the existing hits with up to three sample lines (`path:line: text`), `existing hits: N hits in M files (cited by suggest)` for a suggested convention's checked violations, or `existing hits: not measured` with the reason for the engine, then the rule directory and the text of its files (`rule.toml` and the check file; not fixtures or proof records), rationale, proof note, verdict JSON and the occurrence event ids that produced it. After a decision it prints the kept counts instead, because the events are gone.
 - `accept` flips `status = "proposed"` to `status = "active"` only when the rule has a valid proof, or is a native-linter rule, which replay exempts from proofs as the gate does. Otherwise it exits 2 with the reason: no proof, a stale proof, or a finding. It refuses every judge rule until the rule passes its precision gate (roadmap step 16); [review-comments.md](review-comments.md) drafts such rules. A project draft is committed with its `proof.json`; a local draft is gitignored, so share it with `oncebitten proposals deliver`. On activation, `accept` also writes, in the proposal's own repo whatever the cwd, one baseline entry per existing hit of that rule (in `.oncebitten/baseline.local.json` as `local/<id>` for a local rule, else in `.oncebitten/baseline.json`), and keeps the entries of other rules. Later commits that touch those lines pass the gate; a new hit fails it.
+- `accept` needs a person; see [Who can accept](#who-can-accept).
 - `accept --deny` sets a steer proposal's `[steer]` action to `deny`, re-proves it with the running binary, then activates it. It exits 2 for a non-steer proposal and for a prompt steer proposal, which can only inform.
 - `reject` records the rejection in the evidence store (as `evidence reject` does) and removes the rule directory if it is still proposed. The cluster is never proposed again.
 - `reject --duplicate-of <other>` rejects the cluster as a duplicate of `<other>`, which must be a queued or rejected proposal, not a finding, other than the cluster itself. It rejects the cluster with the reason `duplicate of <other>`, then stores the link in the `duplicate_of` column; a failed reject stores no link. It never merges or drops another proposal.
 - `accept` and `reject` delete the cluster's captured events and keep one provenance record: outcome, rule, reason, occurrence and session counts, first and last seen, decision time. The `rejections` table, not the events, keeps a rejected cluster from returning.
 
 Exit 0 on success, 2 on any error.
+
+## Who can accept
+
+An agent cannot turn on a rule by itself. `accept` exits 2 unless one of these holds:
+
+- You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
+- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, with or without `--deny`, and expires after an hour.
+
+The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
+
+This stops an agent from turning a rule on in passing. It does not stop an agent set on getting around it: an agent that runs a script in a terminal of its own with those variables unset passes for a person, and a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
 
 ## Possible duplicates
 

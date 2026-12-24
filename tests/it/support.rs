@@ -134,6 +134,22 @@ impl Repo {
         self.spawn(&self.project(), args, env, Some(input))
     }
 
+    /// The secret Claude Code's permission prompt carries when the agent runs
+    /// `proposals accept <id>`: what a person's yes hands to the command.
+    pub fn ask_to_accept(&self, id: &str) -> String {
+        let payload = serde_json::json!({
+            "session_id": "s",
+            "cwd": self.project(),
+            "permission_mode": "default",
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": format!("oncebitten proposals accept {id}")},
+        });
+        let output = self.run_with_stdin(&["steer", "--host", "claude"], &[], &payload.to_string());
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        approval_secret(&answer)
+    }
+
     pub fn spawn(
         &self,
         cwd: &Path,
@@ -286,4 +302,16 @@ impl FakeForge {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
+}
+
+/// The `ONCEBITTEN_APPROVAL` value in the command a hook answer asks about.
+pub fn approval_secret(answer: &serde_json::Value) -> String {
+    let command = answer["hookSpecificOutput"]["updatedInput"]["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no question in {answer}"));
+    let (secret, _) = command
+        .strip_prefix("export ONCEBITTEN_APPROVAL=")
+        .and_then(|rest| rest.split_once("; "))
+        .unwrap();
+    secret.to_owned()
 }

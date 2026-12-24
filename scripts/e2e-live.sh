@@ -10,8 +10,8 @@
 #   cargo build --release && scripts/e2e-live.sh [<host>:<agent>]
 #
 # <host>:<agent> is the triage target (default claude:haiku; codex:<model> asks
-# codex). The sessions always run in Claude Code. Needs git, claude signed in,
-# the triage host signed in and an OpenShell gateway. The evidence store and
+# codex). The sessions always run in Claude Code. Needs git, and claude and
+# the triage host signed in. The evidence store and
 # config live in a scratch directory; HOME stays real so the hosts keep their login.
 # The sessions load project and local settings only: a user-scope oncebitten hook
 # from another build would race this one and stamp the proof with its own checker.
@@ -21,7 +21,6 @@ SRC=$(cd "$(dirname "$0")/.." && pwd)
 export PATH=$SRC/target/release:$PATH
 ROOT=$(mktemp -d)
 mkdir -p "$ROOT/data" "$ROOT/config/oncebitten"
-[ -d "$HOME/.config/openshell" ] && cp -r "$HOME/.config/openshell" "$ROOT/config/"
 export XDG_DATA_HOME=$ROOT/data XDG_CONFIG_HOME=$ROOT/config
 export ONCEBITTEN_TRIAGE_DEFAULT=$TARGET ONCEBITTEN_TRIAGE_CLAUDE=
 WAIT_SECONDS=300
@@ -62,7 +61,10 @@ case "$line" in
 esac
 if [ -n "$id" ]; then
   oncebitten proposals show "$id"
-  oncebitten proposals accept "$id" && ok "accept" || ko "accept"
+  # Stands for the user's yes to the host's permission prompt.
+  accept=$(echo '{"session_id":"accept","cwd":"'$PWD'","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"oncebitten proposals accept '"$id"'"}}' |
+    oncebitten steer --host claude | jq -r .hookSpecificOutput.updatedInput.command)
+  bash -c "$accept" && ok "accept" || ko "accept"
   # The model writes the rule, so the number of existing hits varies by run.
   # The proof guarantees one thing: the rule matches its own bad fixture.
   rule=$(basename "$(dirname "$(ls .oncebitten/rules/*/rule.toml | head -1)")")

@@ -220,6 +220,8 @@ pub struct SteerInput {
     pub input: Value,
     pub cwd: Option<String>,
     pub session: Option<String>,
+    /// The host's permission mode, when its payload names one.
+    pub mode: Option<String>,
 }
 
 /// A session or turn boundary, as Claude Code and Codex report it.
@@ -303,6 +305,7 @@ pub fn normalize_steer(payload: &str) -> Result<Option<SteerInput>> {
         input: raw_input,
         cwd,
         session: first_string(&value, SESSION_KEYS),
+        mode: value["permission_mode"].as_str().map(str::to_owned),
     }))
 }
 

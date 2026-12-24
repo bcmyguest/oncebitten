@@ -6,9 +6,9 @@
 - Enforcement point is git (pre-push, PR creation, CI), not the agent: violations must not reach human review. Agent hooks only capture signals and steer.
 - Signals are free/deterministic (exit codes, test fail->pass, repeated failure, revert, correction lexicon). Model triage fires on those events mid-session (auto-mode-like side channel) and at pre-push/PR.
 - Triage model configurable `triage = "<host>:<agent>"` (claude:haiku, codex:<small>, pi:default, opencode:default) via headless CLI.
-- Replay sandbox: NVIDIA OpenShell (bad version must fire, fixed must pass, valid corpus must pass). Ast-grep and diff rules replay; the diff checker reads the fixture's path list in the sandbox.
-- Native-linter rules are exempt from replay proofs until replay can run their toolchain in the sandbox; the gate still runs them.
-- Windows: every replay requires WSL 2 plus OpenShell (no native Windows build as of v0.1.8). Without it, proposals ship unproven and inactive.
+- Replay: on the person's own machine with time, memory and output limits, or in NVIDIA OpenShell when `sandbox.runtime = "openshell"` (bad version must fire, fixed must pass, valid corpus must pass). Ast-grep and diff rules replay; the diff checker reads the fixture's path list. The gate reruns the fixtures and trusts no proof.
+- Native-linter rules are exempt from replay proofs until replay can run their toolchain; the gate still runs them.
+- Windows: replay runs natively; only `sandbox.runtime = "openshell"` needs WSL 2 plus OpenShell (no native Windows build as of v0.1.8).
 - Proposals delivered as a commit in the current work's PR, or a PR to the rules repo.
 - Language: Rust single binary. ast-grep-core (crates.io 0.51.2, tree-sitter based) embedded for global cross-language rules; native linter (ruff/clippy/eslint) when the project already has one that fits and the rule is project-specific. OpenShell: openshell-sdk crate exists in NVIDIA/OpenShell but is not on crates.io -> shell out to `openshell` CLI first.
 - Registry layers, precedence project > rules repos (ordered) > shipped examples. Project = .oncebitten/rules/. Rules repos = user/team-owned git repos listed in config `[rules] sources = [...]`, cloned locally, synced across machines/teammates; one marked writable receives approved rules. Tool ships EXAMPLE rules only (inactive) plus an llms.txt so an LLM can help a user adopt/adapt them into their rules repo.
@@ -33,14 +33,14 @@
 - pi support is verified against a locally installed pi.
 
 ## Gate guarantee
-Pre-push is fast feedback only (bypassable with --no-verify). The guarantee is a required CI check (branch protection) before human review. Proposed rules stay inactive until merged; approval covers one exact rule version at one scope. Without a sandbox a proposal ships marked unproven and inactive. Gate exit codes separate "rule fired" from "check could not run". Lessons git cannot observe (e.g. running sudo) become steer rules or agent PreToolUse hooks.
+Pre-push is fast feedback only (bypassable with --no-verify). The guarantee is a required CI check (branch protection) before human review. Proposed rules stay inactive until merged; approval covers one exact rule version at one scope. A proposal whose replay cannot run ships marked unproven and inactive. Gate exit codes separate "rule fired" from "check could not run". Lessons git cannot observe (e.g. running sudo) become steer rules or agent PreToolUse hooks.
 
 ## Steps (each ends with tests passing + user sign-off)
 0. Scaffold: Rust crate, layered TOML config, docs skeleton modelled on smarter-compact.
 1. Spikes (written up, code thrown away): OpenShell CLI replay of one ast-grep rule from Rust; ast-grep-core with Python/Rust/JS grammars incl. Result::unwrap; one headless JSON call per host.
 2. Registry: per-rule TOML, `rules list|validate`, multi-repo resolution (repo-prefixed ids, explicit overrides, pinned revisions, writable routing, same result locally and in CI).
 3. Block engine: ast-grep + native-linter passthrough + diff engine (`when_changed` -> `require_changed`); inactive example rules as bad/fixed fixtures; llms.txt. Rust `unwrap` ships as clippy `unwrap_used` passthrough: ast-grep has no types and does not see inside macros.
-4. Replay: fires on bad, passes on fixed, passes on valid corpus. The real checker runs inside the sandbox and reports a structured result on stdout; exit codes alone never mean "fired". Separate tests for missing input, missing checker and sandbox/gateway failure, each classified as could-not-run. Checker: static musl binary on ast-grep crates, one JSON line, always exit 0; fired/clean only when JSON, path and exit 0 agree (openshell's own exit 1/2 collide with remote codes). OpenShell cannot mount host files: a read-only repo must be built into the image; upload leaves it writable (untested). Delete leftover sandboxes after a failed `create --upload` (it stays Ready).
+4. Replay: fires on bad, passes on fixed, passes on valid corpus. The real checker runs in a limited child process, or inside the sandbox, and reports a structured result on stdout; exit codes alone never mean "fired". Separate tests for missing input, missing checker and sandbox/gateway failure, each classified as could-not-run. Checker: static musl binary on ast-grep crates, one JSON line, always exit 0; fired/clean only when JSON, path and exit 0 agree (openshell's own exit 1/2 collide with remote codes). OpenShell cannot mount host files: a read-only repo must be built into the image; upload leaves it writable (untested). Delete leftover sandboxes after a failed `create --upload` (it stays Ready).
 5. Gate: `gate pre-push|pr`, `.pre-commit-hooks.yaml` entry, required CI check.
 6. Signal capture: hooks for Claude/Codex/Cursor/opencode/pi, no model calls.
 7. Evidence store + clustering: provenance, dedupe, independent occurrence counts, rejection memory.

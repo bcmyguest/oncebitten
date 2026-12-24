@@ -19,7 +19,7 @@ Integration tests build into one binary, `it`. Run one former file's tests by mo
 cargo test --test it steer_shell::
 ```
 
-Two scripts run a release binary end to end in a scratch repository. Neither runs in CI: both need an OpenShell gateway, and the second needs signed-in agent hosts.
+Two scripts run a release binary end to end in a scratch repository. Neither runs in CI: the first needs `pre-commit`, the second signed-in agent hosts.
 
 ```sh
 cargo build --release
@@ -35,8 +35,10 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/sources.rs`: source clone location and `git` invocations.
 - `src/lockfile.rs`: `.oncebitten/rules.lock` read and write.
 - `src/rules.rs`: `rules sync`, `rules list` and `rules validate` logic, including `--ci` checks.
-- `src/proof.rs`: `proof.json` in a rule directory: directory hash, validity, writing a proof after an OpenShell or matcher replay.
-- `src/gate.rs`: `gate pre-push|pr`: range of changed paths, proof checks, baseline filtering. Reuses `src/check.rs`.
+- `src/proof.rs`: `proof.json` in a rule directory: directory hash, validity, writing a proof after a local, OpenShell or matcher replay.
+- `src/checker.rs`: what `oncebitten-checker` checks and prints; the gate calls it in process.
+- `src/replay.rs`: verdicts from a rule's fixtures and corpus. `src/replay/host.rs`: the backends that run on this machine, with their limits (`Bounded`: one checker process per file; `InProcess`: the gate's rerun). `src/replay/openshell.rs`: the sandbox. `tests/it/replay_host.rs` covers the host backends and the gate's rerun.
+- `src/gate.rs`: `gate pre-push|pr`: range of changed paths, proof checks with a rerun of the fixtures, baseline filtering. Reuses `src/check.rs`.
 - `src/live.rs`: the per-file scan shared by the language server and the post-edit hook: ast-grep on the given text, native rules with `{files}`, diff rules against the default branch's merge-base, cheapest first under an optional deadline; drops baselined and excepted findings with `gate::apply_baseline` and `exceptions::apply`. `docs/lsp.md` has the behavior.
 - `src/lsp.rs`: `oncebitten lsp`, an opt-in stdio language server on `lsp-server`: runs `live::scan_file` on each opened, changed or saved file and publishes diagnostics. No plugin registers it. `tests/it/lsp.rs` drives it over stdio.
 - `src/post_edit.rs`: `oncebitten post-edit`: reads a post-tool payload (`host::normalize_edit`), runs `live::scan_file` on the written files within a 2 s budget and prints the host's output (claude `decision: "block"`, codex and copilot `additionalContext`, pi `context`). `src/hooks.rs` installs it; `packaging/pi/oncebitten-post-edit.js` is the pi extension. `tests/it/post_edit.rs` covers it.
@@ -65,6 +67,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/intent.rs`: experimental prompt-intent classifier, compiled only with the cargo feature `intent` and called by nothing in the binary. `bench/intent` and `docs/research/intent-classifier.md` hold its measurements; regex signals in `src/signal.rs` stay the capture path.
 - `src/steer.rs`: steer rules: normalized event, trigger matcher, replay, per-host output, `oncebitten steer`, `at = "stop"` reminders held in the store until the host's stop event, and the session-start notice of waiting proposals. `src/host.rs` `normalize_steer` maps payloads onto its events and `normalize_boundary` maps session-start and stop payloads.
 - `src/shell.rs`: pure shell command-line reader for steer `command` triggers: splits a line into simple commands with their redirections, peels launchers, shells' `-c` scripts, `eval`, `find -exec` and `git` global options, and collects the text behind opaque programs for `on_opaque`. `tests/it/steer_shell.rs` holds its fixtures.
+- `src/approval.rs`: who may accept a proposal: a person at a terminal no agent runs, or the permission prompt the steer hook raises for `proposals accept`. `tests/it/approval.rs` covers it; `docs/proposals.md` ("Who can accept") documents it.
 - `docs/steer.md`: steer rule format, fixtures, the steer hook and what each host supports. Keep it in step with `src/steer.rs`, `src/shell.rs`, `src/host.rs` and `src/hooks.rs`.
 - `tests/it/steer.rs`, `tests/it/steer_gate.rs`, `tests/it/steer_hook.rs`, `tests/it/steer_shell.rs`, `tests/it/hooks_steer.rs`: steer schema, matcher, proof, gate, hook output and install tests.
 - `tests/it/main.rs`: the one integration test binary (`autotests = false` in `Cargo.toml`). Each file under `tests/it/` is a module; add a new test file there and declare it in `main.rs`.

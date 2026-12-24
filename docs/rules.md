@@ -12,7 +12,7 @@ A rule is a directory. Rules come from four layers: local, project, sources and 
     bad.<ext>        # exactly one
     fixed.<ext>      # exactly one; diff rules use bad.diff and fixed.diff, steer rules bad.json and fixed.json
   corpus/            # replay and judge eval: files that must stay clean
-  proof.json         # written by a proven OpenShell or matcher replay; not part of the hash
+  proof.json         # written by a proven replay; not part of the hash
   precision.json     # judge only: written by `judge eval`; not part of the hash
 ```
 
@@ -236,7 +236,7 @@ Without flags, `init` asks whether to use personal mode, prints the files it wou
 
 `.oncebitten/rules.local/<id>/` is your own rule layer. The rule directory format is the same as a project rule's. `rules sync` and a triage draft write add `rules.local/` and `baseline.local.json` to `.oncebitten/.gitignore`, so neither is committed. A source named `local` is a config error: the name is reserved.
 
-A linked git worktree also uses the main checkout's local rules and `baseline.local.json`. When both hold a rule with one id, the worktree's own copy wins. `rules retire`, `rules rollback` and `replay` run in the worktree change the main checkout's copy of such a rule. Give a rule that protects the main checkout itself, such as "never rebase here", `checkout = "main"`; oncebitten versions without that key reject the rule file, so upgrade every machine and CI job before you commit a rule that uses it. A local rule of the main checkout that does not load also fails `check`, `rules list` and `gate pre-push` in its worktrees.
+A linked git worktree also uses the main checkout's local rules and `baseline.local.json`. When both hold a rule with one id, the worktree's own copy wins; if that copy does not load, agent hooks report it and run the main checkout's. `rules retire`, `rules rollback` and `replay` run in the worktree change the main checkout's copy of such a rule. Give a rule that protects the main checkout itself, such as "never rebase here", `checkout = "main"`; oncebitten versions without that key reject the rule file, so upgrade every machine and CI job before you commit a rule that uses it. A local rule of the main checkout that does not load also fails `check`, `rules list` and `gate pre-push` in its worktrees.
 
 Local rules add to the shared ones. A local rule with a bare id equal to a project or source rule's id is dropped without an error; the shared rule wins. A local rule may set `overrides = "<source>/<id>"` exactly as a project rule may, and then the local rule wins; the override rescues a bare-id clash only when it names a rule with the local rule's own id. A kept local rule shadows a same-id shipped example, as a project rule does.
 
@@ -273,7 +273,7 @@ Git runs through the `git` binary.
 | `oncebitten exception add\|list` | Add or list exceptions in `.oncebitten/exceptions.toml` (see [lifecycle.md](lifecycle.md#exceptions)) | 0; 2 invalid entry or file |
 | `oncebitten doctor [--gateway <endpoint>]` | Read-only checks of the installation and the repository (see [doctor.md](doctor.md)) | 0 no check failed; 1 a check failed |
 | `oncebitten replay --stale [--checker <path>] [--gateway <endpoint>] [--local]` | Replay every project and local rule with status `active` or `proposed` whose proof is missing or stale; print `<id>: proven`, `<id>: rejected: <reason>` or `<id>: could not run: <reason>` per rule | 0 all proven or none needed; 1 any rejected; 2 any could not run (2 wins) |
-| `oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]` | Replay one ast-grep or diff rule and write `proof.json` when an OpenShell replay proves it; replay a steer rule with the matcher and write `proof.json` when it proves it (see [Replay](#replay)) | 0 proven; 1 rejected; 2 could not run |
+| `oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]` | Replay one ast-grep or diff rule and write `proof.json` when the replay proves it; replay a steer rule with the matcher and write `proof.json` when it proves it (see [Replay](#replay)) | 0 proven; 1 rejected; 2 could not run |
 | `oncebitten steer --host <host>` | Agent hook: match the payload on stdin against active steer rules and print the host's output; on claude and codex also deliver `at = "stop"` messages at the stop and announce waiting proposals at session start (see [steer.md](steer.md)) | always 0 |
 | `oncebitten gate pre-push [--base <ref>]`, `oncebitten gate pr --base <ref>` | Run active block rules on the changed paths, require proofs (for active steer rules too), apply the baseline (see [gate.md](gate.md)) | 0 clean; 1 a new violation; 2 could not run, or (`pr`) a proof is missing or stale |
 | `oncebitten judge eval <rule dir> [--backend claude-p\|hs-decide]` | Score a judge rule's fixtures and corpus on a backend and print precision, recall and line accuracy; with the rule's own backend write `precision.json` (see [Precision gate](#precision-gate)) | 0 precision reaches `judge.min_precision_percent`; 1 it does not; 2 could not run |
@@ -292,12 +292,22 @@ Without `--ci`, a source that is not cloned exits 2 and asks for `rules sync`.
 
 - The rule is proven when the checker reports `fired` for `bad.*` and `clean` for `fixed.*` and every `corpus/` file.
 - The checker is the `oncebitten-checker` binary. It prints one JSON line and exits 0. A result counts only when the JSON, the target path and exit 0 agree. Any other result is could-not-run. An exit code alone never means fired.
-- Missing rule file, fixture or corpus, a missing checker, a sandbox or gateway failure, and a checker error are could-not-run. A rule that misses `bad.*`, or fires on `fixed.*` or a corpus file, is rejected.
-- `OpenShell` runs the replay in an OpenShell sandbox. It builds an image per replay from `nvcr.io/nvidia/base/ubuntu:24.04` with the checker, rule and files baked in, creates the sandbox with a read-only policy, runs the checker once per file, and deletes the sandbox. The gateway limits sandbox names to 19 characters.
+- Missing rule file, fixture or corpus, a missing checker, a broken limit, a sandbox or gateway failure, and a checker error are could-not-run. A rule that misses `bad.*`, or fires on `fixed.*` or a corpus file, is rejected.
+- By default the replay runs on this machine, on Linux, macOS and Windows: one `oncebitten-checker` process per file, with no stdin and these limits. A check that breaks one is stopped, and the replay could not run.
+
+  | Limit | Value |
+  |---|---|
+  | time per file | 10 seconds |
+  | time per rule | 120 seconds |
+  | memory of the checker, read every 10 ms | 1 GiB |
+  | output, for stdout and stderr each | 8 MiB |
+
+- With `sandbox.runtime = "openshell"` (see [configuration.md](configuration.md)) or `--gateway`, the replay runs in an OpenShell sandbox. It builds an image per replay from `nvcr.io/nvidia/base/ubuntu:24.04` with the checker, rule and files baked in, creates the sandbox with a read-only policy, runs the checker once per file, and deletes the sandbox. The gateway limits sandbox names to 19 characters.
 - Build the checker for the image as a static musl binary: `cargo build --release --target x86_64-unknown-linux-musl --bin oncebitten-checker` (needs a musl C toolchain; the replay tests used a `rust:1-alpine` container).
-- Diff rules run in the sandbox like ast-grep rules. The diff engine matches paths only and reads no repository file, so a local run gives the same verdict; the sandbox run is the one that writes a proof.
+- Both runs give a rule's `files:` and `ignores:` globs the same path, `/corpus/<n>-<name>`, so the verdict does not depend on where the repository lives.
+- Diff rules replay like ast-grep rules. The diff engine matches paths only and reads no repository file.
 - Steer rules replay with the matcher in the running `oncebitten` binary, not in a sandbox: `fixtures/bad.json` must trigger, `fixtures/fixed.json` and every `corpus/*.json` must not, and `corpus/` may be empty. The proof names `"backend": "matcher"` and the binary's hash. See [steer.md](steer.md).
-- Native-linter and judge rules are exempt from replay proofs until replay can run their toolchain or model in the sandbox; the gate still runs them.
+- Native-linter and judge rules are exempt from replay proofs until replay can run their toolchain or model; the gate still runs them.
 
 ### `oncebitten replay`
 
@@ -305,7 +315,7 @@ Without `--ci`, a source that is not cloned exits 2 and asks for `rules sync`.
 oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]
 ```
 
-`<rule-id>` is the qualified id that `rules list` prints. The command loads rules as `check` does, replays that rule in the OpenShell sandbox and prints the verdict.
+`<rule-id>` is the qualified id that `rules list` prints. The command loads rules as `check` does, replays that rule where `sandbox.runtime` says and prints the verdict.
 
 | Verdict | Output | Exit |
 |---|---|---|
@@ -313,13 +323,29 @@ oncebitten replay <rule-id> [--checker <path>] [--gateway <endpoint>] [--local]
 | rejected | `<id>: rejected: <reason>` on stdout; any old `proof.json` is deleted | 1 |
 | could not run | `<id>: could not run: <reason>` on stderr; `proof.json` is left as it was | 2 |
 
-- `--checker`: the `oncebitten-checker` binary baked into the image. Default: `oncebitten-checker` next to the running `oncebitten`. The image runs Linux, so use the static musl build.
-- `--gateway`: the OpenShell gateway endpoint. Default: the `openshell` CLI's own.
-- `--local`: run the checker on the host, with no sandbox. It prints the verdict (`proven by the local runner; no proof written`) and writes no proof.
+- `--checker`: the `oncebitten-checker` binary to run. Default: the one next to the running `oncebitten`. The OpenShell image runs Linux, so it needs the static musl build.
+- `--gateway`: replay in OpenShell through this gateway endpoint, whatever `sandbox.runtime` says. Without it an OpenShell replay uses the `openshell` CLI's own gateway.
+- `--local`: a dry run. It runs on this machine whatever `sandbox.runtime` says, prints the verdict (`proven by the local runner; no proof written`) and writes no proof.
+
+### What a replay can run
+
+A rule may come from a stranger's branch, so a replay on your machine runs only `oncebitten-checker`. The checker parses `check.yml` or `rule.toml` and one fixture, matches the pattern or the paths, and prints the result. Neither engine can name a program, open the network or write a file.
+
+| A rule that | On replay |
+|---|---|
+| has `engine = "native"` and any `command` | is refused; its command never starts |
+| has `engine = "judge"` | is refused; no model is called |
+| has a pattern or a fixture that takes forever, or fills memory or the output | is stopped at the limits above |
+| holds a symlink, such as `fixtures/bad.py` to a file in your home directory | is refused before the checker starts |
+
+The local run is not a sandbox. The checker is a normal process under your account, so a bug in the parsers it embeds (tree-sitter grammars, YAML, TOML) that let a fixture run code would reach your files. Set `sandbox.runtime = "openshell"` if you replay rules you do not trust.
+
+Replay is not the only command that reads rules. `check`, `gate`, `lsp` and `post-edit` run the `command` of every **active** native rule in the checkout, as a linter config or a `Makefile` in that checkout would. Read `.oncebitten/` before you run them in a stranger's branch. `proposals accept` activates only the rule you name.
+
 
 ### Proofs
 
-A proven sandbox replay writes `proof.json` into the rule directory, beside `rule.toml`. Commit it with the rule. A rule from a rules repo carries its proof in that repo, so replay it there and commit the proof to the rules repo.
+A proven replay writes `proof.json` into the rule directory, beside `rule.toml`. Commit it with the rule. A rule from a rules repo carries its proof in that repo, so replay it there and commit the proof to the rules repo.
 
 ```json
 {
@@ -327,7 +353,7 @@ A proven sandbox replay writes `proof.json` into the rule directory, beside `rul
   "dir_sha256": "<SHA-256 of the rule directory>",
   "checker_version": "0.0.0",
   "checker_sha256": "<SHA-256 of the checker binary>",
-  "backend": "openshell",
+  "backend": "local",
   "timestamp": 1794700000,
   "result": "proven"
 }
@@ -335,11 +361,14 @@ A proven sandbox replay writes `proof.json` into the rule directory, beside `rul
 
 - `rule` is the `id` in `rule.toml`, without a source prefix, so a proof stays valid when the directory moves between the project and a rules repo.
 - `dir_sha256` hashes every file in the rule directory except the top-level `proof.json`: files sorted by their `/`-separated relative path, each contributing its path, a NUL byte, its length as a little-endian 64-bit integer and its bytes, with CRLF read as LF. A Windows checkout with CRLF line endings therefore hashes like a Unix one. A symlink in the directory makes the hash fail.
-- `checker_version` is the version of the `oncebitten` that ran the replay; the checker builds from the same crate. `checker_sha256` names the exact checker binary. `gate pr` and `doctor` compare `checker_sha256` of an ast-grep or diff proof with the `oncebitten-checker` beside the running binary, and skip the comparison when that file is absent, because CI need not have the musl checker. A steer proof is never compared with a binary; the gate replays the fixtures instead. `checker_version` is never compared.
+- `backend` says how the proof was made: `local` on somebody's machine, `openshell` in the sandbox, `matcher` for a steer rule.
+- `checker_version` is the version of the `oncebitten` that ran the replay; the checker builds from the same crate. `checker_sha256` names the exact checker binary. `gate pr` and `doctor` compare `checker_sha256` of an `openshell` proof with the `oncebitten-checker` beside the running binary, and skip the comparison when that file is absent, because CI need not have the musl checker. A `local` or `matcher` proof is never compared with a binary, because each platform has its own build. `checker_version` is never compared.
 - `timestamp` counts seconds since the Unix epoch.
 
-A proof is valid when it parses, `result` is `proven`, `backend` is `openshell`, `rule` equals the rule's id and `dir_sha256` equals the directory's hash now. Any edit to the rule, its check file, fixtures or corpus makes the proof stale; replay again.
+A proof is valid when it parses, `result` is `proven`, `backend` is accepted, `rule` equals the rule's id and `dir_sha256` equals the directory's hash now. Any edit to the rule, its check file, fixtures or corpus makes the proof stale; replay again.
 
-Only an OpenShell replay writes a proof. `--local` never does, and a hand-written proof with another backend counts as not proven. On Windows the replay needs WSL 2 with OpenShell; run `oncebitten replay` inside WSL. Windows without WSL cannot produce a proof.
+An ast-grep or diff rule accepts a `local` or an `openshell` proof. With `sandbox.runtime = "openshell"` it accepts only `openshell`: a `local` proof then counts as not proven in `replay --stale`, `proposals accept`, `proposals deliver`, `doctor` and the gate. OpenShell runs on Windows only inside WSL 2, so with that setting run `oncebitten replay` there.
+
+`proof.json` is text that anybody can write, so the gate and `doctor` do not trust it: they rerun the fixtures themselves (see [gate.md](gate.md#proofs)).
 
 Shipped examples are extracted to the data directory on each machine, so a proof written there stays on that machine. To prove an example for CI, copy it into `.oncebitten/rules/` under an id of its own, replay it and commit the proof.
