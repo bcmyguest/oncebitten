@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{astgrep, diff};
+use crate::pipes::{self, Asked};
 use crate::replay::Verdict;
 use crate::rule::{
     self, example_name, is_fixture_named, is_kebab_case, stored_name, Check, Mode, Status,
@@ -82,6 +83,8 @@ pub struct Draft {
 pub struct CommandTrigger {
     pub tool: String,
     pub command: String,
+    /// Regex of the command that takes the output, when the pipe is the mistake.
+    pub piped_into: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,13 +158,20 @@ struct SteerToml<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum TriggerToml<'a> {
-    Tool { tool: String, command: String },
-    Prompt { prompt: &'a str },
+    Tool {
+        tool: String,
+        command: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        piped_into: Option<String>,
+    },
+    Prompt {
+        prompt: &'a str,
+    },
 }
 
 /// The `[steer]` table for a steer draft. A prompt draft triggers on its own
 /// regex and speaks at stop. A command draft takes the recorded command's
-/// tool and its `default_trigger`. `None` for other engines.
+/// tool and its `recorded_trigger`. `None` for other engines.
 fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     if draft.engine != Engine::Steer {
         return None;
@@ -182,9 +192,26 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
             trigger: TriggerToml::Tool {
                 tool: trigger.tool.clone(),
                 command: trigger.command.clone(),
+                piped_into: trigger.piped_into.clone(),
             },
         });
     }
+    let trigger = recorded_trigger(draft)?;
+    Some(SteerToml {
+        action: "inform",
+        at: None,
+        message: draft.rationale.trim(),
+        trigger: TriggerToml::Tool {
+            tool: trigger.tool,
+            command: trigger.command,
+            piped_into: trigger.piped_into,
+        },
+    })
+}
+
+/// What a steer draft without a trigger of its own looks for: the pipe in its
+/// `bad` command when that is the mistake, else the command's `default_trigger`.
+pub fn recorded_trigger(draft: &Draft) -> Option<CommandTrigger> {
     let event = steer_event(&draft.bad.content).ok()?;
     let allowed: Vec<String> = std::iter::once(&draft.fixed)
         .chain(draft.corpus.iter().flatten())
@@ -199,13 +226,24 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
     else {
         return None;
     };
-    Some(SteerToml {
-        action: "inform",
-        at: None,
-        message: draft.rationale.trim(),
-        trigger: TriggerToml::Tool {
+    let pipe = pipes::drafted(&Asked {
+        sentence: &draft.description,
+        bad: &command,
+        allowed: &allowed,
+        regex: None,
+        piped_into: None,
+        exact: false,
+    });
+    Some(match pipe {
+        Some(pipe) => CommandTrigger {
+            tool,
+            command: pipe.command,
+            piped_into: Some(pipe.piped_into),
+        },
+        None => CommandTrigger {
             tool,
             command: default_trigger(&command, &allowed),
+            piped_into: None,
         },
     })
 }
@@ -254,7 +292,7 @@ pub fn command_trigger(command: &str) -> String {
 /// `command`'s program without its path (`python -m pip` and `npm exec` are one program), its
 /// first word before any flag, and its first flag. Leading `NAME=value`
 /// assignments are skipped.
-fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
+pub fn command_head(command: &str) -> Option<(String, Option<&str>, Option<&str>)> {
     let mut words = command
         .split_whitespace()
         .skip_while(|word| is_assignment(word));

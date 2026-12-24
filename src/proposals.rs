@@ -10,6 +10,7 @@ use crate::evidence::{self, Cluster};
 use crate::held;
 use crate::hits;
 use crate::hooks;
+use crate::pipes::Pipe;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
 use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
@@ -17,7 +18,7 @@ use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
-use crate::triage::draft::{default_trigger, Draft, Engine};
+use crate::triage::draft::{default_trigger, recorded_trigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{classes_block, context_block, KnownClass};
 use crate::triage::verdict::Answer;
@@ -534,10 +535,20 @@ fn corrected_command(store: &Store, cluster: &Cluster, draft: &Draft) -> Result<
         .context("a steer draft's bad fixture needs a command")?;
     let trigger = regex::Regex::new(&default_trigger(&named, &[]))
         .context("the drafted bad command gives no trigger")?;
+    let piped = recorded_trigger(draft).and_then(|trigger| {
+        Some(Pipe {
+            command: trigger.command,
+            piped_into: trigger.piped_into?,
+        })
+    });
+    let matches = |summary: &str| match &piped {
+        Some(pipe) => pipe.hits(summary),
+        None => trigger.is_match(summary),
+    };
     corrected_turns(store, cluster)?
         .into_iter()
         .flat_map(|turn| turn.actions)
-        .rfind(|(tool, summary)| crate::host::is_command_tool(tool) && trigger.is_match(summary))
+        .rfind(|(tool, summary)| crate::host::is_command_tool(tool) && matches(summary))
         .context(
             "a steer draft for a correction needs a recorded command in a corrected turn that its bad fixture matches",
         )

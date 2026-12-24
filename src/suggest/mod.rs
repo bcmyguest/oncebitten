@@ -332,8 +332,18 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
         }
         Check::Steer(steer) => {
             let on = match &steer.trigger {
-                Trigger::Tool { name, command, .. } => match command {
-                    Some(command) => format!("tool {name} command /{command}/"),
+                Trigger::Tool {
+                    name,
+                    command,
+                    piped_into,
+                    ..
+                } => match command {
+                    Some(command) => {
+                        let pipe = piped_into
+                            .as_ref()
+                            .map_or(String::new(), |into| format!(" piped into /{into}/"));
+                        format!("tool {name} command /{command}/{pipe}")
+                    }
                     None => format!("tool {name}"),
                 },
                 Trigger::Path { globs } => format!("edits to {}", globs.join(", ")),

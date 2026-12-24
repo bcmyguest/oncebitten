@@ -2,6 +2,8 @@
 //! line, with each wrapper layer peeled off, and the text of commands whose
 //! program oncebitten cannot see. Pure: nothing runs.
 
+use std::ops::Range;
+
 use crate::workdir::{add, End, Place, Walk};
 
 const MAX_DEPTH: usize = 8;
@@ -21,6 +23,9 @@ const FOREIGN_SHELLS: &[&str] = &["csh", "tcsh", "fish", "nu", "elvish", "xonsh"
 const KEYWORDS: &[&str] = &[
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac",
 ];
+/// Keywords that start a compound command, whose output one `|` after its end takes.
+const OPENERS: &[&str] = &["{", "if", "while", "until", "for", "select", "case"];
+const CLOSERS: &[&str] = &["}", "fi", "done", "esac"];
 /// Programs that run code oncebitten does not read: remote shells, container
 /// runners and interpreters.
 const OPAQUE_PROGRAMS: &[&str] = &[
@@ -262,6 +267,10 @@ pub struct Line {
     /// command that runs in another directory than the line starts in is also
     /// here as `git -C <that directory> <subcommand>`.
     pub acts: Vec<Act>,
+    /// Each `a | b | c`, inside scripts and compound commands too.
+    pipelines: Vec<Pipeline>,
+    /// How many substitutions the text being read is in.
+    captured: usize,
 }
 
 /// One text of a [`Line`] and the places it acts on.
@@ -270,9 +279,63 @@ pub struct Act {
     pub text: String,
     pub opaque: bool,
     pub places: Vec<Place>,
+    /// How many substitutions capture the command's output.
+    captured: usize,
+}
+
+/// Two or more stages joined by `|`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pipeline {
+    /// Each stage's texts in [`Line::acts`]; those with another `captured`
+    /// belong to a substitution, whose output does not go down this pipe.
+    stages: Vec<Range<usize>>,
+    captured: usize,
 }
 
 impl Line {
+    /// Whether a command that is `from` sends its output down a pipe to one
+    /// that is `into`, in the next stage or a later one.
+    pub fn piped(&self, from: impl Fn(&Act) -> bool, into: impl Fn(&Act) -> bool) -> bool {
+        if self.pipelines.is_empty() {
+            return false;
+        }
+        let from: Vec<bool> = self.acts.iter().map(from).collect();
+        let into: Vec<bool> = self.acts.iter().map(into).collect();
+        self.pipelines.iter().any(|pipeline| {
+            let holds = |found: &[bool], stage: &Range<usize>| {
+                stage
+                    .clone()
+                    .any(|at| found[at] && self.acts[at].captured == pipeline.captured)
+            };
+            let first = pipeline.stages.iter().position(|stage| holds(&from, stage));
+            let last = pipeline
+                .stages
+                .iter()
+                .rposition(|stage| holds(&into, stage));
+            matches!((first, last), (Some(first), Some(last)) if first < last)
+        })
+    }
+
+    /// The commands before and after each `|`, in every form they are listed.
+    pub fn pipes(&self) -> Vec<(Vec<&str>, Vec<&str>)> {
+        let texts = |pipeline: &Pipeline, stage: &Range<usize>| -> Vec<&str> {
+            self.acts[stage.clone()]
+                .iter()
+                .filter(|act| !act.opaque && act.captured == pipeline.captured)
+                .map(|act| act.text.as_str())
+                .collect()
+        };
+        self.pipelines
+            .iter()
+            .flat_map(|pipeline| {
+                pipeline
+                    .stages
+                    .windows(2)
+                    .map(|pair| (texts(pipeline, &pair[0]), texts(pipeline, &pair[1])))
+            })
+            .collect()
+    }
+
     fn command(&mut self, text: String) {
         self.act(text.clone(), false);
         push(&mut self.commands, text);
@@ -288,6 +351,7 @@ impl Line {
             text,
             opaque,
             places: Vec::new(),
+            captured: self.captured,
         });
     }
 
@@ -305,8 +369,92 @@ impl Line {
 enum Token {
     Command(String, End),
     /// A subshell or substitution starts and ends.
-    Open,
-    Close,
+    Open(Paren),
+    Close(Paren),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paren {
+    Subshell,
+    Substitution,
+}
+
+/// The pipelines of a script while its tokens are read, one entry per open
+/// subshell, substitution or compound command.
+struct Pipes(Vec<Group>);
+
+struct Group {
+    /// Ended by a `)`, not by a keyword.
+    paren: bool,
+    stages: Vec<Range<usize>>,
+    /// Where the stage being read starts in [`Line::acts`].
+    from: usize,
+}
+
+impl Pipes {
+    fn open(&mut self, paren: bool, out: &Line) {
+        self.0.push(Group {
+            paren,
+            stages: Vec::new(),
+            from: out.acts.len(),
+        });
+    }
+
+    /// Ends the innermost group; its commands are part of the stage around it.
+    fn close(&mut self, out: &mut Line) {
+        self.end(End::Seq, out);
+        self.0.pop();
+    }
+
+    fn close_paren(&mut self, out: &mut Line) {
+        while self.0.last().is_some_and(|group| !group.paren) {
+            self.close(out);
+        }
+        self.close(out);
+    }
+
+    /// Reads the keywords in front of a command.
+    fn keywords(&mut self, words: &[String], out: &mut Line) {
+        for word in words.iter().map(String::as_str) {
+            if CLOSERS.contains(&word) {
+                if self.0.last().is_some_and(|group| !group.paren) {
+                    self.close(out);
+                }
+            } else if OPENERS.contains(&word) {
+                self.open(false, out);
+            }
+            if !KEYWORDS.contains(&word) {
+                break;
+            }
+        }
+    }
+
+    /// Whether a line break here only continues the pipeline: `a |` and `b`
+    /// on the next line.
+    fn continues(&self, out: &Line) -> bool {
+        self.0
+            .last()
+            .is_some_and(|group| !group.stages.is_empty() && group.from == out.acts.len())
+    }
+
+    fn end(&mut self, end: End, out: &mut Line) {
+        let Some(group) = self.0.last_mut() else {
+            return;
+        };
+        let to = out.acts.len();
+        group.stages.push(group.from..to);
+        group.from = to;
+        if end == End::Pipe {
+            return;
+        }
+        let stages = std::mem::take(&mut group.stages);
+        if stages.len() > 1 {
+            out.pipelines.push(Pipeline {
+                stages,
+                captured: out.captured,
+            });
+        }
+    }
 }
 
 /// Splits `line` into simple commands across `;`, `&&`, `||`, `|`, `&`,
@@ -351,14 +499,20 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
     .scan(0, false);
     let mut places = Vec::new();
     let mut outer = Vec::new();
+    let mut pipes = Pipes(Vec::new());
+    pipes.open(true, out);
     for token in tokens {
         let (segment, end) = match token {
-            Token::Open => {
+            Token::Open(paren) => {
+                out.captured += usize::from(paren == Paren::Substitution);
+                pipes.open(true, out);
                 let inner = walk.subshell();
                 outer.push(std::mem::replace(walk, inner));
                 continue;
             }
-            Token::Close => {
+            Token::Close(paren) => {
+                pipes.close_paren(out);
+                out.captured -= usize::from(paren == Paren::Substitution);
                 if let Some(shell) = outer.pop() {
                     *walk = shell;
                     walk.after_subshell();
@@ -368,6 +522,9 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
             Token::Command(segment, end) => (segment, end),
         };
         if segment.trim().is_empty() {
+            if end != End::Seq || !pipes.continues(out) {
+                pipes.end(end, out);
+            }
             if end != End::Seq || !walk.continues() {
                 walk.finish(end);
             }
@@ -377,6 +534,7 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
             Some(words) => {
                 let (words, mut io) = split_redirections(words, &bodies);
                 io.subs = subs.clone();
+                pipes.keywords(&words, out);
                 walk.begin(&words, end);
                 add(&mut places, &unwrap(words, &io, depth, walk, out));
                 let text = segment.trim();
@@ -398,7 +556,9 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
                 add(&mut places, &walk.here());
             }
         }
+        pipes.end(end, out);
     }
+    pipes.close_paren(out);
     places
 }
 
@@ -475,9 +635,9 @@ impl Scanner<'_> {
                     self.skipped.push((start, at));
                 }
                 '(' if current.trim().is_empty() => {
-                    self.tokens.push(Token::Open);
+                    self.tokens.push(Token::Open(Paren::Subshell));
                     at = self.scan(at + 1, true);
-                    self.tokens.push(Token::Close);
+                    self.tokens.push(Token::Close(Paren::Subshell));
                 }
                 ')' if in_paren => {
                     self.tokens.push(Token::Command(current, End::Seq));
@@ -569,9 +729,9 @@ impl Scanner<'_> {
             subs: self.subs,
             skipped: Vec::new(),
         };
-        inner.tokens.push(Token::Open);
+        inner.tokens.push(Token::Open(Paren::Substitution));
         inner.scan(0, false);
-        inner.tokens.push(Token::Close);
+        inner.tokens.push(Token::Close(Paren::Substitution));
         let source = format!("`{}`", inner.source(0, body.len()));
         self.mark(source, current);
         end + 1
@@ -580,9 +740,9 @@ impl Scanner<'_> {
     /// Scans the `$(`, `<(` or `>(` substitution at `start`, marks it in
     /// `current` and returns the index past its `)`.
     fn substitution(&mut self, start: usize, current: &mut String) -> usize {
-        self.tokens.push(Token::Open);
+        self.tokens.push(Token::Open(Paren::Substitution));
         let end = self.scan(start + 2, true);
-        self.tokens.push(Token::Close);
+        self.tokens.push(Token::Close(Paren::Substitution));
         let source = self.source(start, end);
         self.mark(source, current);
         end
