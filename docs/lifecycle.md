@@ -87,7 +87,7 @@ A line that starts with `WEAKER:` says that the new rule misses the old bad exam
 
 Until a person accepts, the old rule stays on. [Who can accept](proposals.md#who-can-accept) is the same as for any draft. On acceptance the new rule turns on first, then the old one gets `status = "retired"` and `retired_reason = "replaced by local/never-run-npm-install-2"`.
 
-- Only an active project or local rule can be replaced. A source rule or shipped example exits 2, as in [retire](#retire).
+- Only an active project or local rule can be replaced, or, with `--everywhere`, an active rule for every directory. A source rule or shipped example exits 2, as in [retire](#retire).
 - Without `--id`, a name that is taken gets `-2`, `-3` and so on.
 - The new rule covers what the old one covered: with `--everywhere`, name a rule `everywhere/<id>`; without it, a rule of this repository.
 - Nothing carries over from the old rule: repeat its examples, and add keys you wrote by hand, such as `checkout`, to the new `rule.toml` and run `oncebitten replay local/<id>` before you accept it. Exceptions name the old id; add them again for the new one.
