@@ -41,6 +41,8 @@ const EXAMPLE_TOOL: &str = "Bash";
 const EXTENSIONS: [&str; 5] = ["py", "rs", "js", "ts", "tsx"];
 /// Languages with one syntax where a pattern reads the same.
 const FAMILY: [&str; 3] = ["javascript", "typescript", "tsx"];
+/// What the grammars name a call.
+const CALLS: [&str; 2] = ["call", "call_expression"];
 const ID_WORDS: usize = 6;
 const MISSES_BAD: &str =
     "the rule does not find the bad example; correct the pattern or the example";
@@ -814,6 +816,50 @@ fn siblings(request: &Request, language: &str, patterns: &[String]) -> Vec<&'sta
     };
     let others = FAMILY.into_iter().filter(|name| *name != own);
     others.filter(same).collect()
+}
+
+/// The pattern for the one call that `bad` makes, `fixed` does not and the
+/// sentence names; else an error that shows one.
+pub fn pattern_from(language: &str, sentence: &str, bad: &str, fixed: &str) -> Result<String> {
+    extension(language)?;
+    let lang: SupportLang = language.parse().map_err(anyhow::Error::msg)?;
+    let allowed = calls(lang, fixed);
+    let mut found = calls(lang, bad);
+    found.retain(|name| !allowed.contains(name));
+    if let [name] = found.as_slice() {
+        if pattern_advice::named_in(name, sentence).is_some() {
+            return Ok(format!("{name}($$$ARGS)"));
+        }
+    }
+    let shown = match found.first() {
+        Some(name) => format!("{name}($$$ARGS)"),
+        None => bad.trim().to_owned(),
+    };
+    let any = found.first().and_then(|name| name.rsplit_once('.'));
+    let any = any.map_or(String::new(), |(_, method)| {
+        format!(", or --pattern '$X.{method}($$$ARGS)' for `{method}` on anything")
+    });
+    bail!(
+        "give --pattern: the examples and the sentence do not say which part is the mistake. Such as --pattern '{shown}'{any}"
+    )
+}
+
+/// The plain or dotted names that `code` calls, each once.
+fn calls(lang: SupportLang, code: &str) -> Vec<String> {
+    let root = lang.ast_grep(code);
+    let mut names: Vec<String> = Vec::new();
+    for node in root.root().dfs() {
+        if !CALLS.contains(&&*node.kind()) {
+            continue;
+        }
+        let Some(name) = node.field("function").map(|name| name.text().into_owned()) else {
+            continue;
+        };
+        if pattern_advice::named_in(&name, &name).is_some() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The kinds of `node` and all below it, in order.

@@ -22,6 +22,8 @@ the hook refuses: oncebitten local/never-use-git-push-force: Never use git push 
 - A rule stops the forms it matches, and the draft lists them before you say yes. From 0.11.0 the rule above also stops `git push -f`, `git push origin +main` and [other forms that do the same](#your-first-rule). It misses a git alias for the push and a script that pushes. 0.10.0 lets `git push -f` through.
 - It is pre-alpha: commands and file formats can still change. Blocking was tried with real runs of Claude Code, Codex and opencode. For Cursor, Copilot and pi it [follows their documentation](docs/steer.md#hosts).
 
+**Do you need it?** [Two built-in ways](#compared-with-claude-codes-own-settings) are enough for many people.
+
 Website: https://oncebitten.dev/ · Docs: https://oncebitten.dev/docs/
 
 ## Install
@@ -83,6 +85,33 @@ The rule works on your machine. To share it, see [docs/proposals.md](docs/propos
 | `oncebitten doctor` | checks the installation and changes nothing |
 
 [All commands](docs/index.md#commands). To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall).
+
+## Compared with Claude Code's own settings
+
+| | A line in `CLAUDE.md` | `permissions.deny` | An oncebitten rule |
+|---|---|---|---|
+| To set up | one sentence | one line of JSON | an install, then a sentence and your yes |
+| What it does | Claude reads it as [context, not enforced configuration](https://code.claude.com/docs/en/memory) | refuses a command whose text matches | refuses the forms the draft lists |
+| Tells Claude what to do instead | yes | no | yes |
+| Checks code at `git push` | no | no | yes |
+| Works in | Claude Code | Claude Code | Claude Code, Codex, Cursor, Copilot, opencode, pi |
+
+With `"deny": ["Bash(git push --force *)"]`, Claude Code 2.1.353 refused the first two of these. The rule did not match the other four, so Claude Code asked for approval, as it does for any command that no rule names. The oncebitten rule at the top of this page, drafted with 0.11.0, matches all six:
+
+```text
+git push --force origin main
+cd . && git push --force origin main
+git -C . push --force origin main
+bash -c 'git push --force origin main'
+git push origin main --force
+git push -f origin main
+```
+
+More deny lines cover more forms. Claude Code's documentation says [what such a rule does not match](https://code.claude.com/docs/en/permissions#bash-rule-limits).
+
+- **`CLAUDE.md` is enough** for a preference, where a slip now and then costs little. Start there.
+- **`permissions.deny` is enough** when you use only Claude Code, approve its commands yourself, and want one or two commands gone. It needs no other program.
+- **oncebitten is worth the install** when Claude breaks a written rule again, when one slip is expensive and nobody watches each command, when you use several agents, or when the rule is about code.
 
 ## Code rules
 

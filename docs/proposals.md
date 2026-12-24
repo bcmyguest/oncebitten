@@ -28,7 +28,7 @@ oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
 | `--id <name>` | The rule's name. Default: the first words of the sentence |
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
-| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake |
+| `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake. From 0.12.0 you can leave it out when the sentence names the one call that `--bad` makes and `--fixed` does not: `eval` gives `eval($$$ARGS)`, and the output shows it. Otherwise the error shows a pattern to start from |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |

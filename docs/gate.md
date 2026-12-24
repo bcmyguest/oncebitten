@@ -13,6 +13,8 @@ The pre-push stage runs from a git hook that `oncebitten setup` writes, or throu
 
 `oncebitten setup` writes `.git/hooks/pre-push` on this machine only. Where prek or pre-commit already owns that file, the script goes to `.git/hooks/pre-push.legacy`: both runners run it before their own hooks, with git's arguments and input, and refuse the push when it does (tried with prek 0.5.0 and pre-commit 4.6.0).
 
+When no copy of `oncebitten` is left, the script refuses the push and prints the command that deletes it. From 0.12.0, a script that somebody edited lets the push through instead, with one line that says nothing checked it.
+
 For everybody who clones the repository, `oncebitten setup --share` adds the hook to `.pre-commit-config.yaml` and installs the pre-push hook type. By hand:
 
 ```yaml

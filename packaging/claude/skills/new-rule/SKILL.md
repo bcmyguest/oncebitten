@@ -30,7 +30,7 @@ oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
   --changed 'src/api/**' --needs CHANGELOG.md
 ```
 
-- `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. Repeat `--pattern` for each form of the same mistake; when patterns are not enough, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`.
+- `--pattern` is an ast-grep pattern: `$X` matches one node, `$$$ARGS` any number. Repeat `--pattern` for each form of the same mistake; when patterns are not enough, write an ast-grep rule file and pass `--check <file>`. A pattern is one whole statement or expression, not a part such as `except:`. Give one: without it (from 0.12.0) the draft takes the call that the sentence names, `name($$$ARGS)`, or refuses.
 - `--paths <glob>` and `--ignore <glob>` say where a code rule looks, such as `--paths 'lib/**'`.
 - When the output says `NOT caught`, run the command it prints: it drafts the rule with both forms. It may also name imports the pattern misses, `.js` or `.ts` files the rule does not cover, and a ruff or ESLint setting that covers the rule. Show these; the user chooses. `oncebitten proposals linter <id>`, when the output prints it, writes that setting after the user's yes.
 - `--regex` sees each simple command of a line, with wrappers such as `sudo`, `env` and `bash -c` also peeled off. Without it the regex comes from `--bad`: its program, subcommand and first flag, and from 0.11.0 the forms known to do the same, such as `npm i` for `npm install` and `-f` or `+ref` for `git push --force`.

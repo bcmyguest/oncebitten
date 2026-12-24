@@ -325,8 +325,8 @@ enum DraftRule {
         /// python, rust, javascript, typescript or tsx
         #[arg(long)]
         lang: String,
-        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`; repeatable, and any of them is the mistake
-        #[arg(long, required_unless_present = "check", conflicts_with = "check")]
+        /// ast-grep pattern of the mistake, such as `eval($$$ARGS)`; repeatable, and any of them is the mistake (default: the call in the bad example that the sentence names)
+        #[arg(long, conflicts_with = "check")]
         pattern: Vec<String>,
         /// A full ast-grep rule file, when one pattern is not enough
         #[arg(long)]
@@ -1140,15 +1140,30 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             check: None,
             paths,
             ignore,
-        } => (
-            examples,
-            Look::Pattern {
-                language: lang,
-                patterns: pattern,
-                paths,
-                ignores: ignore,
-            },
-        ),
+        } => {
+            let patterns = match pattern.is_empty() {
+                true => {
+                    let found = drafting::pattern_from(
+                        &lang,
+                        &examples.sentence,
+                        &examples.bad,
+                        &examples.fixed,
+                    )?;
+                    println!("pattern: {found} (from your bad example)");
+                    vec![found]
+                }
+                false => pattern,
+            };
+            (
+                examples,
+                Look::Pattern {
+                    language: lang,
+                    patterns,
+                    paths,
+                    ignores: ignore,
+                },
+            )
+        }
         DraftRule::Code {
             examples,
             lang,
@@ -3323,7 +3338,9 @@ fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
                 // A config removed under a hook that stayed would refuse every push.
                 if matches!(
                     step,
-                    setup::remove::Step::Push { .. } | setup::remove::Step::Registered { .. }
+                    setup::remove::Step::Push { .. }
+                        | setup::remove::Step::Lines { .. }
+                        | setup::remove::Step::Registered { .. }
                 ) {
                     return Ok(1);
                 }
