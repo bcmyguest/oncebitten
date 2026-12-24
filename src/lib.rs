@@ -5,6 +5,7 @@ pub mod baseline;
 pub mod capture;
 pub mod check;
 pub mod checker;
+pub mod commit;
 pub mod config;
 pub mod corrections;
 pub mod delivery;

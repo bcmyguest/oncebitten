@@ -58,6 +58,12 @@ fn inputs(repo: &Repo) -> Inputs {
     }
 }
 
+/// A push is judged by the rules its commit holds.
+fn amend(repo: &Repo) {
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "--amend", "--no-edit"]);
+}
+
 fn push(repo: &Repo, format: &str) -> std::process::Output {
     let args = ["gate", "pre-push", "--base", "HEAD~1", "--format", format];
     repo.run(&args, &[])
@@ -84,6 +90,7 @@ fn a_warn_rule_prints_its_finding_and_passes_until_it_is_promoted() {
     let rule = load_rule(file.parent().unwrap()).unwrap();
     assert_eq!(rule.mode, Mode::Block);
     assert_eq!(proof::validity(&rule), Validity::Valid);
+    amend(&repo);
     let output = push(&repo, "text");
     assert_eq!(code(&output), 1, "{}", both(&output));
     assert!(
@@ -115,6 +122,7 @@ fn a_warn_rule_that_could_not_run_does_not_fail_the_push() {
     let repo = repo();
     let body = "description = \"d\"\nmode = \"warn\"\nstatus = \"active\"\nengine = \"native\"\ncommand = [\"no-such-tool-here\"]\n";
     repo.add_rule("lint", &format!("id = \"lint\"\n{body}"));
+    amend(&repo);
     let output = push(&repo, "text");
     assert_eq!(code(&output), 0, "{}", both(&output));
     assert!(
