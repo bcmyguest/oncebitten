@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::registry::EVERYWHERE_SOURCE;
 use crate::rule::is_kebab_case;
 use crate::signal::DEFAULT_CORRECTION_LEXICON;
 
@@ -532,6 +533,9 @@ impl Config {
             }
             if source.name == "local" {
                 bail!("rules.sources: source name `local` is reserved for the local rule layer");
+            }
+            if source.name == EVERYWHERE_SOURCE {
+                bail!("rules.sources: source name `{EVERYWHERE_SOURCE}` is reserved for a person's own rules");
             }
             if !names.insert(source.name.as_str()) {
                 bail!("rules.sources: duplicate source name `{}`", source.name);

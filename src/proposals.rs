@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
+use crate::baseline::LOCAL_PREFIX;
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
 use crate::doctor;
 use crate::duplicates::{first_match, Candidate, Mark};
@@ -12,9 +13,10 @@ use crate::hits;
 use crate::hooks;
 use crate::pipes::Pipe;
 use crate::proof::{self, Replayed, Validity};
+use crate::registry::EVERYWHERE_PREFIX;
 use crate::replay::Verdict;
 use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
-use crate::rules::{self, Failure};
+use crate::rules::{self, Failure, Home};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
@@ -24,7 +26,6 @@ use crate::triage::prompt::{classes_block, context_block, KnownClass};
 use crate::triage::verdict::Answer;
 
 pub const LIST_HINT: &str = "oncebitten proposals list";
-const DRAFT_RULES: [&str; 2] = [".oncebitten", "rules.local"];
 const PROPOSED_LINE: &str = "status = \"proposed\"";
 const ACTIVE_LINE: &str = "status = \"active\"";
 const DENY_ACTION: &str = "action = \"deny\"";
@@ -280,7 +281,7 @@ pub fn record(
     prove: &dyn Fn(&Rule) -> Replayed,
     ts: i64,
 ) -> Result<Recorded> {
-    record_answer(store, inputs, cluster, answer, prove, ts, false)
+    record_answer(store, inputs, cluster, answer, prove, ts, Queue::Once)
 }
 
 /// `record` for a triage the user ran by hand: a cluster queued only as a
@@ -294,7 +295,26 @@ pub fn record_upgrading(
     prove: &dyn Fn(&Rule) -> Replayed,
     ts: i64,
 ) -> Result<Recorded> {
-    record_answer(store, inputs, cluster, answer, prove, ts, true)
+    record_answer(store, inputs, cluster, answer, prove, ts, Queue::Upgrading)
+}
+
+/// `record` for a rule that applies everywhere: its draft lands in the person's config folder.
+pub(crate) fn record_everywhere(
+    store: &Store,
+    inputs: &Inputs,
+    cluster: &Cluster,
+    answer: &Answer,
+    prove: &dyn Fn(&Rule) -> Replayed,
+    ts: i64,
+) -> Result<Recorded> {
+    record_answer(store, inputs, cluster, answer, prove, ts, Queue::Everywhere)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Queue {
+    Once,
+    Upgrading,
+    Everywhere,
 }
 
 fn record_answer(
@@ -304,7 +324,7 @@ fn record_answer(
     answer: &Answer,
     prove: &dyn Fn(&Rule) -> Replayed,
     ts: i64,
-    upgrade: bool,
+    queue: Queue,
 ) -> Result<Recorded> {
     if cluster.rejection.is_some() {
         return Ok(Recorded::Rejected);
@@ -312,7 +332,9 @@ fn record_answer(
     let replaces = match store.proposal(&cluster.id)? {
         None => false,
         Some(queued)
-            if upgrade && queued.kind == Kind::Finding && queued.state == State::Waiting =>
+            if queue == Queue::Upgrading
+                && queued.kind == Kind::Finding
+                && queued.state == State::Waiting =>
         {
             if answer.draft.is_none() {
                 return Ok(Recorded::FindingKept);
@@ -321,11 +343,11 @@ fn record_answer(
         }
         Some(_) => return Ok(Recorded::AlreadyQueued),
     };
-    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let home = Home::of_draft(inputs, queue == Queue::Everywhere)?;
     let row = ProposalRow {
         cluster: cluster.id.clone(),
         ts,
-        repo: repo_key(&repo),
+        repo: home_key(&home),
         kind: Kind::Finding,
         state: State::Waiting,
         rule: None,
@@ -363,7 +385,7 @@ fn record_answer(
         && steered.prompt.is_none()
         && cluster.class != signal::SUGGESTION
     {
-        steer_fixtures(store, &repo, cluster, &mut steered)?;
+        steer_fixtures(store, home.path(), cluster, &mut steered)?;
     }
     // A rule learned from a session has no track record, so it starts as a warning.
     if steered.mode == Mode::Block
@@ -373,13 +395,22 @@ fn record_answer(
         steered.mode = Mode::Warn;
     }
     let draft = &steered;
-    let existing = load_rules(inputs).context("the current rules do not load")?;
+    let existing = home
+        .load(inputs)
+        .map_err(failure_error)
+        .context("the current rules do not load")?;
     if existing.iter().any(|resolved| resolved.rule.id == draft.id) {
         bail!("a rule named `{}` already exists", draft.id);
     }
-    rules::ensure_local_ignored(&repo)?;
-    let dir = draft.write(&DRAFT_RULES.iter().fold(repo, |dir, part| dir.join(part)))?;
-    let queued = queue_written(store, inputs, draft, &dir, row, prove, replaces);
+    if let Home::Repo(repo) = &home {
+        rules::ensure_local_ignored(repo)?;
+    }
+    let dir = draft.write(&home.rules_dir())?;
+    let queued = home
+        .load(inputs)
+        .map_err(failure_error)
+        .with_context(|| format!("proposal `{}` breaks the rule set", draft.id))
+        .and_then(|_| queue_written(store, inputs, draft, &dir, row, prove, replaces));
     if !matches!(queued, Ok(Recorded::Proposed { .. })) {
         let _ = std::fs::remove_dir_all(&dir);
     } else {
@@ -442,13 +473,10 @@ fn same_evidence(store: &Store, cluster: &Cluster) -> Result<Option<Mark>> {
 /// and past rejection reasons. Both lists are bounded by `context_block`. A rule
 /// that fails to load is left out, so a broken rule never blocks triage.
 pub fn triage_context(store: &Store, inputs: &Inputs) -> Result<String> {
-    let rules: Vec<(String, String)> = match rules::load_skipping_broken(inputs) {
-        Ok((resolved, _)) => resolved
-            .into_iter()
-            .map(|entry| (entry.id, entry.rule.description))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let rules: Vec<(String, String)> = rules::known_here(inputs)
+        .into_iter()
+        .map(|entry| (entry.id, entry.rule.description))
+        .collect();
     let rejections: Vec<String> = store
         .rejections()?
         .into_iter()
@@ -563,9 +591,6 @@ fn queue_written(
     prove: &dyn Fn(&Rule) -> Replayed,
     replaces: bool,
 ) -> Result<Recorded> {
-    if let Err(error) = load_rules(inputs) {
-        return Err(error.context(format!("proposal `{}` breaks the rule set", draft.id)));
-    }
     let rule = rule::load_rule(dir)?;
     let (proven, note) = proven(&rule, &prove(&rule));
     row.kind = Kind::Proposal;
@@ -590,16 +615,17 @@ fn queue_written(
 
 /// The one next step for a draft without a proof that counts here.
 pub fn proof_fix(rule: &Rule, dir: &Path, runtime: Runtime) -> String {
-    let in_local = dir
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|name| name == DRAFT_RULES[1]);
+    let folder = |up: usize| dir.ancestors().nth(up).and_then(Path::file_name);
     // `replay` looks rules up by qualified id.
-    let replay = if in_local {
-        format!("oncebitten replay local/{}", rule.id)
-    } else {
-        format!("oncebitten replay {}", rule.id)
+    let layer = match (
+        folder(2).and_then(|n| n.to_str()),
+        folder(1).and_then(|n| n.to_str()),
+    ) {
+        (_, Some("rules.local")) => LOCAL_PREFIX,
+        (Some("oncebitten"), Some("rules")) => EVERYWHERE_PREFIX,
+        _ => "",
     };
+    let replay = format!("oncebitten replay {layer}{}", rule.id);
     let sandboxed = runtime == Runtime::Openshell && !matches!(rule.check, Check::Steer(_));
     if sandboxed && !doctor::openshell_on_path() {
         return format!(
@@ -813,24 +839,41 @@ pub fn queued_in(key: &str, repo: &Path) -> bool {
 /// The rule proposals waiting for a person in `repo`, oldest first. Findings and
 /// held drafts do not count.
 pub fn waiting(store: &Store, repo: &Path) -> Result<Vec<ProposalRow>> {
+    waiting_where(store, |row| queued_in(&row.repo, repo))
+}
+
+fn waiting_where(store: &Store, here: impl Fn(&ProposalRow) -> bool) -> Result<Vec<ProposalRow>> {
     let mut out = Vec::new();
     for row in store.proposals()? {
         let waits = row.kind == Kind::Proposal && row.state == State::Waiting;
-        if waits && queued_in(&row.repo, repo) && held::reason(store, &row)?.is_none() {
+        if waits && here(&row) && held::reason(store, &row)?.is_none() {
             out.push(row);
         }
     }
     Ok(out)
 }
 
-/// `waiting` for the repository holding `inputs.cwd`. Empty outside a
-/// repository and when no store exists yet; it never creates one.
+/// Whether `row` drafts a rule that applies everywhere.
+pub fn is_everywhere(row: &ProposalRow, inputs: &Inputs) -> bool {
+    let dir = row.dir.as_deref();
+    dir.is_some_and(|dir| rules::is_everywhere(&inputs.vars, dir))
+}
+
+/// `waiting` for the repository holding `inputs.cwd`, if any, and for the rules
+/// that would apply everywhere. Empty when no store exists yet; it never creates one.
 pub fn waiting_here(inputs: &Inputs) -> Result<Vec<ProposalRow>> {
     let path = crate::store::events_db_path_for(&inputs.vars, config::Platform::current())?;
-    let Some(repo) = config::repo_root(&inputs.cwd).filter(|_| path.is_file()) else {
+    if !path.is_file() {
         return Ok(Vec::new());
+    }
+    let repo = config::repo_root(&inputs.cwd);
+    let here = |row: &ProposalRow| {
+        repo.as_deref()
+            .is_some_and(|repo| queued_in(&row.repo, repo))
     };
-    waiting(&Store::open(&path)?, &repo)
+    waiting_where(&Store::open(&path)?, |row| {
+        here(row) || is_everywhere(row, inputs)
+    })
 }
 
 /// The non-blocking line the gate prints when proposals wait in `repo`.
@@ -853,6 +896,15 @@ pub fn repo_key(repo: &Path) -> String {
         .unwrap_or_else(|_| repo.to_path_buf())
         .to_string_lossy()
         .into_owned()
+}
+
+/// The key a drafted rule is queued under.
+pub(crate) fn home_key(home: &Home) -> String {
+    match home {
+        Home::Repo(repo) => repo_key(repo),
+        // The folder may not exist yet, so its key is the path as it is written.
+        Home::Everywhere(dir) => dir.to_string_lossy().into_owned(),
+    }
 }
 
 pub fn find(store: &Store, id: &str) -> Result<ProposalRow> {

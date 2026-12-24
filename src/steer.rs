@@ -667,8 +667,14 @@ fn stop(inputs: &Inputs, session: Option<&str>, continued: bool) -> Result<Optio
 
 fn session_start(inputs: &Inputs) -> Result<Option<String>> {
     let mut output = Map::new();
-    if let Some(problem) = load_problem(inputs) {
-        output.insert("systemMessage".into(), json!(problem));
+    let (_, broken) = rules::everywhere(&inputs.vars);
+    let skipped = format!("skipped {} rule(s) that apply everywhere", broken.len());
+    let problems: Vec<String> = [problem_line(&skipped, &broken), load_problem(inputs)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !problems.is_empty() {
+        output.insert("systemMessage".into(), json!(problems.join("\n")));
     }
     match proposals::waiting_here(inputs) {
         Ok(waiting) if waiting.is_empty() => {}
@@ -691,13 +697,21 @@ fn load_problem(inputs: &Inputs) -> Option<String> {
     config::repo_root(&inputs.cwd)?;
     let (state, errors) = match rules::load_skipping_broken(inputs) {
         Ok((_, skipped)) if skipped.is_empty() => return None,
-        Ok((_, skipped)) => (format!("skipped {} rule(s)", skipped.len()), skipped),
+        Ok((_, skipped)) => (
+            format!("skipped {} rule(s) or source(s)", skipped.len()),
+            skipped,
+        ),
         Err(Failure::Invalid(errors)) => ("no rule runs".to_owned(), errors),
         Err(Failure::CouldNotRun(error)) => ("no rule runs".to_owned(), vec![error]),
     };
+    problem_line(&format!("{state} in this repository"), &errors)
+}
+
+/// What is wrong, with the first of `errors`; `None` when there is none.
+fn problem_line(what: &str, errors: &[anyhow::Error]) -> Option<String> {
     let first = format!("{:#}", errors.first()?);
     Some(format!(
-        "oncebitten {}: {state} in this repository: {}. Run `oncebitten doctor`.",
+        "oncebitten {}: {what}: {}. Run `oncebitten doctor`.",
         env!("CARGO_PKG_VERSION"),
         first
             .lines()
@@ -731,11 +745,28 @@ fn at_cwd(inputs: &Inputs, cwd: Option<&str>) -> Inputs {
     inputs
 }
 
+/// The rules that apply everywhere hold whatever is wrong with the repository's.
 fn load(inputs: &Inputs) -> Result<Vec<Resolved>> {
+    let (mut rules, skipped) = rules::everywhere(&inputs.vars);
+    for error in skipped {
+        eprintln!("oncebitten steer: skipped: {error:#}");
+    }
+    if config::repo_root(&inputs.cwd).is_none() {
+        return Ok(rules);
+    }
+    match load_repo(inputs) {
+        Ok(own) => rules.extend(own),
+        Err(error) if rules.is_empty() => return Err(error),
+        Err(error) => eprintln!("oncebitten steer: no rule of this repository runs: {error:#}"),
+    }
+    Ok(rules)
+}
+
+fn load_repo(inputs: &Inputs) -> Result<Vec<Resolved>> {
     match rules::load_skipping_broken(inputs) {
         Ok((rules, skipped)) => {
             for error in skipped {
-                eprintln!("oncebitten steer: skipped rule: {error:#}");
+                eprintln!("oncebitten steer: skipped: {error:#}");
             }
             Ok(rules)
         }

@@ -238,13 +238,13 @@ When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Clau
 
 ## Session-start notice
 
-On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`. When any wait, it prints:
+On `SessionStart` the hook looks for rule proposals (kind `proposal`, state `waiting`) queued for the repository of the payload's `cwd`, or, from 0.12.0, for [every directory](rules.md#rules-for-every-directory). When any wait, it prints:
 
 ```json
 {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "oncebitten: 2 rule suggestion(s) wait for review in this repository. Tell the user, show each with `oncebitten proposals show <id>`, and ask whether to accept or reject it; apply the answer with `oncebitten proposals accept <id>` or `oncebitten proposals reject <id> --reason <text>`. Only the user can turn a rule on: accept makes the host ask them, or names the command for their own terminal. Ids: <id>, <id>"}}
 ```
 
-When a rule or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
+When a rule, a source or an example id was skipped, or no rule can run, the hook adds one line under `systemMessage`, which Claude Code and Codex show to the user:
 
 ```json
 {"systemMessage": "oncebitten 0.8.3: no rule runs in this repository: parsing <path>/.oncebitten/config.toml: TOML parse error at line 1, column 7. Run `oncebitten doctor`."}

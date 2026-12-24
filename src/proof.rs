@@ -194,14 +194,16 @@ pub fn validity_under(rule: &Rule, runtime: Runtime) -> Validity {
     }
 }
 
-/// The project and local rules `replay --stale` runs: active or proposed,
+/// The rules `replay --stale` runs, those of a source or an example aside: active or proposed,
 /// needing a proof, whose proof is missing, stale or not accepted.
 pub fn needing_replay(rules: &[Resolved], runtime: Runtime) -> Vec<&Resolved> {
     rules
         .iter()
         .filter(|resolved| {
-            matches!(resolved.layer, Layer::Project | Layer::Local)
-                && matches!(resolved.rule.status, Status::Active | Status::Proposed)
+            matches!(
+                resolved.layer,
+                Layer::Project | Layer::Local | Layer::Everywhere
+            ) && matches!(resolved.rule.status, Status::Active | Status::Proposed)
                 && !matches!(
                     resolved.rule.check,
                     Check::Native { .. } | Check::Judge { .. }
