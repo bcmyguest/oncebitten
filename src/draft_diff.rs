@@ -126,7 +126,10 @@ fn tracked(inputs: &Inputs, repo: &Path) -> Vec<String> {
 
 /// `given` as a glob from the repository root; a path that exists stands for itself.
 fn glob(repo: &Path, given: &str) -> Result<String> {
-    let glob = drafting::repo_glob(repo, given);
+    let mut glob = drafting::repo_glob(repo, given);
+    if glob.ends_with('/') {
+        glob.push_str("**");
+    }
     if glob.starts_with('/') || glob.contains(':') || glob.split('/').any(|part| part == "..") {
         bail!("`{given}`: give the path from the repository root, such as `src/api/**`");
     }

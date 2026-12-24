@@ -49,10 +49,10 @@ const STATED_RULE: &str = concat!(
     r"(?i)(?:",
     r"(?:^|[.!?;:\n]\s*)(?:please\s+)?(?:never|always|from now on|going forward)\s+(?P<next>\w+)",
     r"|(?:^|[.!?;\n]\s*)(?:no,?\s+)?(?:please\s+)?(?:don['\x{2019}]?t use|do not use|stop using)\s+(?P<named>\S+)",
-    r"|(?:^|[.!?;\n]\s*)(?P<pair>changing|changes to|(?:any|every|each) change to)\b",
+    r"|(?:^|[.!?;\n]\s*)(?:(?P<pair>changing|changes to|(?:any|every|each) change to)\b",
+    r"|(?P<when>when(?:ever)?|if|every time)\s(?:[^.!?;\n]|\.\w)*?\bchang(?:e|es|ed|ing)\b)",
     r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b",
-    r"|(?:^|[.!?;\n]\s*)(?P<when>when(?:ever)?|if|every time)\s(?:[^.!?;\n]|\.\w)*?\bchang(?:e|es|ed|ing)\b",
-    r"(?:[^.!?;\n]|\.\w)*?\b(?:needs?|requires?|must)\b(?:[^.!?;\n]|\.\w)*?\b(?:chang|updat|edit|entry|line)",
+    r"(?:[^.!?;\n]|\.\w)*?(?:\b(?:chang|updat|edit|entry|line|tests?\b|docs?\b|migration)|changelog)",
     r")"
 );
 /// Text in quotation marks or backticks: somebody else's words, or a name.
