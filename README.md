@@ -60,7 +60,7 @@ local/no-utcnow: mistake.py:3: Never use datetime.utcnow(), use datetime.now(UTC
 error: failed to push some refs
 ```
 
-The hit that was already there does not block you. To write a rule without an agent, see [docs/proposals.md](docs/proposals.md#write-a-rule-yourself).
+The hit that was already there does not block you, wherever you move it in its file. A second one like it in the same file does, and so does the old one after you rename the file, until you run `oncebitten baseline update`. To write a rule without an agent, see [docs/proposals.md](docs/proposals.md#write-a-rule-yourself).
 
 ## What a rule needs before you can accept it
 

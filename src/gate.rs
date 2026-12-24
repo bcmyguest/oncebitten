@@ -3,7 +3,7 @@
 //! requires replay proofs (for active steer rules too), and lets baselined
 //! violations through. `pr` judges with the base commit's rules (`base.rs`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
@@ -17,6 +17,7 @@ use crate::engine::judge::{self, Judged};
 use crate::engine::Outcome;
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
+use crate::known::{self, Past, WrittenAt};
 use crate::needs;
 use crate::precision;
 use crate::proof::{self, Validity};
@@ -161,6 +162,7 @@ pub fn run_with_forge(
         })
         .collect();
     let mut changes = Vec::new();
+    let mut renames = BTreeMap::new();
     let mut notices = Vec::new();
     if let (Some(judged_by), Range::Diff { from, to }) = (&judged_by, &range) {
         if !judged_by.set_up {
@@ -168,7 +170,7 @@ pub fn run_with_forge(
         }
         changes = base::changes(inputs, &repo, from, to).map_err(Failure::CouldNotRun)?;
         notices.extend(base::edited_programs(&gated, &paths));
-        base::follow_renames(inputs, &repo, from, to, &mut baseline)
+        renames = base::follow_renames(inputs, &repo, from, to, &mut baseline)
             .map_err(Failure::CouldNotRun)?;
     }
     let mut warnings: Vec<String> = baseline::ignored(&baseline)
@@ -220,7 +222,20 @@ pub fn run_with_forge(
             &mut warnings,
         );
     }
-    let (checked, known) = apply_baseline(checked, &gated, &repo, &baseline);
+    let past = Past {
+        vars: &inputs.vars,
+        repo: &repo,
+        from: match &range {
+            Range::Diff { from, .. } => Some(from.clone()),
+            Range::AllTracked => None,
+        },
+        remotes: stage == Stage::PrePush && base.is_none(),
+        own_baseline: judged_by.is_some(),
+        renames,
+        on_disk: true,
+        written_at: WrittenAt::default(),
+    };
+    let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
     let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
     let excepted = excepted + waived;
     let expired = exceptions
@@ -408,11 +423,7 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
         match item.outcome {
             Outcome::Clean => {}
             Outcome::Fired(findings) => {
-                baseline
-                    .entries
-                    .extend(findings.iter().filter_map(|finding| {
-                        baseline::entry(&item.id, checks[item.id.as_str()], &repo, finding)
-                    }))
+                baseline.record(&item.id, checks[item.id.as_str()], &repo, &findings)
             }
             Outcome::CouldNotRun(reason) => {
                 return Err(Failure::CouldNotRun(anyhow!(
@@ -647,12 +658,14 @@ fn range_paths(inputs: &Inputs, repo: &Path, range: &Range) -> Result<Vec<String
     }
 }
 
-/// Removes the findings `baseline` lists. Returns the remaining outcomes and how many it matched.
+/// Removes the findings `baseline` covers, given what the files held in the
+/// `past`. Returns the remaining outcomes and how many findings it removed.
 pub fn apply_baseline(
     checked: Vec<Checked>,
     gated: &[&Resolved],
-    repo: &Path,
     baseline: &Baseline,
+    past: &Past,
+    warnings: &mut Vec<String>,
 ) -> (Vec<Checked>, usize) {
     let checks: HashMap<&str, &Check> = gated
         .iter()
@@ -662,18 +675,14 @@ pub fn apply_baseline(
     let checked = checked
         .into_iter()
         .map(|item| {
-            let Outcome::Fired(findings) = item.outcome else {
+            let (Outcome::Fired(findings), Check::AstGrep { file }) =
+                (&item.outcome, checks[item.id.as_str()])
+            else {
                 return item;
             };
-            let check = checks[item.id.as_str()];
             let total = findings.len();
-            let new: Vec<_> = findings
-                .into_iter()
-                .filter(|finding| {
-                    baseline::entry(&item.id, check, repo, finding)
-                        .is_none_or(|entry| !baseline.contains(&entry))
-                })
-                .collect();
+            let new =
+                known::new_findings(&item.id, file, findings.clone(), baseline, past, warnings);
             known += total - new.len();
             Checked {
                 outcome: if new.is_empty() {
