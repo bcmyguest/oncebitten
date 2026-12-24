@@ -430,6 +430,241 @@ fn a_code_rule_refuses_the_next_push_after_a_yes() {
     assert!(both(&refused).contains("new.py:1"), "{}", both(&refused));
 }
 
+/// Runs the printed `accept` as Claude's agent does, with a person's yes.
+fn accept_with_a_yes(repo: &Repo, id: &str) -> (Value, std::process::Output) {
+    accept_as(repo, &["proposals", "accept", id, "--deny"])
+}
+
+fn accept_as(repo: &Repo, args: &[&str]) -> (Value, std::process::Output) {
+    let command = format!("oncebitten {}", args.join(" "));
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+    let answer = hook(repo, "PreToolUse", input);
+    let secret = support::approval_secret(&answer);
+    let accepted = repo.run(
+        args,
+        &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    (answer, accepted)
+}
+
+fn decision(repo: &Repo, command: &str) -> Value {
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+    hook(repo, "PreToolUse", input)["hookSpecificOutput"]["permissionDecision"].clone()
+}
+
+/// `COMMAND`, also blocking `npm i`, in place of the accepted `never-run-npm-install`.
+fn changed() -> Vec<&'static str> {
+    let mut args = COMMAND.to_vec();
+    args.extend(["--regex", "^npm (install|i)\\b"]);
+    args.extend(["--replaces", "never-run-npm-install"]);
+    args
+}
+
+fn accepted_npm_rule() -> Repo {
+    let repo = Repo::new();
+    let first = proposal(&repo.run(&COMMAND, &[]));
+    let (_, accepted) = accept_with_a_yes(&repo, &first);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    repo
+}
+
+#[test]
+fn a_changed_rule_takes_the_place_of_the_old_one_after_a_yes() {
+    let repo = accepted_npm_rule();
+    let again = repo.run(&COMMAND, &[]);
+    assert_eq!(code(&again), 2, "{}", both(&again));
+    assert!(stderr(&again).contains("--replaces"), "{}", both(&again));
+
+    let drafted = repo.run(&changed(), &[]);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let replaces = "replaces: local/never-run-npm-install";
+    assert!(stdout(&drafted).contains(replaces), "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let shown = repo.run(&["proposals", "show", &id], &[]);
+    assert!(stdout(&shown).contains(replaces), "{}", both(&shown));
+    assert_eq!(
+        proposal(&repo.run(&changed(), &[])),
+        id,
+        "a correction replaces the waiting draft"
+    );
+
+    let alone = repo.run(
+        &["proposals", "accept", &id, "--deny"],
+        &[("CLAUDECODE", "1")],
+    );
+    assert_eq!(code(&alone), 2, "{}", both(&alone));
+    assert_eq!(decision(&repo, "npm install x"), "deny");
+    assert_eq!(decision(&repo, "npm i x"), Value::Null);
+
+    let (asked, accepted) = accept_with_a_yes(&repo, &id);
+    let reason = &asked["hookSpecificOutput"]["permissionDecisionReason"];
+    assert!(reason.as_str().unwrap().contains(replaces), "{asked}");
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    assert!(
+        stdout(&accepted).contains("retired local/never-run-npm-install"),
+        "{}",
+        both(&accepted)
+    );
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"retired\""
+    );
+    let old = repo
+        .local_rule_dir("never-run-npm-install")
+        .join("rule.toml");
+    let old = fs::read_to_string(old).unwrap();
+    assert!(
+        old.contains("replaced by local/never-run-npm-install-2"),
+        "{old}"
+    );
+    assert_eq!(decision(&repo, "npm i x"), "deny");
+}
+
+#[test]
+fn a_yes_covers_only_the_replacement_it_showed() {
+    let repo = accepted_npm_rule();
+    let mut plain = changed();
+    plain.truncate(plain.len() - 2);
+    plain.extend(["--id", "npm-again"]);
+    let id = proposal(&repo.run(&plain, &[]));
+    let command = format!("oncebitten proposals accept {id} --deny");
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+    let secret = support::approval_secret(&hook(&repo, "PreToolUse", input));
+
+    plain.extend(["--replaces", "never-run-npm-install"]);
+    assert_eq!(proposal(&repo.run(&plain, &[])), id);
+    let refused = repo.run(
+        &["proposals", "accept", &id, "--deny"],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"active\""
+    );
+
+    plain.truncate(plain.len() - 2);
+    repo.run(&plain, &[]);
+    let (_, accepted) = accept_with_a_yes(&repo, &id);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"active\"",
+        "a draft without --replaces drops the link"
+    );
+}
+
+#[test]
+fn the_question_shows_the_old_rule_and_what_stops_being_blocked() {
+    let repo = accepted_npm_rule();
+    let mut weak = COMMAND.to_vec();
+    let bad = weak.iter().position(|arg| *arg == "--bad").unwrap() + 1;
+    weak[bad] = "npm ci";
+    weak.extend([
+        "--regex",
+        "^npm ci\\b",
+        "--replaces",
+        "never-run-npm-install",
+    ]);
+    let id = proposal(&repo.run(&weak, &[]));
+
+    let ask = |flag: &str| {
+        let command = format!("oncebitten proposals accept {id}{flag}");
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        let asked = hook(&repo, "PreToolUse", input);
+        let secret = support::approval_secret(&asked);
+        let reason = &asked["hookSpecificOutput"]["permissionDecisionReason"];
+        (reason.as_str().unwrap().to_owned(), secret)
+    };
+    let (blocking, _) = ask(" --deny");
+    for part in [
+        "replaces: local/never-run-npm-install",
+        "its effect: blocks the agent's command",
+        "its bad example:",
+        "    npm install",
+        "the new rule matches: ^npm ci",
+        "WEAKER: the new rule does not find the old bad example",
+    ] {
+        assert!(blocking.contains(part), "{part}: {blocking}");
+    }
+    assert!(!blocking.contains("the old rule blocks"), "{blocking}");
+    // No text of a rule can hide or fake what the question says.
+    let waiting = repo
+        .local_rule_dir("never-run-npm-install-2")
+        .join("rule.toml");
+    let honest = fs::read_to_string(&waiting).unwrap();
+    let fake = "description = \"x\\nreplaces: nothing\\u001b[8m\\u202e ";
+    fs::write(&waiting, honest.replacen("description = \"", fake, 1)).unwrap();
+    let (faked, _) = ask(" --deny");
+    assert!(!faked.contains(['\u{1b}', '\u{202e}']), "{faked:?}");
+    assert!(!faked.contains("\nreplaces: nothing"), "{faked}");
+    let verdict = "replaces: local/never-run-npm-install, which is retired on your yes\n  WEAKER: ";
+    assert!(faked.contains(verdict), "{faked}");
+    fs::write(&waiting, honest).unwrap();
+
+    let (reminding, secret) = ask("");
+    assert!(
+        reminding.contains("WEAKER: the old rule blocks; the new one reminds"),
+        "{reminding}"
+    );
+
+    // The yes was about the old rule as shown.
+    let file = repo
+        .local_rule_dir("never-run-npm-install")
+        .join("rule.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let changed = text.replacen("description = \"", "description = \"Also: ", 1);
+    assert_ne!(changed, text);
+    fs::write(&file, changed).unwrap();
+    let refused = repo.run(
+        &["proposals", "accept", &id],
+        &[("ONCEBITTEN_APPROVAL", &secret)],
+    );
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert_eq!(
+        status(&repo, "never-run-npm-install"),
+        "status = \"active\""
+    );
+}
+
+#[test]
+fn only_an_active_rule_of_this_repository_can_be_replaced() {
+    let repo = Repo::new();
+    let refused = repo.run(&changed(), &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert!(
+        stderr(&refused).contains("no rule named"),
+        "{}",
+        both(&refused)
+    );
+    repo.run(&COMMAND, &[]);
+    let refused = repo.run(&changed(), &[]);
+    assert_eq!(code(&refused), 2, "{}", both(&refused));
+    assert!(
+        stderr(&refused).contains("only an active rule can be replaced"),
+        "{}",
+        both(&refused)
+    );
+}
+
+#[test]
+fn replacing_a_shared_rule_says_what_to_commit() {
+    let repo = Repo::new();
+    repo.add_example("no-sudo", "active");
+    let mut args = changed();
+    *args.last_mut().unwrap() = "no-sudo";
+    let id = proposal(&repo.run(&args, &[]));
+    let (_, accepted) = accept_with_a_yes(&repo, &id);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    assert!(
+        stdout(&accepted).contains("no-sudo is shared: commit its rule.toml"),
+        "{}",
+        both(&accepted)
+    );
+    let text = fs::read_to_string(repo.rule_dir("no-sudo").join("rule.toml")).unwrap();
+    assert!(text.contains("status = \"retired\""), "{text}");
+}
+
 const BARE_EXCEPT: [&str; 7] = [
     "draft",
     "code",
@@ -581,4 +816,24 @@ fn an_error_names_the_path_filter_that_hides_the_example() {
     rule("\"lib/**\", \"/corpus/*\"");
     let drafted = repo.run(&args, &[]);
     assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+}
+
+#[test]
+fn a_scoped_rule_is_compared_with_the_old_example_where_it_looks() {
+    let repo = Repo::new();
+    let pattern = ["--pattern", "process.exit($$$)"];
+    let old = proposal(&repo.run(&[&EXIT[..], &pattern].concat(), &[]));
+    let (_, accepted) = accept_as(&repo, &["proposals", "accept", &old]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+
+    let more = ["--paths", "lib/**", "--replaces", "no-exit"];
+    let scoped = [&EXIT[..9], &pattern, &more].concat();
+    let new = proposal(&repo.run(&scoped, &[]));
+    let (asked, accepted) = accept_as(&repo, &["proposals", "accept", &new]);
+    let shown = asked["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("finds the old bad example too"), "{shown}");
+    assert!(shown.contains("files: [\"lib/**\""), "{shown}");
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
 }

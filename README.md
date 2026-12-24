@@ -4,7 +4,7 @@
 
 Tell your coding agent "never use X, use Y" once. oncebitten turns the sentence into a tested rule and shows it to you. When you say yes, the next violation is caught in the agent and refused at `git push`.
 
-It also reads your sessions: when the same mistake shows up in two of them, it can draft a rule for it, and you decide. If a review agent such as CodeRabbit comments on your pull requests, oncebitten can also learn from [what it repeats](docs/review-comments.md#your-review-agent).
+It also reads your sessions: one correction such as "never do that", or the same mistake in two sessions, can make it draft a rule, and you decide. If a review agent such as CodeRabbit comments on your pull requests, oncebitten can also learn from [what it repeats](docs/review-comments.md#your-review-agent).
 
 <p align="center">
 <picture>
@@ -21,16 +21,17 @@ On macOS or Linux, inside your repository:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bcmyguest/oncebitten/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 oncebitten setup
 ```
 
-If the installer says that it is not on your `PATH`, run the line it prints before `oncebitten setup`.
+Add the `export` line to your shell profile too, so that new terminals and your agent find `oncebitten`.
 
 `setup` shows its plan and asks once before it writes. It installs the hooks of the agents it finds and a pre-push check, then lists what a few starter rules find in your code and gives one next step. It changes no file that git tracks, and it turns on a linter rule only when the linter runs and your code passes. `oncebitten setup --share` [sets the repository up for your team](docs/install.md#teams).
 
 Windows, uv, npm, agent plugins, teams and CI: [docs/install.md](docs/install.md).
 
-To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall). Your rules and records stay.
+To stop using it, run `oncebitten setup --remove` in each repository, then [remove the package](docs/install.md#uninstall): the command ends with the lines to run. Your rules and records stay until you add `--purge`, which deletes the records.
 
 ## Your first rule
 
@@ -74,7 +75,7 @@ The hit that was already there does not block you, wherever you move it in its f
 - A command rule stops the command before it runs; one that oncebitten drafts in the background only reminds the agent, unless you accept it with `--deny` or answer `block` when `accept` asks. `oncebitten rules list` shows which rules block. A code rule made with `oncebitten draft` tells the agent right after the edit, except in Cursor and opencode, and the push is refused. A code rule that oncebitten drafts in the background only warns until you run [`oncebitten rules promote <id>`](docs/lifecycle.md#warnings). What each agent supports: [commands and prompts](docs/steer.md), [edits](docs/lsp.md).
 - `git push --no-verify` skips the local check. The [CI gate](docs/gate.md) does not depend on it.
 - A new rule works on your machine only. `oncebitten proposals deliver <id> --to pr` commits it to your current branch, to share it; from then on git shows `.oncebitten/`, which `setup` had hidden.
-- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. When a mistake repeats, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, in at most 10 runs a day. Only a day's [first 3 failed runs](docs/triage.md#daily-budget) do not count. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
+- Commands, the prompts in which you correct the agent, and the last lines of failed commands go into a [local file](docs/capture.md), with known secret formats removed. After one correction, or the same mistake in two sessions, oncebitten sends excerpts to Claude Code, if you have it, to draft a rule in the background, on your account, in at most 10 runs a day. Only a day's [first 3 failed runs](docs/triage.md#daily-budget) do not count. `triage.background = false` turns that off ([docs/configuration.md](docs/configuration.md)).
 
 ## More
 

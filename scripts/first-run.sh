@@ -151,7 +151,14 @@ step "push: both run" 0 git push origin main
 shows "my own hook"
 shows "oncebitten gate"
 step "undo setup" 0 oncebitten setup --remove --yes
-gone
+shows "setup --remove --purge"
+[ -f "$HOME/.local/share/oncebitten/events.db" ] || fail "the records are gone without --purge"
+step "delete the records" 0 oncebitten setup --remove --purge --yes
+[ ! -e "$HOME/.local/share/oncebitten/events.db" ] || fail "the records are left"
+programs="$(sed -n "s/^  the programs: //p" <<<"$out")"
+step "remove the programs with the printed command" 0 sh -c "$programs"
+[ ! -e "$HOME/.local/bin/oncebitten" ] && [ ! -e "$HOME/.local/bin/oncebitten-checker" ] || fail "a program is left"
+hash -r
 save "remove the gate"
 step "push without oncebitten" 0 git push origin main
 shows "my own hook"

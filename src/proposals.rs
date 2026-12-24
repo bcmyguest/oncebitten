@@ -852,14 +852,18 @@ pub fn find(store: &Store, id: &str) -> Result<ProposalRow> {
 }
 
 pub(crate) fn load_rules(inputs: &Inputs) -> Result<Vec<crate::registry::Resolved>> {
-    rules::load(inputs, false).map_err(|failure| match failure {
+    rules::load(inputs, false).map_err(failure_error)
+}
+
+pub(crate) fn failure_error(failure: Failure) -> anyhow::Error {
+    match failure {
         Failure::CouldNotRun(error) => error,
         Failure::Invalid(errors) => anyhow::anyhow!(errors
             .iter()
             .map(|error| format!("{error:#}"))
             .collect::<Vec<_>>()
             .join("; ")),
-    })
+    }
 }
 
 fn now_millis() -> Result<i64> {

@@ -56,6 +56,40 @@ expires = "2027-03-31"           # required, YYYY-MM-DD, last day it applies (UT
 
 `exception add` takes several globs as `--paths a/** b/**`. The rule must load: `exception add` refuses an id `rules list` does not print.
 
+## Change a rule
+
+An accepted rule is not edited in place: you draft the new version, and accepting it retires the old one. To let `npm ci` stay allowed and also block `npm i`:
+
+```sh
+oncebitten draft command "Never run npm install, use pnpm add" --regex '^npm (install|i)\b' \
+  --bad 'npm install left-pad' --fixed 'pnpm add left-pad' --clean 'npm ci' \
+  --replaces never-run-npm-install
+```
+
+The output and the question for your yes both show the old rule and what stops being blocked:
+
+```text
+never-run-npm-install-2: Never run npm install, use pnpm add
+effect: blocks the agent's command
+replaces: local/never-run-npm-install, which is retired on your yes
+  the new rule finds the old bad example too; compare what each matches
+  it says: Never run npm install, use pnpm add
+  its effect: blocks the agent's command
+  matches: ^\s*(?:\S*/)?npm(?:\s+(?:-C|-w|--prefix|--workspace|--registry|--loglevel|--cache|--userconfig)\s+(?:'[^']*'|\S+)|\s+(?:'-[^']*'|-\S+))*\s+install(?:\s|$)
+  its bad example:
+    npm install left-pad
+  the new rule matches: ^npm (install|i)\b
+```
+
+A line that starts with `WEAKER:` says that the new rule misses the old bad example, or only warns or reminds where the old one blocks. Only that one example is tried, so compare the two `matches`. In your own terminal, `accept` shows the same and asks before it changes anything. A yes given to an agent's question counts only while the old rule still reads as shown.
+
+Until a person accepts, the old rule stays on. [Who can accept](proposals.md#who-can-accept) is the same as for any draft. On acceptance the new rule turns on first, then the old one gets `status = "retired"` and `retired_reason = "replaced by local/never-run-npm-install-2"`.
+
+- Only an active project or local rule can be replaced. A source rule or shipped example exits 2, as in [retire](#retire).
+- Without `--id`, a name that is taken gets `-2`, `-3` and so on.
+- Nothing carries over from the old rule: repeat its examples, and add keys you wrote by hand, such as `checkout`, to the new `rule.toml` and run `oncebitten replay local/<id>` before you accept it. Exceptions name the old id; add them again for the new one.
+- For a project rule, commit the changed `rule.toml` of the old rule and share the new one with `oncebitten proposals deliver`. The CI gate runs the old rule until that merges.
+
 ## Retire
 
 ```sh

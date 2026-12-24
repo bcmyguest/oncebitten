@@ -42,6 +42,29 @@ pub fn retire(inputs: &Inputs, id: &str, reason: &str) -> Result<PathBuf, Failur
     Ok(resolved.rule.file)
 }
 
+/// The qualified id of `name`, an active project or local rule that a draft can replace.
+pub fn replaceable(inputs: &Inputs, name: &str) -> Result<String, Failure> {
+    let resolved = editable_rule(inputs, name, "change it")?;
+    if resolved.rule.status != Status::Active {
+        return Err(Failure::CouldNotRun(anyhow!(
+            "`{name}` is {}; only an active rule can be replaced",
+            resolved.rule.status.as_str()
+        )));
+    }
+    Ok(resolved.id)
+}
+
+/// Retires `old` because `new` took its place; `None` when it is not on any more.
+pub fn replace(inputs: &Inputs, old: &str, new: &str) -> Result<Option<PathBuf>, Failure> {
+    let on = rules::load(inputs, false)?
+        .iter()
+        .any(|entry| entry.id == old && entry.rule.status == Status::Active);
+    if !on {
+        return Ok(None);
+    }
+    retire(inputs, old, &format!("replaced by {new}")).map(Some)
+}
+
 /// Returns an active project or local rule to `proposed`. Its files and proof stay.
 pub fn rollback(inputs: &Inputs, id: &str) -> Result<RolledBack, Failure> {
     let resolved = editable_rule(inputs, id, "roll it back")?;

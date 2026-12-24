@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -34,6 +34,8 @@ const CORRECTION_CURSORS: &str =
 const PRIVATE_MODE: u32 = 0o600;
 const FIX_RUNS: &str = "CREATE TABLE IF NOT EXISTS fix_runs \
     (source TEXT PRIMARY KEY, ts INTEGER NOT NULL, merged_ms INTEGER NOT NULL, pr INTEGER NOT NULL);";
+const REPLACEMENTS: &str = "CREATE TABLE IF NOT EXISTS replacements \
+    (cluster TEXT PRIMARY KEY, rule TEXT NOT NULL);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -905,6 +907,39 @@ impl Store {
         Ok(())
     }
 
+    /// The id of the rule that the proposal `cluster` retires when a person accepts it.
+    pub fn replaces(&self, cluster: &str) -> Result<Option<String>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'replacements')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT rule FROM replacements WHERE cluster = ?1",
+                [cluster],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_replaces(&self, cluster: &str, rule: Option<&str>) -> Result<()> {
+        self.conn.execute_batch(REPLACEMENTS)?;
+        self.conn
+            .execute("DELETE FROM replacements WHERE cluster = ?1", [cluster])?;
+        if let Some(rule) = rule {
+            self.conn.execute(
+                "INSERT INTO replacements (cluster, rule) VALUES (?1, ?2)",
+                [cluster, rule],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Deletes events captured before `before` (ms) and their signals, except
     /// those a waiting proposal names. Returns the number of events deleted.
     pub fn expire(&self, before: i64) -> Result<usize> {
@@ -1055,6 +1090,18 @@ impl Store {
             .query_proposals("WHERE cluster = ?1", &[&cluster])?
             .into_iter()
             .next())
+    }
+
+    /// Every repository an event or a proposal names.
+    pub fn repos(&self) -> Result<Vec<PathBuf>> {
+        let mut statement = self.conn.prepare(
+            "SELECT repo FROM events WHERE repo IS NOT NULL UNION SELECT repo FROM proposals",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let repos: BTreeSet<PathBuf> = rows
+            .map(|repo| Ok(normalised_repo(&repo?)))
+            .collect::<Result<_>>()?;
+        Ok(repos.into_iter().collect())
     }
 
     /// Every queued row, oldest first.

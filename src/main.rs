@@ -212,6 +212,9 @@ enum Command {
         /// Undo setup: take out its push hook, gate entry, agent hooks and the config it created; rules and records stay
         #[arg(long, conflicts_with_all = ["hosts", "review_agents", "scope", "share"])]
         remove: bool,
+        /// With --remove: also delete what oncebitten recorded on this machine, for every repository
+        #[arg(long, requires = "remove")]
+        purge: bool,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
     Init {
@@ -357,6 +360,9 @@ struct DraftExamples {
     /// Rule name (default: from the sentence)
     #[arg(long)]
     id: Option<String>,
+    /// An active rule to change: it is retired when a person accepts this one
+    #[arg(long, value_name = "RULE")]
+    replaces: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -664,8 +670,9 @@ fn main() -> Result<()> {
             scope,
             share,
             remove,
+            purge,
         } => match if remove {
-            run_setup_remove(yes, dry_run)
+            run_setup_remove(yes, dry_run, purge)
         } else {
             run_setup(yes, dry_run, &hosts, &review_agents, scope, share)
         } {
@@ -1108,6 +1115,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         fixed: examples.fixed,
         clean: examples.clean,
         id: examples.id,
+        replaces: examples.replaces,
     };
     let inputs = Inputs::from_process()?;
     let store = open_store(&inputs)?;
@@ -1115,7 +1123,11 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
     let queued = drafting::queue(&store, &inputs, &request, &prove, now_millis()?)?;
     let row = proposals::find(&store, &queued.proposal)?;
-    println!("{}", approval::preview(&row, blocks_command)?);
+    let replaces = approval::replaced(&store, &inputs, &row, blocks_command)?;
+    println!(
+        "{}",
+        approval::preview(&row, blocks_command, replaces.as_deref())?
+    );
     let flag = if blocks_command { " --deny" } else { "" };
     let mut tried = drafting::code_notes(&inputs, &request);
     if let Some(dir) = &row.dir {
@@ -1751,9 +1763,25 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
 
     let row = proposals::find(store, id)?;
     let terminal = std::io::stdin().is_terminal();
-    approval::require(inputs, &row, deny, terminal, now_millis()?)?;
+    let replaces = store.replaces(&row.cluster)?;
+    approval::require(
+        inputs,
+        &row,
+        deny,
+        approval::replaced(store, inputs, &row, deny)?.as_deref(),
+        terminal,
+        now_millis()?,
+    )?;
     let typed = approval::no_person(inputs, terminal).is_none();
     let deny = deny || (typed && asks_to_block(&row)?);
+    if typed && row.state == State::Waiting {
+        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+            println!("{text}");
+            if !confirm("Turn the new rule on in its place?")? {
+                anyhow::bail!("nothing changed: {id} still waits");
+            }
+        }
+    }
     let repo = PathBuf::from(row.repo);
     let dir = if deny {
         let exe = std::env::current_exe().context("locating the oncebitten binary")?;
@@ -1767,6 +1795,7 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
         vars: inputs.vars.clone(),
     };
     let qualified = qualified_id(&in_repo, &dir)?;
+    let replaced = replaces.map(|old| (lifecycle::replace(&in_repo, &old, &qualified), old));
     match gate::baseline_rule(&in_repo, &qualified) {
         Ok(path) => {
             let rule = rule::load_rule(&dir)?;
@@ -1779,10 +1808,27 @@ fn run_accept(store: &Store, inputs: &Inputs, id: &str, deny: bool) -> Result<()
             if rule.may_block() || rule.effect() == Effect::Warns {
                 println!("to make it block, run in your own terminal: oncebitten rules promote {qualified}");
             }
-            Ok(())
+            replaced.map_or(Ok(()), |(result, old)| report_replaced(result, &old))
         }
         Err(failure) => exit_could_not_run(failure),
     }
+}
+
+fn report_replaced(result: Result<Option<PathBuf>, Failure>, old: &str) -> Result<()> {
+    match result {
+        Ok(None) => {}
+        Ok(Some(file)) => {
+            println!("retired {old}: {}", file.display());
+            if !old.starts_with(baseline::LOCAL_PREFIX) {
+                println!("{old} is shared: commit its rule.toml, and share the new rule with oncebitten proposals deliver");
+            }
+        }
+        Err(failure) => {
+            eprintln!("the new rule is on, and {old} is still on too; retire it: oncebitten rules retire {old} --reason \"<why>\"");
+            exit_could_not_run(failure)
+        }
+    }
+    Ok(())
 }
 
 /// Asks whether a waiting rule that can refuse a command should; no question for any other rule.
@@ -1840,7 +1886,7 @@ fn run_proposals(action: ProposalsAction) -> Result<()> {
     let store = open_store(&inputs)?;
     let result = match action {
         ProposalsAction::List { all, held } => list_proposals(&store, &inputs, all, held),
-        ProposalsAction::Show { id } => show_proposal(&store, &id),
+        ProposalsAction::Show { id } => show_proposal(&store, &inputs, &id),
         ProposalsAction::Accept { id, deny } => run_accept(&store, &inputs, &id, deny),
         ProposalsAction::Deliver { id, to, push, yes } => {
             run_deliver(&store, &inputs, &id, to, push, yes)
@@ -2052,11 +2098,18 @@ fn proposal_line(row: &ProposalRow) -> String {
     )
 }
 
-fn show_proposal(store: &Store, id: &str) -> Result<()> {
+fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     let Some(row) = store.proposal(id)? else {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
     println!("{}", proposal_line(&row));
+    if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
+        // As `draft` proposes it: with `--deny` where the rule can block.
+        let deny = rule::load_rule(dir).is_ok_and(|rule| rule.may_block());
+        if let Some(text) = approval::replaced(store, inputs, &row, deny)? {
+            println!("{text}");
+        }
+    }
     for line in proposals::mark_lines(&store.proposal_marks(&row.cluster)?.unwrap_or_default()) {
         println!("{line}");
     }
@@ -3004,14 +3057,21 @@ impl RepoPlan {
 
 /// Undoes setup after asking once. Returns the exit code: 0 done or declined,
 /// 1 something is left to do by hand or failed, 2 refused.
-fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
+fn run_setup_remove(yes: bool, dry_run: bool, purge: bool) -> Result<i32> {
     use std::io::IsTerminal;
 
     let inputs = Inputs::from_process()?;
     let home = config::home_dir(&inputs.vars, Platform::current())
         .context("no absolute home directory in HOME, USERPROFILE or HOMEDRIVE+HOMEPATH")?;
     let root = config::repo_root(&inputs.cwd);
-    let plan = setup::remove::plan(&inputs, &home, root.as_deref())?;
+    let mut plan = setup::remove::plan(&inputs, &home, root.as_deref())?;
+    // Read before a purge deletes the store that names them.
+    let others = setup::left::other_repos(&inputs, root.as_deref());
+    if purge {
+        let records = setup::left::records(&inputs)?.into_iter();
+        plan.steps
+            .extend(records.map(|(path, holds)| setup::remove::Step::Record { path, holds }));
+    }
     match &root {
         Some(root) => println!("remove oncebitten from {} and your agents:", root.display()),
         None => println!("remove oncebitten from your agents (not inside a git repository):"),
@@ -3064,14 +3124,42 @@ fn run_setup_remove(yes: bool, dry_run: bool) -> Result<i32> {
     if plan.steps.iter().any(edited) {
         println!("note: if you committed the gate entry, committing its removal turns the push check off for everybody");
     }
-    let records = store::events_db_path_for(&inputs.vars, Platform::current())?;
     let mine = root.iter().map(|root| root.join(".oncebitten"));
     let config = config::config_paths(&inputs)?.user;
-    for path in mine.chain([config, records]).filter(|path| path.exists()) {
+    for path in mine.chain([config]).filter(|path| path.exists()) {
         println!("still there: {}", path.display());
     }
-    println!("next: run this in each other repository you set up, then remove the package: npm rm -g oncebitten, uv tool uninstall oncebitten, or delete {}", hooks::current_exe()?.display());
+    print_left(&inputs, others)?;
     Ok(i32::from(failed || !plan.by_hand.is_empty()))
+}
+
+/// What is left on the machine, in the order to remove it.
+fn print_left(inputs: &Inputs, others: Result<Vec<PathBuf>>) -> Result<()> {
+    let records = setup::left::records(inputs)?;
+    for (path, holds) in &records {
+        println!("still there: {} ({holds})", path.display());
+    }
+    println!("to remove the rest, in this order:");
+    match others {
+        Ok(repos) => {
+            for repo in repos {
+                println!(
+                    "  in {}, whose pushes still run oncebitten: oncebitten setup --remove",
+                    repo.display()
+                );
+            }
+        }
+        Err(error) => eprintln!("cannot read which other repositories run oncebitten: {error:#}"),
+    }
+    println!("  in any other repository you set up: oncebitten setup --remove");
+    if !records.is_empty() {
+        println!("  the records, of every repository: oncebitten setup --remove --purge");
+    }
+    let exe = hooks::current_exe()?;
+    for command in setup::left::program_commands(inputs, &exe, Platform::current()) {
+        println!("  the programs: {command}");
+    }
+    Ok(())
 }
 
 /// Plans hooks, presets and the gate, prints the plan, asks once and applies
@@ -3265,7 +3353,7 @@ fn learning(inputs: &Inputs) -> String {
         return "background learning: off".to_owned();
     }
     format!(
-        "background learning: when a mistake repeats, oncebitten runs your own agent ({}) in the background, on your account, up to {} times a day, to draft a rule\n  to turn it off, put this in {}:\n  [triage]\n  background = false",
+        "background learning: after one correction, or the same mistake in two sessions, oncebitten runs your own agent ({}) in the background, on your account, up to {} times a day, to draft a rule\n  to turn it off, put this in {}:\n  [triage]\n  background = false",
         String::from(triage.default),
         triage.max_per_day,
         paths.user.display()
