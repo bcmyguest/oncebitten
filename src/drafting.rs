@@ -20,14 +20,16 @@ use crate::pattern_advice::{self, Import, Setting};
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
-use crate::replay::{host, Verdict};
+use crate::replay::{host, Verdict, CORPUS_DIR};
 use crate::rule::{self, Check, Mode, Rule, Trigger};
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
 use crate::spellings::{self, Drafted, Tried};
 use crate::steer::{self, SteerEvent};
 use crate::store::Store;
 use crate::suggest;
-use crate::triage::draft::{after_cd, command_trigger, CommandTrigger, Draft, DraftFile, Engine};
+use crate::triage::draft::{
+    after_cd, command_trigger, default_trigger, CommandTrigger, Draft, DraftFile, Engine,
+};
 
 /// Every host's shell tool, as the shipped steer rules name it.
 const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
@@ -78,8 +80,18 @@ pub enum Look {
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
     /// A shell command the agent runs; without a regex, one is made from the bad example.
-    /// `wider` also covers the same tool's other spellings.
-    Command { regex: Option<String>, wider: bool },
+    Command { regex: Option<String>, forms: Forms },
+}
+
+/// Which forms of the bad example a command rule blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forms {
+    /// Those known to do the same, or what the regex says when there is one.
+    Same,
+    /// The program, subcommand and first flag alone.
+    Typed,
+    /// All that oncebitten knows, added to a regex when there is one.
+    Wider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,28 +166,88 @@ pub fn tested(request: &Request) -> String {
 }
 
 /// What a drafted command rule does with other spellings of its bad example,
-/// and the command that drafts the wider rule. Nothing widens by itself.
+/// and the command that drafts the rule with other ones.
 pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
-    let Check::Steer(steer) = &rule.check else {
+    let Some(regex) = command_regex(rule) else {
         return Vec::new();
     };
-    let Trigger::Tool {
-        command: Some(regex),
-        ..
-    } = &steer.trigger
+    let mut lines = report(&spellings::try_on(&drafted(request, regex)), request);
+    let typed = command_trigger(after_cd(request.bad.trim()));
+    let narrow = spellings::try_on(&drafted(request, &typed));
+    // The typed regex of `git checkout .` also blocks `git checkout main`, so nobody wants it.
+    if !drafted(request, regex).written
+        && regex != typed
+        && narrow.harmless.is_empty()
+        && !narrow.missed.is_empty()
+    {
+        lines.push("to block only the form you typed, draft it again with --exact".to_owned());
+    }
+    lines
+}
+
+/// `tried` for the waiting command rule in `dir`, whoever drafted it.
+pub fn tried_in(dir: &Path) -> Vec<String> {
+    let command = |path: &Path| match steer::read_event(path).ok()? {
+        SteerEvent::Tool { command, .. } => command,
+        SteerEvent::Prompt { .. } => None,
+    };
+    let example = |stem: &str| command(&rule::fixture(dir, stem).ok()?);
+    let Ok(rule) = rule::load_rule(dir) else {
+        return Vec::new();
+    };
+    let (Some(regex), Some(bad), Some(fixed)) =
+        (command_regex(&rule), example("bad"), example("fixed"))
     else {
         return Vec::new();
     };
-    report(&spellings::try_on(&drafted(request, regex)), request)
+    let clean = steer::corpus(&dir.join(CORPUS_DIR)).unwrap_or_default();
+    let clean: Vec<String> = clean.iter().filter_map(|path| command(path)).collect();
+    let allowed: Vec<&str> = std::iter::once(&fixed)
+        .chain(&clean)
+        .map(String::as_str)
+        .collect();
+    let made = [
+        command_trigger(after_cd(bad.trim())),
+        default_trigger(&bad, &allowed),
+    ];
+    let written = (!made.iter().any(|made| made == regex)).then(|| regex.to_owned());
+    let request = Request {
+        sentence: rule.description.clone(),
+        look: Look::Command {
+            regex: written,
+            forms: Forms::Same,
+        },
+        bad,
+        fixed,
+        clean,
+        id: Some(rule.id.clone()),
+        replaces: None,
+    };
+    tried(&rule, &request)
+}
+
+fn command_regex(rule: &Rule) -> Option<&str> {
+    let Check::Steer(steer) = &rule.check else {
+        return None;
+    };
+    match &steer.trigger {
+        Trigger::Tool { command, .. } => command.as_deref(),
+        _ => None,
+    }
 }
 
 fn drafted<'a>(request: &'a Request, regex: &'a str) -> Drafted<'a> {
     let allowed = std::iter::once(&request.fixed).chain(&request.clean);
+    let (written, forms) = match &request.look {
+        Look::Command { regex, forms } => (regex.is_some(), *forms),
+        _ => (false, Forms::Same),
+    };
     Drafted {
         regex,
-        written: matches!(&request.look, Look::Command { regex: Some(_), .. }),
+        written,
         bad: after_cd(request.bad.trim()),
         allowed: allowed.map(String::as_str).collect(),
+        closest: !written && forms != Forms::Wider,
     }
 }
 
@@ -228,13 +300,18 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
     }
     match &tried.wider {
         Some(_) => {
-            let why = match tried.missed.is_empty() {
-                true => "to leave that alone, draft the exact rule in its place:",
-                false => {
+            let wider = needs_wider(tried, request);
+            let why = match (tried.missed.is_empty(), wider) {
+                (true, true) => "to leave that alone, draft the rule with --wider in its place:",
+                (true, false) => {
+                    "to leave that alone, draft the rule without --exact in its place:"
+                }
+                (false, true) => {
                     "to block the same tool's other spellings too, draft the wider rule in its place:"
                 }
+                (false, false) => "to block the same tool's other spellings too, draft the rule without --exact in its place:",
             };
-            if let Some(command) = wider_command(request) {
+            if let Some(command) = draft_command(request, wider) {
                 lines.push(why.to_owned());
                 lines.push(format!("  {command}"));
             }
@@ -248,8 +325,13 @@ fn report(tried: &Tried, request: &Request) -> Vec<String> {
     lines
 }
 
+/// Whether only `--wider` takes the wider regex, and a draft without a flag does not.
+fn needs_wider(tried: &Tried, request: &Request) -> bool {
+    tried.broader || matches!(&request.look, Look::Command { regex: Some(_), .. })
+}
+
 /// `None` when an argument cannot be quoted for a shell.
-fn wider_command(request: &Request) -> Option<String> {
+fn draft_command(request: &Request, wider: bool) -> Option<String> {
     let mut words = vec!["oncebitten", "draft"];
     words.push(match request.look {
         Look::Command { .. } => "command",
@@ -292,7 +374,7 @@ fn wider_command(request: &Request) -> Option<String> {
     if let Some(rule) = &request.replaces {
         words.extend(["--replaces", rule]);
     }
-    if matches!(request.look, Look::Command { .. }) {
+    if wider {
         words.push("--wider");
     }
     shlex::try_join(words).ok()
@@ -607,7 +689,7 @@ fn form_notes(
         patterns.push(other);
     }
     let safe = build(&wider).is_ok_and(|draft| test(&draft).is_ok());
-    if let Some(command) = safe.then(|| wider_command(&wider)).flatten() {
+    if let Some(command) = safe.then(|| draft_command(&wider, false)).flatten() {
         notes.push("to catch both, draft the rule with both patterns in its place:".to_owned());
         notes.push(format!("  {command}"));
     }
@@ -779,10 +861,14 @@ pub fn build(request: &Request) -> Result<Draft> {
             Some(text.clone()),
             None,
         ),
-        Look::Command { regex, wider } => {
+        Look::Command { regex, forms } => {
             let bad = after_cd(request.bad.trim());
-            let mut command = regex.clone().unwrap_or_else(|| command_trigger(bad));
-            if *wider {
+            let mut command = match (regex, forms) {
+                (Some(regex), _) => regex.clone(),
+                (None, Forms::Same) => default_trigger(bad, &drafted(request, "").allowed),
+                (None, _) => command_trigger(bad),
+            };
+            if *forms == Forms::Wider {
                 let tried = spellings::try_on(&drafted(request, &command));
                 match tried.wider {
                     Some(regex) => command = regex,

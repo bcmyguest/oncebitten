@@ -425,6 +425,15 @@ fn a_steer_draft_trigger_matches_near_variants_of_the_recorded_command() {
 }
 
 #[test]
+fn a_steer_draft_blocks_the_forms_that_do_the_same() {
+    let (_parent, steer) = written_steer("cd web && git push --force origin main");
+    for form in ["git push -f origin dev", "git push origin +main"] {
+        assert!(fires(&steer, form), "`{form}` should match");
+    }
+    assert!(!fires(&steer, "cd web && git push origin main"));
+}
+
+#[test]
 fn a_steer_draft_trigger_without_flags_keys_on_the_subcommand() {
     let (_parent, steer) = written_steer("npm install left-pad");
     assert!(fires(&steer, "npm install is-odd"));

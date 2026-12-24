@@ -5,6 +5,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{bail, Context, Result};
 use ast_grep_core::tree_sitter::{LanguageExt, StrDoc};
@@ -47,6 +48,18 @@ const RULES: &str = ".oncebitten/";
 const RUFF_SYNTAX: &str = "invalid-syntax";
 const SHOWN_PLACES: usize = 5;
 const ERROR_LINES: usize = 5;
+/// The exit code of a shell command that Ctrl-C stopped.
+const INTERRUPTED: i32 = 130;
+
+/// The edit under test, which Ctrl-C takes back.
+static UNDER_TEST: Mutex<Option<Tested>> = Mutex::new(None);
+
+struct Tested {
+    path: PathBuf,
+    file: String,
+    before: String,
+    after: String,
+}
 
 /// What can be done with a rule's linter setting here.
 #[derive(Debug)]
@@ -273,8 +286,22 @@ impl Edit {
                 return Ok(self.paste(why).lines());
             }
         }
-        write(&path, &self.after)?;
-        let example = match self.tested() {
+        ctrlc::set_handler(stop).context("cannot listen for Ctrl-C; nothing written")?;
+        {
+            let mut under_test = under_test();
+            write(&path, &self.after)?;
+            *under_test = Some(Tested {
+                path: path.clone(),
+                file: self.file.clone(),
+                before: self.before.clone(),
+                after: self.after.clone(),
+            });
+        }
+        let tested = self.tested();
+        // Held to the end of the match, so Ctrl-C waits for a file that goes back anyway.
+        let mut under_test = under_test();
+        *under_test = None;
+        let example = match tested {
             Ok(example) => example,
             Err(why) => {
                 if read(&path)? != self.after {
@@ -289,6 +316,7 @@ impl Edit {
                 return Ok(self.paste(why).lines());
             }
         };
+        drop(under_test);
         let mut lines = vec![format!(
             "wrote {}: {} finds your bad example and leaves the fixed one alone (tried as {example})",
             self.file, self.tool
@@ -902,6 +930,23 @@ fn diff(before: &str, after: &str) -> Result<String> {
 
 fn example(dir: &Path, stem: &str) -> Result<String> {
     read(&rule::fixture(dir, stem)?)
+}
+
+fn under_test() -> MutexGuard<'static, Option<Tested>> {
+    UNDER_TEST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ctrl-C, a closed terminal or a plain `kill`.
+fn stop() {
+    if let Some(edit) = under_test().take() {
+        let file = &edit.file;
+        let ours = read(&edit.path).is_ok_and(|text| text == edit.after);
+        match ours && write(&edit.path, &edit.before).is_ok() {
+            true => eprintln!("stopped: {file} is what it was"),
+            false => eprintln!("stopped: look at {file}, it may keep the setting"),
+        }
+    }
+    std::process::exit(INTERRUPTED);
 }
 
 fn read(path: &Path) -> Result<String> {

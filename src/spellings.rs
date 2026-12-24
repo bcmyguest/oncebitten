@@ -84,12 +84,13 @@ const DANGEROUS: &[Dangerous] = &[
             "git push {} --force",
             "git push {+}",
         ],
-        others: &[],
+        others: &["git push --mirror"],
         harmless: &["git push {}"],
         meant: Some((
             "git push --force-with-lease {}",
             "it refuses to overwrite commits you have not fetched",
         )),
+        more: None,
     },
     Dangerous {
         command: "git reset",
@@ -102,11 +103,11 @@ const DANGEROUS: &[Dangerous] = &[
         others: &["git checkout -f", "git restore ."],
         harmless: &["git reset {}"],
         meant: None,
+        more: None,
     },
     Dangerous {
         command: "git clean",
-        // No cluster with `n` or `i`: a dry run and a prompt delete nothing unasked.
-        tail: r"{w}\s+(?:-[dfqxX]*(?:f[dfqxX]*d|d[dfqxX]*f)[dfqxX]*|(?:-[fqxX]*f[fqxX]*|--force){w}\s+-[dqxX]*d[dqxX]*|-[dqxX]*d[dqxX]*{w}\s+(?:-[fqxX]*f[fqxX]*|--force))",
+        tail: r"{c}\s+(?:-[dfqxX]*(?:f[dfqxX]*d|d[dfqxX]*f)[dfqxX]*|(?:-[fqxX]*f[fqxX]*|--force){c}\s+-[dqxX]*d[dqxX]*|-[dqxX]*d[dqxX]*{c}\s+(?:-[fqxX]*f[fqxX]*|--force)){c}\s*$",
         forms: &[
             "git clean -fd {}",
             "git clean -df {}",
@@ -118,10 +119,11 @@ const DANGEROUS: &[Dangerous] = &[
         others: &[],
         harmless: &["git clean -n {}"],
         meant: None,
+        more: Some(r"\s-\w*X"),
     },
     Dangerous {
         command: "git clean",
-        tail: r"{w}\s+(?:-[dfqxX]*f[dfqxX]*|--force)",
+        tail: r"{c}\s+(?:-[dfqxX]*f[dfqxX]*|--force){c}\s*$",
         forms: &[
             "git clean -f {}",
             "git clean --force {}",
@@ -131,6 +133,7 @@ const DANGEROUS: &[Dangerous] = &[
         others: &[],
         harmless: &["git clean -n {}"],
         meant: None,
+        more: Some(r"\s-\w*X"),
     },
     Dangerous {
         command: "git commit",
@@ -145,6 +148,7 @@ const DANGEROUS: &[Dangerous] = &[
         others: &["git push --no-verify"],
         harmless: &["git commit -m wip"],
         meant: None,
+        more: None,
     },
     Dangerous {
         command: "rm",
@@ -161,6 +165,7 @@ const DANGEROUS: &[Dangerous] = &[
         others: &[],
         harmless: &["rm {}"],
         meant: None,
+        more: None,
     },
     Dangerous {
         command: "git",
@@ -179,6 +184,7 @@ const DANGEROUS: &[Dangerous] = &[
             "git restore --staged .",
         ],
         meant: None,
+        more: None,
     },
     Dangerous {
         command: "docker system prune",
@@ -196,10 +202,67 @@ const DANGEROUS: &[Dangerous] = &[
         ],
         harmless: &["docker system df"],
         meant: None,
+        more: Some(r"\s'?--(?:volumes|filter)"),
+    },
+];
+/// Rows for a bad example with a flag that makes the command delete more. They go before
+/// `DANGEROUS` in a draft without `--wider`, so the form that deletes less stays allowed.
+/// `-f` may be missing: without it git deletes only where the config says so.
+const CLOSER: &[Dangerous] = &[
+    Dangerous {
+        command: "git clean",
+        tail: r"{c}\s+(?:-[dfqxX]*(?:x[dfqxX]*d|d[dfqxX]*x)[dfqxX]*|-[fqxX]*x[fqxX]*{c}\s+-[dfqX]*d[dfqX]*|-[dfqX]*d[dfqX]*{c}\s+-[fqxX]*x[fqxX]*){c}\s*$",
+        forms: &[
+            "git clean -fdx {}",
+            "git clean -xdf {}",
+            "git clean -fd -x {}",
+            "git clean --force -d -x {}",
+        ],
+        others: &["git clean -fd {}"],
+        harmless: &["git clean -n {}"],
+        meant: None,
+        more: None,
+    },
+    Dangerous {
+        command: "git clean",
+        tail: r"{c}\s+-[dfqxX]*x[dfqxX]*{c}\s*$",
+        forms: &[
+            "git clean -fx {}",
+            "git clean -xf {}",
+            "git clean -f -x {}",
+            "git clean --force -x {}",
+            "git clean -fdx {}",
+        ],
+        others: &["git clean -f {}"],
+        harmless: &["git clean -n {}"],
+        meant: None,
+        more: None,
+    },
+    Dangerous {
+        command: "docker system prune",
+        tail: r"{w}\s+(?:-\w*a\w*|--all)",
+        forms: &[
+            "docker system prune -a",
+            "docker system prune -af",
+            "docker system prune -a -f",
+            "docker system prune --all --force",
+            "docker system prune --all --force --volumes",
+        ],
+        others: &[
+            "docker system prune",
+            "docker volume prune",
+            "docker image prune -a",
+            "podman system prune",
+        ],
+        harmless: &["docker system df"],
+        meant: None,
+        more: Some(r"\s'?--(?:volumes|filter)"),
     },
 ];
 /// Any words, a quoted one as one word, so a flag inside a message is no flag.
 const WORDS: &str = r#"(?:\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\'|[^\s'"\\])+)*"#;
+/// The same without the options that make `git clean` a dry run or a question.
+const CLEAN_WORDS: &str = r#"(?:\s+(?:--(?:force|quiet|exclude\S*)?|-[dfqxX]*(?:e\S*)?|(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\'|[^\s'"\\-])(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\'|[^\s'"\\])*))*"#;
 
 type Form = (&'static str, &'static str);
 
@@ -208,7 +271,7 @@ type Form = (&'static str, &'static str);
 struct Dangerous {
     /// The program and its subcommand.
     command: &'static str,
-    /// The regex of what follows; `{w}` is `WORDS`.
+    /// The regex of what follows; `{w}` is `WORDS`, `{c}` `CLEAN_WORDS`.
     tail: &'static str,
     /// Forms that do the same.
     forms: &'static [&'static str],
@@ -218,6 +281,8 @@ struct Dangerous {
     harmless: &'static [&'static str],
     /// A form left alone on purpose, and why.
     meant: Option<(&'static str, &'static str)>,
+    /// A bad example that this regex finds is narrower than the row.
+    more: Option<&'static str>,
 }
 
 impl Dangerous {
@@ -231,15 +296,18 @@ impl Dangerous {
         for word in rest.split_whitespace() {
             regex.push_str(&format!(r"\s+{word}"));
         }
-        format!("{regex}{}{END}", self.tail.replace("{w}", WORDS))
+        let tail = self.tail.replace("{w}", WORDS).replace("{c}", CLEAN_WORDS);
+        format!("{regex}{tail}{END}")
     }
 
     /// The row for `bad`, whose first word must be the program itself.
-    fn of(bad: &str) -> Option<&'static Dangerous> {
+    fn of(bad: &str, closest: bool) -> Option<&'static Dangerous> {
         let first = bad.split_whitespace().next()?;
         let first = first.rsplit('/').next()?;
-        DANGEROUS
+        let closer = if closest { CLOSER } else { &[] };
+        closer
             .iter()
+            .chain(DANGEROUS)
             .find(|row| row.command.split(' ').next() == Some(first) && hits(&row.regex(), bad))
     }
 
@@ -278,6 +346,8 @@ pub struct Drafted<'a> {
     pub bad: &'a str,
     /// The fixed and clean examples, which every regex must leave alone.
     pub allowed: Vec<&'a str>,
+    /// Try the forms that do what `bad` does, not all that `--wider` blocks.
+    pub closest: bool,
 }
 
 /// What a drafted command rule does with other spellings of its bad example.
@@ -294,6 +364,8 @@ pub struct Tried {
     pub others: Vec<String>,
     /// A regex that also blocks all of `missed`.
     pub wider: Option<String>,
+    /// `wider` also blocks forms that do less than the bad example, so only `--wider` takes it.
+    pub broader: bool,
     /// Commands that do something else and that the rule blocks too.
     pub harmless: Vec<String>,
     /// A form the rule leaves alone on purpose, and why.
@@ -395,7 +467,7 @@ pub fn try_on(drafted: &Drafted) -> Tried {
         if !tried.missed.is_empty() {
             tried.wider = wider(drafted, &alternatives, &tried.missed);
         }
-    } else if let Some(row) = Dangerous::of(drafted.bad) {
+    } else if let Some(row) = Dangerous::of(drafted.bad, drafted.closest) {
         try_dangerous(drafted, row, &bad, &mut tried);
     }
     tried
@@ -414,6 +486,7 @@ fn try_dangerous(drafted: &Drafted, row: &Dangerous, bad: &[&str], tried: &mut T
         })
     };
     tried.known = true;
+    tried.broader = row.more.is_some_and(|more| hits(more, drafted.bad));
     for form in row.forms.iter().filter_map(|form| untried(form)) {
         match hits(drafted.regex, &form) {
             true => tried.blocked.push(form),
@@ -431,8 +504,10 @@ fn try_dangerous(drafted: &Drafted, row: &Dangerous, bad: &[&str], tried: &mut T
             false => tried.meant = Some((form, why)),
         }
     }
+    let too_broad =
+        !tried.harmless.is_empty() || drafted.allowed.iter().any(|text| hits(drafted.regex, text));
     // A regex the person wrote stays whole, so what it blocks stays blocked.
-    if !tried.missed.is_empty() || (!tried.harmless.is_empty() && !drafted.written) {
+    if !tried.missed.is_empty() || (too_broad && !drafted.written) {
         tried.wider = joined(drafted, row.regex(), &tried.missed);
     }
 }
