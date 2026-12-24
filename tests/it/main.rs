@@ -83,6 +83,7 @@ mod signal_harness;
 mod sources;
 mod stats_cli;
 mod steer;
+mod steer_checkout;
 mod steer_gate;
 mod steer_hook;
 mod steer_input;

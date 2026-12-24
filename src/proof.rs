@@ -293,7 +293,7 @@ pub fn replay_steer(rule: &Rule, matcher: &Path) -> Replayed {
         };
     };
     let dir = rule_dir(rule);
-    let verdict = crate::steer::replay(dir, steer);
+    let verdict = crate::steer::replay_for(dir, steer, rule.checkout);
     let written = match &verdict {
         Verdict::Proven => record_with(rule, dir, matcher, MATCHER).map(Some),
         Verdict::Rejected(_) => remove(dir).map(|()| None),
