@@ -432,12 +432,16 @@ fn a_code_rule_refuses_the_next_push_after_a_yes() {
 
 /// Runs the printed `accept` as Claude's agent does, with a person's yes.
 fn accept_with_a_yes(repo: &Repo, id: &str) -> (Value, std::process::Output) {
-    let command = format!("oncebitten proposals accept {id} --deny");
+    accept_as(repo, &["proposals", "accept", id, "--deny"])
+}
+
+fn accept_as(repo: &Repo, args: &[&str]) -> (Value, std::process::Output) {
+    let command = format!("oncebitten {}", args.join(" "));
     let input = json!({"tool_name": "Bash", "tool_input": {"command": command}});
     let answer = hook(repo, "PreToolUse", input);
     let secret = support::approval_secret(&answer);
     let accepted = repo.run(
-        &["proposals", "accept", id, "--deny"],
+        args,
         &[("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &secret)],
     );
     (answer, accepted)
@@ -812,4 +816,24 @@ fn an_error_names_the_path_filter_that_hides_the_example() {
     rule("\"lib/**\", \"/corpus/*\"");
     let drafted = repo.run(&args, &[]);
     assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+}
+
+#[test]
+fn a_scoped_rule_is_compared_with_the_old_example_where_it_looks() {
+    let repo = Repo::new();
+    let pattern = ["--pattern", "process.exit($$$)"];
+    let old = proposal(&repo.run(&[&EXIT[..], &pattern].concat(), &[]));
+    let (_, accepted) = accept_as(&repo, &["proposals", "accept", &old]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+
+    let more = ["--paths", "lib/**", "--replaces", "no-exit"];
+    let scoped = [&EXIT[..9], &pattern, &more].concat();
+    let new = proposal(&repo.run(&scoped, &[]));
+    let (asked, accepted) = accept_as(&repo, &["proposals", "accept", &new]);
+    let shown = asked["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("finds the old bad example too"), "{shown}");
+    assert!(shown.contains("files: [\"lib/**\""), "{shown}");
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
 }

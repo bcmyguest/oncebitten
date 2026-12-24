@@ -251,9 +251,7 @@ A second run finds nothing to remove. Exit 0 when done or declined, 1 when somet
 
 Then remove the package the way it came; the lines `the programs` name the command when oncebitten can tell: `npm rm -g oncebitten`, `uv tool uninstall oncebitten`, `cargo uninstall oncebitten`, or delete `oncebitten` and `oncebitten-checker` from `~/.local/bin` (Windows: `%LOCALAPPDATA%\oncebitten\bin`, also in your user `PATH`).
 
-`npm rm` leaves the copies that the npm launcher downloaded, and a push hook can still run one. When there are any, a further line deletes those version directories in its [cache](#node-npm), and nothing else in that directory.
-
-With npm or `npx`, delete the cache folder last. It holds the binaries that the launcher downloaded:
+With npm or `npx`, delete the binaries that the launcher downloaded last: `npm rm` leaves them, and a push hook can still run one. When there are any, the last `the programs` line deletes their version folders, and nothing else in the cache folder. By hand:
 
 ```sh
 rm -r "${XDG_CACHE_HOME:-$HOME/.cache}/oncebitten"

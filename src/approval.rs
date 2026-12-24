@@ -6,17 +6,18 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{Inputs, Platform};
-use crate::engine::{astgrep, Outcome};
+use crate::engine::astgrep::Scanner;
 use crate::hits;
 use crate::host::{Host, SteerInput};
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
+use crate::replay::host;
 use crate::rule::{self, is_fixture_named, Check, Effect, Rule, Status, Trigger};
 use crate::rules;
 use crate::shell;
@@ -291,12 +292,14 @@ fn finds_bad_of(new: &Rule, old: &Rule, old_dir: &Path) -> Result<bool> {
             Ok(matcher.matches_input(&event, &input))
         }
         (Check::AstGrep { file }, Check::AstGrep { .. }) => {
-            let name = bad.file_name().unwrap_or_default().to_string_lossy();
-            match astgrep::run_in(file, old_dir, &[format!("{FIXTURES_DIR}/{name}")]) {
-                Outcome::Fired(_) => Ok(true),
-                Outcome::Clean => Ok(false),
-                Outcome::CouldNotRun(why) => bail!("could not compare the rules: {why}"),
-            }
+            let read = |path: &Path| {
+                std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+            };
+            let scanner = Scanner::new(&read(file)?, &file.display().to_string())
+                .map_err(|why| anyhow!("could not compare the rules: {why}"))?;
+            // The path a proof tests an example under, which a rule's `files:` admits.
+            let shown = host::shown(0, &bad);
+            Ok(!scanner.scan(&shown, &read(&bad)?).is_empty())
         }
         _ => Ok(false),
     }
