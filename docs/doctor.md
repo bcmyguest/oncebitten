@@ -20,7 +20,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 |---|---|---|---|
 | `config` | the layered configuration loads | a configuration warning | the configuration does not load |
 | `pre-commit` | `pre-commit --version` reports 3.2.0 or later, else `prek --version` reports 0.1.5 or later, else `uvx` is on `PATH` | | none of the three holds |
-| `pre-push hook` | `.pre-commit-config.yaml` lists `oncebitten-gate`, `oncebitten-gate-system` or `oncebitten-gate-python`, or a hook whose `entry:` runs `oncebitten gate` (for example `cargo run -q --bin oncebitten -- gate pre-push`) | | no file, or neither a published id nor a gate entry |
+| `gate config` | `.pre-commit-config.yaml` lists `oncebitten-gate`, `oncebitten-gate-system` or `oncebitten-gate-python`, or a hook whose `entry:` runs `oncebitten gate` (for example `cargo run -q --bin oncebitten -- gate pre-push`) | | no file, or neither a published id nor a gate entry |
 | `git pre-push` | the `pre-push` hook git runs here calls prek, pre-commit or `oncebitten gate`, judged by the lines that are not comments, and on Linux and macOS is executable (git ignores it otherwise); `core.hooksPath` and linked worktrees are followed. A husky or lefthook hook that runs the gate from its own config gets the warning too | there is no such hook, so pushes from this machine are not checked; the fix is the install command. Not a failure, because a CI checkout has no git hook | |
 | `rules.lock` | every configured source has a lock entry with the same URL, and the lock names no other source | the file is missing | a source lacks an entry, an entry names an unknown source, or a URL differs |
 | `rules` | every rule loads and resolves | | a rule error or a source that is not cloned |
@@ -30,7 +30,7 @@ Every `warn` and `fail` line ends with a fix. Exit 0 when no check fails, 1 when
 | `capture <host>` | the host's oncebitten plugin runs capture, the capture hook is in the user or project file, or the host is not installed | the host is installed without the hook | |
 | `post-edit <host>` | printed only for an installed host: the plugin runs post-edit (claude, codex), the hook is in the user or project file, or the host has no post-edit hook (cursor, opencode) | the host is installed without the hook | |
 | `hooks <host>` | | | printed only on a problem: a hook runs from more than one place (the plugin, the user file, the project file), so each event runs it more than once |
-| `hook version <host>` | | printed only on a problem: the Claude Code plugin, or the binary the user file names, is older than this command, or that binary does not run. Codex, Cursor, Copilot and pi record no plugin version, so their plugins are not checked | |
+| `hook version <host>` | | printed only on a problem: the Claude Code plugin, or a binary the user file's hooks name, is older than this command, or that binary does not run. Codex, Cursor, Copilot and pi record no plugin version, so their plugins are not checked | |
 | `signals <host>` | printed only for an installed host: the signals it produces, and those it cannot (codex and opencode record no tool outcomes, so they produce only `user-correction`). Derived from `Host::capabilities` | | |
 | `evidence store` | the store opens, is absent (the first capture creates it), or has an older schema the next capture upgrades | | the file is not a readable store, or a newer oncebitten wrote it |
 | `openshell` | `openshell status` exits 0 | the CLI is not on `PATH`, or the gateway does not answer | |

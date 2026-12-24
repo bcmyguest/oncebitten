@@ -263,8 +263,8 @@ mod cli {
         assert_eq!(line(&out, "config"), "ok    config: loads");
         assert_eq!(line(&out, "pre-commit"), "ok    pre-commit: version 4.6.0");
         assert_eq!(
-            line(&out, "pre-push hook"),
-            "ok    pre-push hook: oncebitten-gate in .pre-commit-config.yaml"
+            line(&out, "gate config"),
+            "ok    gate config: oncebitten-gate in .pre-commit-config.yaml"
         );
         assert_eq!(
             line(&out, "proof py-utcnow"),
@@ -335,9 +335,9 @@ mod cli {
 
         assert_eq!(code(&output), 1, "{}", both(&output));
         let out = stdout(&output);
-        assert!(line(&out, "pre-push hook").starts_with("fail"), "{out}");
+        assert!(line(&out, "gate config").starts_with("fail"), "{out}");
         assert!(
-            line(&out, "pre-push hook").contains("pre-commit install --hook-type pre-push"),
+            line(&out, "gate config").contains("pre-commit install --hook-type pre-push"),
             "{out}"
         );
     }
@@ -644,6 +644,32 @@ mod cli {
     }
 
     #[test]
+    fn an_old_steer_hook_beside_a_current_capture_hook_warns() {
+        let repo = healthy();
+        install_claude_hooks(&repo, "user");
+        fake(&repo, "old hook", "echo 'oncebitten 0.0.1'");
+        let old = bin(&repo).join("old hook");
+        let settings = home(&repo).join(".claude/settings.json");
+        let current = fs::read_to_string(&settings).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&current).unwrap();
+        for groups in json["hooks"].as_object_mut().unwrap().values_mut() {
+            for hook in groups.as_array_mut().unwrap() {
+                let command = &mut hook["hooks"][0]["command"];
+                if command.as_str().unwrap().contains(" steer --host ") {
+                    *command = format!("'{}' steer --host claude", old.display()).into();
+                }
+            }
+        }
+        fs::write(&settings, json.to_string()).unwrap();
+
+        let out = stdout(&doctor(&repo));
+
+        let version = line(&out, "hook version claude");
+        assert!(version.contains("the steer hook in "), "{version}");
+        assert!(version.contains("0.0.1"), "{version}");
+    }
+
+    #[test]
     fn a_host_on_path_counts_as_present() {
         let repo = healthy();
         fake(&repo, "codex", "exit 0");
@@ -809,7 +835,7 @@ mod cli {
         let output = doctor(&repo);
 
         let out = stdout(&output);
-        let hook = line(&out, "pre-push hook");
+        let hook = line(&out, "gate config");
         assert!(hook.contains("oncebitten-gate-python"), "{out}");
         assert!(hook.contains("prek install --hook-type pre-push"), "{out}");
     }
@@ -825,8 +851,8 @@ mod cli {
         let output = doctor(&repo);
 
         assert_eq!(
-            line(&stdout(&output), "pre-push hook"),
-            "ok    pre-push hook: oncebitten-gate-python in .pre-commit-config.yaml"
+            line(&stdout(&output), "gate config"),
+            "ok    gate config: oncebitten-gate-python in .pre-commit-config.yaml"
         );
     }
 

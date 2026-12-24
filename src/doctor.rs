@@ -1,6 +1,7 @@
 //! `oncebitten doctor`: read-only checks of an installation and a repository,
 //! one line each, with a fix for every warning and failure.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -283,7 +284,7 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 fn pre_commit_config(repo: &Path) -> Line {
-    let check = "pre-push hook";
+    let check = "gate config";
     let fix = "add the oncebitten-gate hook to .pre-commit-config.yaml (docs/gate.md), \
                then run pre-commit install --hook-type pre-push \
                (with prek: prek install --hook-type pre-push)";
@@ -762,31 +763,39 @@ fn hook_versions(
             }
         }
     }
-    for (scope, path) in installed_hooks(inputs, HookKind::Capture, host, home, project) {
-        // A project hook runs what is on PATH; `duplicate_hooks` reports a file beside the plugin.
-        if scope == Scope::Project
-            || plugin && setup::plugin_kinds(host).contains(&HookKind::Capture)
-        {
+    let mut seen = BTreeSet::new();
+    for kind in ALL_HOOK_KINDS {
+        // `duplicate_hooks` reports a file beside the plugin.
+        if plugin && setup::plugin_kinds(host).contains(&kind) {
             continue;
         }
-        let Ok(Some(program)) = hooks::hook_program(HookKind::Capture, host, &path) else {
-            continue;
-        };
-        let problem = match probe(&program, &["--version"]) {
-            Ok(output) if behind(&output) => {
-                format!("runs {}; this command is {own}", output.trim())
+        for (scope, path) in installed_hooks(inputs, kind, host, home, project) {
+            // A project hook runs what is on PATH.
+            if scope == Scope::Project {
+                continue;
             }
-            Ok(_) => continue,
-            Err(error) => format!("does not run: {error:#}"),
-        };
-        lines.push(warn(
-            &check,
-            format!("the hook in {} {problem}", path.display()),
-            format!(
-                "oncebitten hooks install --host {} --scope user",
-                host.name()
-            ),
-        ));
+            let Ok(Some(program)) = hooks::hook_program(kind, host, &path) else {
+                continue;
+            };
+            if !seen.insert(program.clone()) {
+                continue;
+            }
+            let problem = match probe(&program, &["--version"]) {
+                Ok(output) if behind(&output) => {
+                    format!("runs {}; this command is {own}", output.trim())
+                }
+                Ok(_) => continue,
+                Err(error) => format!("does not run: {error:#}"),
+            };
+            lines.push(warn(
+                &check,
+                format!("the {} hook in {} {problem}", kind.name(), path.display()),
+                format!(
+                    "oncebitten hooks install --host {} --scope user",
+                    host.name()
+                ),
+            ));
+        }
     }
     lines
 }
