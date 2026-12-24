@@ -194,6 +194,64 @@ pub fn narrowed(sentence: &str, bad: &str, allowed: &[&str], typed: &str) -> Opt
         .find(works)
 }
 
+/// The trigger without the flag of `bad`, when `sentence` forbids the program as such:
+/// "Never run bare pytest", "Never use grep, use rg".
+pub fn whole_program(sentence: &str, bad: &str, allowed: &[&str]) -> Option<String> {
+    let head = command_head(bad)?;
+    head.flag?;
+    let name: Vec<&str> = head
+        .program
+        .split(' ')
+        .chain(head.words.iter().copied())
+        .collect();
+    let name: Vec<String> = name.into_iter().map(escape).collect();
+    let forbids = format!(
+        r#"(?i)\b(?:never|do not|don['’]t|stop|avoid)\s+(?:(?:run|running|use|using|call|calling|invoke|type)\s+)?(?:(?:a|the|bare|plain|raw)\s+)*[`"']?{}[`"']?(?:\s+(?:directly|here|anymore|instead|yourself|by hand))*\s*(?:$|[.,;:!(]|\s[–—-]\s|\buse\b)"#,
+        name.join(r"\s+")
+    );
+    if !Regex::new(&forbids).ok()?.is_match(sentence) {
+        return None;
+    }
+    let regex = format!("{}{END}", head.base());
+    (hits(&regex, bad) && !allowed.iter().any(|text| hits(&regex, text))).then_some(regex)
+}
+
+/// Commands near `bad`, for a program without a table: without its flag or its arguments,
+/// with another argument, and another subcommand.
+pub fn nearby(bad: &str) -> Vec<String> {
+    let (Some(head), Some(words)) = (command_head(bad), words_of(bad)) else {
+        return Vec::new();
+    };
+    let named: Vec<&str> = std::iter::once(head.program.as_str())
+        .chain(head.words.iter().copied())
+        .collect();
+    let base = named.join(" ");
+    let mut forms = vec![base.clone(), format!("{base} other")];
+    if let Some(flag) = head.flag {
+        let args = arguments(&head, &words);
+        let rest = std::iter::once(base.clone()).chain(args);
+        forms.push(rest.collect::<Vec<_>>().join(" "));
+        forms.push(format!("{base} {flag} other"));
+    }
+    let another = match head.words.is_empty() {
+        true => head
+            .program
+            .rsplit_once(' ')
+            .map(|(runner, _)| runner.to_owned()),
+        false => Some(named[..named.len() - 1].join(" ")),
+    };
+    forms.extend(another.map(|start| format!("{start} other")));
+    let typed = one_line(bad);
+    let mut unique = Vec::new();
+    for form in forms {
+        let quotes = form.contains(['\'', '"', '$', '`', '*', '(', '<', '>']);
+        if form != typed && !quotes && !unique.contains(&form) {
+            unique.push(form);
+        }
+    }
+    unique
+}
+
 /// `bad` without a `sudo` that neither the sentence nor an allowed example is about.
 pub fn without_sudo<'a>(sentence: &str, bad: &'a str, allowed: &[&str]) -> &'a str {
     match bad.strip_prefix("sudo ").map(str::trim_start) {

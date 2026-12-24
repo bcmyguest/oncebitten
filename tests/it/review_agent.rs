@@ -363,7 +363,10 @@ mod draft {
     fn an_agreed_call_has_no_tools_and_queues_a_tested_draft() {
         let setup = setup(ONE_RULE, json!([candidate("no-eval", "#4 #9", json!({}))]));
         let text = ok(&setup.run(&["review-agent", "--draft", "--yes"]));
-        assert!(text.contains("no-eval  queued a proven rule"), "{text}");
+        assert!(
+            text.contains("no-eval  queued a rule that passes its own examples"),
+            "{text}"
+        );
         assert_eq!(drafts(&setup), ["no-eval"]);
         let args = asked(&setup, "args").unwrap();
         assert!(args.contains("--tools\n\n"), "{args}");
