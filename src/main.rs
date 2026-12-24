@@ -27,6 +27,7 @@ use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
 use oncebitten::init;
 use oncebitten::lifecycle;
+use oncebitten::pipe;
 use oncebitten::precision;
 use oncebitten::proof::{self, BackendKind};
 use oncebitten::proposals::{self, Kind, ProposalRow, Recorded, State};
@@ -34,9 +35,10 @@ use oncebitten::replay::host::{Bounded, LIMITS};
 use oncebitten::replay::openshell::OpenShell;
 use oncebitten::replay::{Backend, Verdict};
 use oncebitten::review_agent;
+use oncebitten::review_draft;
 use oncebitten::reviews;
-use oncebitten::rule::Check;
 use oncebitten::rule::Rule;
+use oncebitten::rule::{self, Check};
 use oncebitten::rules::{self, Failure};
 use oncebitten::setup::{self, ConfigStep, HookState, PushStep};
 use oncebitten::starter;
@@ -120,6 +122,12 @@ enum Command {
         /// What to look for: written guidance, design conventions in the code, or both
         #[arg(long, value_enum, default_value_t = suggest::Focus::All)]
         focus: suggest::Focus,
+        /// Read the fix pull requests merged since the last run instead, once a week, and draft at most 3 rules; needs `suggest.fixes = true`
+        #[arg(long, conflicts_with_all = ["focus", "no_review_comments"])]
+        fixes: bool,
+        /// With --fixes, run without asking after the cost is printed
+        #[arg(long, requires = "fixes", conflicts_with = "dry_run")]
+        yes: bool,
     },
     /// Exit 1 when a file has more lines than its cap: `--max`, or the count `--allow <path>=<lines>` names; the native check of a suggested file-size cap
     #[command(hide = true)]
@@ -154,6 +162,12 @@ enum Command {
     ReviewAgent {
         /// One or more names, replacing the earlier choice, or `none`
         agents: Vec<String>,
+        /// Ask a model once for rules the agent repeats in other words; prints what it sends and asks first
+        #[arg(long, conflicts_with = "agents")]
+        draft: bool,
+        /// With --draft, send without asking
+        #[arg(long, requires = "draft")]
+        yes: bool,
     },
     /// Review rules triage drafted: list, show, accept or reject
     Proposals {
@@ -513,6 +527,11 @@ enum RulesAction {
         /// Rule id, as `rules list` prints it
         id: String,
     },
+    /// Make an active warn rule block; run it in your own terminal, because an agent may not
+    Promote {
+        /// Rule id, as `rules list` prints it
+        id: String,
+    },
     /// Load and resolve every rule; exit 1 on rule errors, 2 if the check cannot run
     Validate {
         /// Check sources against rules.lock without fetching; exit 2 if they differ
@@ -534,6 +553,7 @@ enum ConfigAction {
 }
 
 fn main() -> Result<()> {
+    pipe::exit_quietly_when_closed();
     let cli = Cli::parse();
     match cli.command {
         Command::Capture { host } => {
@@ -563,8 +583,13 @@ fn main() -> Result<()> {
             dry_run,
             no_corrections,
         } => run_review_comments(pr, since.as_deref(), limit, dry_run, !no_corrections),
-        Command::ReviewAgent { agents } => {
-            if let Err(error) = review_agent::run(&agents, &ask_at_terminal) {
+        Command::ReviewAgent { agents, draft, yes } => {
+            let done = if draft {
+                run_review_draft(yes)
+            } else {
+                review_agent::run(&agents, &ask_at_terminal)
+            };
+            if let Err(error) = done {
                 eprintln!("oncebitten review-agent: {error:#}");
                 std::process::exit(2);
             }
@@ -594,8 +619,15 @@ fn main() -> Result<()> {
             dry_run,
             no_review_comments,
             focus,
+            fixes,
+            yes,
         } => {
-            if let Err(error) = run_suggest(host.as_deref(), dry_run, !no_review_comments, focus) {
+            let result = if fixes {
+                run_suggest_fixes(host.as_deref(), dry_run, yes)
+            } else {
+                run_suggest(host.as_deref(), dry_run, !no_review_comments, focus)
+            };
+            if let Err(error) = result {
                 eprintln!("oncebitten suggest: {error:#}");
                 std::process::exit(2);
             }
@@ -1033,8 +1065,16 @@ fn run_draft(rule: DraftRule) -> Result<()> {
     let row = proposals::find(&store, &queued.proposal)?;
     println!("{}", approval::preview(&row, blocks_command)?);
     let flag = if blocks_command { " --deny" } else { "" };
-    println!("tested: finds the bad example, leaves the fixed one alone");
-    println!("not active yet; show it to the user, and when they agree run:");
+    if row.proven {
+        println!("tested: finds the bad example, leaves the fixed one alone");
+        println!("not active yet; show it to the user, and when they agree run:");
+    } else {
+        let dir = row.dir.context("the draft names no rule directory")?;
+        let runtime = config::runtime_at(&inputs.vars, &inputs.cwd)?;
+        let fix = proposals::proof_fix(&rule::load_rule(&dir)?, &dir, runtime);
+        println!("not ready, accept refuses it without a proof: {fix}");
+        println!("then show it to the user, and when they agree run:");
+    }
     println!("  oncebitten proposals accept {}{flag}", queued.proposal);
     Ok(())
 }
@@ -1051,42 +1091,10 @@ fn run_suggest(
     let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
     let loaded = config::load(&inputs)?;
     let settings = &loaded.config.suggest;
-    let asked = host
-        .map(|name| config::Host::parse(name).with_context(|| format!("unknown host `{name}`")))
-        .transpose()?;
-    if let Some(asked) = asked {
-        suggest::check_host(asked)?;
-    }
-    let (host, agent) = match (asked, &settings.host) {
-        (None, Some(target)) => (target.host, target.agent.clone()),
-        (Some(asked), Some(target)) if target.host == asked => (asked, target.agent.clone()),
-        (asked, _) => triage::flow::target(&loaded.config.triage, asked)?,
-    };
-    suggest::check_host(host)?;
-    let store = if dry_run {
-        let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-        match store::probe(&path)? {
-            store::Probe::Current => Some(Store::open_read_only(&path)?),
-            _ => None,
-        }
-    } else {
-        Some(open_store(&inputs)?)
-    };
-    let rules: Vec<suggest::RuleSummary> = rules::load_skipping_broken(&inputs)
-        .map(|(resolved, _)| resolved.iter().filter_map(suggest::summarize).collect())
-        .unwrap_or_default();
-    let rejections = match &store {
-        Some(store) => {
-            let mut reasons: Vec<String> = Vec::new();
-            for rejection in store.rejections()? {
-                if !reasons.contains(&rejection.reason) {
-                    reasons.push(rejection.reason);
-                }
-            }
-            reasons
-        }
-        None => Vec::new(),
-    };
+    let (host, agent) = suggest_target(&loaded.config, host)?;
+    let store = suggest_store(&inputs, dry_run)?;
+    let rules = rule_summaries(&inputs);
+    let rejections = rejection_reasons(store.as_ref())?;
     let reviews = if review_comments {
         recent_review_comments(&repo, &loaded.config).unwrap_or_else(|error| {
             eprintln!("note: review comments left out: {error:#}");
@@ -1138,17 +1146,7 @@ fn run_suggest(
                 candidate.draft.description, candidate.evidence
             );
         }
-        println!("cwd: {}", repo.display());
-        println!(
-            "argv: {}",
-            serde_json::to_string(
-                &std::iter::once(&inv.program)
-                    .chain(&inv.args)
-                    .collect::<Vec<_>>()
-            )?
-        );
-        println!("prompt:\n{prompt}");
-        return Ok(());
+        return print_call(&repo, &inv, &prompt);
     }
     let store = store.context("no event store")?;
     eprintln!(
@@ -1166,12 +1164,87 @@ fn run_suggest(
     for line in &invalid {
         eprintln!("invalid candidate {line}");
     }
+    candidates.truncate(settings.max_candidates);
+    queue_candidates(&store, &inputs, &repo, &candidates, &rules)
+}
+
+/// The host and agent a `suggest` call uses: `--host`, `suggest.host`, else the triage target.
+fn suggest_target(config: &config::Config, host: Option<&str>) -> Result<(config::Host, String)> {
+    let asked = host
+        .map(|name| config::Host::parse(name).with_context(|| format!("unknown host `{name}`")))
+        .transpose()?;
+    if let Some(asked) = asked {
+        suggest::check_host(asked)?;
+    }
+    let (host, agent) = match (asked, &config.suggest.host) {
+        (None, Some(target)) => (target.host, target.agent.clone()),
+        (Some(asked), Some(target)) if target.host == asked => (asked, target.agent.clone()),
+        (asked, _) => triage::flow::target(&config.triage, asked)?,
+    };
+    suggest::check_host(host)?;
+    Ok((host, agent))
+}
+
+/// A dry run opens an existing store read-only and creates none.
+fn suggest_store(inputs: &Inputs, dry_run: bool) -> Result<Option<Store>> {
+    if !dry_run {
+        return Ok(Some(open_store(inputs)?));
+    }
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    Ok(match store::probe(&path)? {
+        store::Probe::Current => Some(Store::open_read_only(&path)?),
+        _ => None,
+    })
+}
+
+fn rule_summaries(inputs: &Inputs) -> Vec<suggest::RuleSummary> {
+    rules::load_skipping_broken(inputs)
+        .map(|(resolved, _)| resolved.iter().filter_map(suggest::summarize).collect())
+        .unwrap_or_default()
+}
+
+fn rejection_reasons(store: Option<&Store>) -> Result<Vec<String>> {
+    let mut reasons: Vec<String> = Vec::new();
+    for rejection in store
+        .map(Store::rejections)
+        .transpose()?
+        .unwrap_or_default()
+    {
+        if !reasons.contains(&rejection.reason) {
+            reasons.push(rejection.reason);
+        }
+    }
+    Ok(reasons)
+}
+
+fn print_call(repo: &Path, inv: &triage::host::Invocation, prompt: &str) -> Result<()> {
+    println!("cwd: {}", repo.display());
+    println!(
+        "argv: {}",
+        serde_json::to_string(
+            &std::iter::once(&inv.program)
+                .chain(&inv.args)
+                .collect::<Vec<_>>()
+        )?
+    );
+    println!("prompt:\n{prompt}");
+    Ok(())
+}
+
+/// Queues each candidate as a proposal and prints what became of it.
+fn queue_candidates(
+    store: &Store,
+    inputs: &Inputs,
+    repo: &Path,
+    candidates: &[suggest::Candidate],
+    rules: &[suggest::RuleSummary],
+) -> Result<()> {
     let checker = default_checker()?;
-    let prove = |rule: &Rule| prove_rule(&inputs, &checker, rule);
+    let prove = |rule: &Rule| prove_rule(inputs, &checker, rule);
     let now = now_millis()?;
-    for candidate in candidates.iter().take(settings.max_candidates) {
+    for candidate in candidates {
         let id = &candidate.draft.id;
-        match suggest::queue(&store, &inputs, &repo, candidate, &rules, &prove, now) {
+        match suggest::queue(store, inputs, repo, candidate, rules, &prove, now) {
             Ok(suggest::Outcome::Queued { cluster, recorded }) => {
                 let what = match recorded {
                     Recorded::Proposed { proven: true } => "a proven rule",
@@ -1193,6 +1266,202 @@ fn run_suggest(
     }
     println!("next: {}", proposals::LIST_HINT);
     Ok(())
+}
+
+/// The paid step of `review-agent`: shows what one model call would send, asks,
+/// and queues the drafts it returns.
+fn run_review_draft(yes: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let plan = review_draft::plan(&inputs, &repo)?;
+    println!("{}", plan.estimate());
+    if !yes {
+        match ask_at_terminal("Run it?")? {
+            Some(true) => {}
+            Some(false) => {
+                println!("nothing sent");
+                return Ok(());
+            }
+            None => {
+                println!("nothing sent; to run it: oncebitten review-agent --draft --yes");
+                return Ok(());
+            }
+        }
+    }
+    let (drafts, dropped) = plan.ask(&repo)?;
+    for line in &dropped {
+        eprintln!("dropped {line}");
+    }
+    if drafts.is_empty() {
+        println!("no draft: the model found no rule that repeats");
+        return Ok(());
+    }
+    let store = open_store(&inputs)?;
+    queue_candidates(&store, &inputs, &repo, &drafts, &plan.rules)
+}
+
+/// One weekly run over the fix pull requests merged since the last one. It
+/// prints its cost, then asks unless `yes`, and counts in the day's triage budget.
+fn run_suggest_fixes(host: Option<&str>, dry_run: bool, yes: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    use suggest::fixes;
+    use triage::run::{RunError, Runner};
+    let inputs = Inputs::from_process()?;
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let loaded = config::load(&inputs)?;
+    if !dry_run && !loaded.config.suggest.fixes {
+        anyhow::bail!(
+            "reading merged fixes is off; `oncebitten suggest --fixes --dry-run` shows what a run sends and costs, and `fixes = true` under `[suggest]` in the config turns it on"
+        );
+    }
+    let (host, agent) = suggest_target(&loaded.config, host)?;
+    let store = suggest_store(&inputs, dry_run)?;
+    let source = reviews::source(&repo)?;
+    let now = now_millis()?;
+    let last = store
+        .as_ref()
+        .map(|store| store.fix_run(&source))
+        .transpose()?
+        .flatten();
+    if let Some(due) = last
+        .map(|run| run.ts + fixes::WEEK_MS)
+        .filter(|due| *due > now)
+    {
+        println!(
+            "last run less than a week ago; the next one can start at {}",
+            harvest::search_bound(due)?
+        );
+        if !dry_run {
+            return Ok(());
+        }
+    }
+    let kind = forge::select(loaded.config.forge, forge::origin_url(&repo)?.as_deref())?;
+    let backend = forge::backend(kind, &repo);
+    let from_ms = last.map_or(now - fixes::FIRST_RUN_DAYS * capture::DAY_MS, |run| {
+        run.merged_ms
+    });
+    let since = harvest::search_bound(from_ms)?;
+    let mut prs = fixes::fixes(backend.merged_prs(from_ms, now)?);
+    prs.retain(|pr| last.is_none_or(|run| (pr.merged_ms, pr.number) > (run.merged_ms, run.pr)));
+    let batch = fixes::gather(&repo, backend.as_ref(), prs, &loaded.config.corrections)?;
+    let Some(newest) = batch.read.last() else {
+        println!("no fix pull request merged since {since}; nothing to read");
+        return Ok(());
+    };
+    println!(
+        "reads {} fix pull request(s) merged since {since}, up to #{}; {} left for the next run",
+        batch.read.len(),
+        newest.number,
+        batch.left
+    );
+    for note in &batch.notes {
+        eprintln!("note: {note}");
+    }
+    let rules = rule_summaries(&inputs);
+    let context = suggest::Context {
+        rules: rules.clone(),
+        rejections: rejection_reasons(store.as_ref())?,
+        tooling: init::tooling(&repo),
+        ..suggest::Context::default()
+    };
+    let prompt = fixes::prompt(&context, &batch);
+    let day = store::local_day_start_ms(now)?;
+    let spent = match &store {
+        Some(store) => store.triage_runs_since(day)?,
+        None => 0,
+    };
+    let max_per_day = loaded.config.triage.max_per_day;
+    let target = format!("{}:{agent}", host.as_str());
+    println!("{}", fixes::cost(&target, &prompt, spent, max_per_day));
+    let scratch = tempfile::Builder::new()
+        .prefix("oncebitten-suggest-")
+        .tempdir()
+        .context("cannot create a scratch directory")?;
+    let focus = suggest::Focus::Guidance;
+    let inv = suggest::invocation(
+        host,
+        &agent,
+        &prompt,
+        &repo,
+        scratch.path(),
+        fixes::MAX_DRAFTS,
+        focus,
+    )?;
+    if dry_run {
+        return print_call(&repo, &inv, &prompt);
+    }
+    let store = store.context("no event store")?;
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(
+                "stdin is not a terminal, so nobody can agree to the cost; rerun with --yes"
+            );
+        }
+        if !confirm("Run it?")? {
+            println!("nothing sent");
+            return Ok(());
+        }
+    }
+    let send = || -> Result<()> {
+        if store.fix_run(&source)? != last {
+            anyhow::bail!("another run has just read these pull requests; nothing sent");
+        }
+        let run = format!("suggest-fixes:{now}");
+        let Some(claim) =
+            store.claim_triage_run(&run, Some(host.as_str()), now, day, max_per_day)?
+        else {
+            anyhow::bail!(
+                "the day's {max_per_day} runs are used (triage.max_per_day); try again tomorrow"
+            );
+        };
+        let captured = match triage::run::ProcessRunner.run(&inv, &repo, suggest::DEFAULT_TIMEOUT) {
+            Ok(captured) => captured,
+            Err(error) => {
+                if matches!(error, RunError::Missing(_) | RunError::Spawn(_)) {
+                    store.set_triage_outcome(claim, store::TriageOutcome::SpawnFailed)?;
+                }
+                anyhow::bail!("{error}");
+            }
+        };
+        let (parsed, invalid) = suggest::parse(&inv, &captured, &repo, focus)?;
+        for line in &invalid {
+            eprintln!("invalid candidate {line}");
+        }
+        let mut candidates = Vec::new();
+        for candidate in parsed.into_iter().take(fixes::MAX_DRAFTS) {
+            let id = candidate.draft.id.clone();
+            match fixes::checked(candidate, &batch) {
+                Ok(candidate) => candidates.push(candidate),
+                Err(error) => {
+                    eprintln!(
+                        "invalid candidate {}",
+                        review_agent::plain(&format!("{id}: {error:#}"))
+                    );
+                }
+            }
+        }
+        if candidates.is_empty() {
+            println!("nothing worth a rule in these pull requests");
+        } else {
+            queue_candidates(&store, &inputs, &repo, &candidates, &rules)?;
+        }
+        store.set_fix_run(
+            &source,
+            &store::FixRun {
+                ts: now,
+                merged_ms: newest.merged_ms,
+                pr: newest.number,
+            },
+        )
+    };
+    let lock = format!("suggest-fixes:{source}");
+    if !store.try_lock_triage(&lock, now_millis()?, proposals::TRIAGE_LOCK_STALE_MS)? {
+        anyhow::bail!("another run is reading the fixes of this repository; nothing sent");
+    }
+    let done = send();
+    let unlocked = store.unlock_triage(&lock);
+    done?;
+    unlocked
 }
 
 /// Reviewer comments of the five newest pull requests closed in the last 90 days.
@@ -1903,6 +2172,9 @@ fn run_rules(action: RulesAction) -> Result<()> {
                         entry.layer.label()
                     );
                 }
+                if !ci {
+                    suggest_promotions(&inputs);
+                }
             }
             Err(failure) => exit_with(failure),
         },
@@ -1915,6 +2187,20 @@ fn run_rules(action: RulesAction) -> Result<()> {
             Ok(file) => println!("retired {id} in {}", file.display()),
             Err(failure) => exit_with(failure),
         },
+        RulesAction::Promote { id } => {
+            use std::io::IsTerminal;
+            if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
+                eprintln!(
+                    "error: {why}. Only a person can make a rule block. Ask the user to run \
+                     this in their own terminal: oncebitten rules promote {id}"
+                );
+                std::process::exit(2)
+            }
+            match lifecycle::promote(&inputs, &id) {
+                Ok(file) => println!("{id} now blocks, in {}", file.display()),
+                Err(failure) => exit_with(failure),
+            }
+        }
         RulesAction::Rollback { id } => match lifecycle::rollback(&inputs, &id) {
             Ok(rolled) => {
                 println!(
@@ -1934,6 +2220,22 @@ fn run_rules(action: RulesAction) -> Result<()> {
     Ok(())
 }
 
+/// Names the warn rules that fired often enough to judge. A failure to read the
+/// counts goes to stderr, because the list itself is complete.
+fn suggest_promotions(inputs: &Inputs) {
+    match fires::promotable(inputs) {
+        Ok(rules) => {
+            for rule in rules {
+                eprintln!(
+                    "{} warned {} times; if it was right, make it block: oncebitten rules promote {}",
+                    rule.id, rule.fires, rule.id
+                );
+            }
+        }
+        Err(error) => eprintln!("warning: no rule fires read: {error:#}"),
+    }
+}
+
 /// Reads the funnel without creating the store: a missing store prints
 /// `NO_DATA` (or an empty JSON report) and exits 0.
 fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
@@ -1951,6 +2253,10 @@ fn run_stats(since: Option<u32>, json: bool) -> Result<()> {
             match fires::here(&store, &inputs) {
                 Ok(rules) => report.rules = rules,
                 Err(error) => eprintln!("warning: no rule fires shown: {error:#}"),
+            }
+            match fires::old_warnings(&store, &inputs, now_millis()?) {
+                Ok(rules) => report.old_warnings = rules,
+                Err(error) => eprintln!("warning: no old warnings shown: {error:#}"),
             }
             report
         }
@@ -1978,7 +2284,7 @@ fn run_check(base: &str) -> Result<()> {
             for warning in &ran.warnings {
                 eprintln!("warning: {warning}");
             }
-            let code = report_checks(&ran.checked);
+            let code = report_checks(&ran.checked, &ran.warn_only);
             report_excepted(ran.excepted);
             code
         }
@@ -2065,10 +2371,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
         fires::record(&inputs.vars, &inputs.cwd, &fired);
     }
     for (id, validity) in &report.proofs {
-        let level = match stage {
-            Stage::Pr => "error",
-            Stage::PrePush => "warning",
-        };
+        let level = report.proof_level(stage, id);
         eprintln!("{level}: {}", gate::describe(id, validity));
     }
     for (id, reason) in &report.skipped {
@@ -2079,7 +2382,7 @@ fn gate_once(inputs: &Inputs, stage: Stage, base: Option<&str>, format: Format) 
     }
     match format {
         Format::Text => {
-            report_checks(&report.checked);
+            report_checks(&report.checked, &report.warn_only);
         }
         Format::Json => println!(
             "{}",
@@ -2324,23 +2627,28 @@ fn exit_could_not_run(failure: Failure) -> ! {
     std::process::exit(2)
 }
 
-fn report_checks(checked: &[Checked]) -> i32 {
+fn report_checks(checked: &[Checked], warn_only: &BTreeSet<String>) -> i32 {
     for item in checked {
+        let level = if warn_only.contains(&item.id) {
+            "warning: "
+        } else {
+            ""
+        };
         match &item.outcome {
             Outcome::Clean => {}
             Outcome::Fired(findings) => {
                 for finding in findings {
-                    println!("{}", check::format_finding(&item.id, finding));
+                    println!("{level}{}", check::format_finding(&item.id, finding));
                 }
             }
             Outcome::CouldNotRun(reason) => eprintln!(
-                "{}: could not run: {}",
+                "{level}{}: could not run: {}",
                 item.id,
                 check::terminal_safe(reason)
             ),
         }
     }
-    check::exit_code(checked)
+    check::exit_code(checked, warn_only)
 }
 
 fn exit_with(failure: Failure) -> ! {

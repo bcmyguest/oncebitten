@@ -8,6 +8,8 @@
   language: rust
   stages: [pre-push]
   pass_filenames: false
+  # Shows what `warn` rules found: pre-commit hides the output of a hook that passes.
+  verbose: true
   always_run: true
   minimum_pre_commit_version: "3.2.0"
 
@@ -20,6 +22,8 @@
   language: system
   stages: [pre-push]
   pass_filenames: false
+  # Shows what `warn` rules found: pre-commit hides the output of a hook that passes.
+  verbose: true
   always_run: true
   minimum_pre_commit_version: "3.2.0"
 

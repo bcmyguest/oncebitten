@@ -26,7 +26,7 @@ Directories whose names start with `.` are skipped, so a source clone's `.git` i
 |---|---|---|
 | `id` | yes | lowercase kebab-case, equal to the directory name |
 | `description` | yes | text |
-| `mode` | yes | `block`, `steer`. `block` rules run in `check` and `gate`; `steer` rules run only in agent hooks (see [steer.md](steer.md)). |
+| `mode` | yes | `block`, `warn`, `steer`. `block` rules run in `check` and `gate`; `warn` rules run there too and never fail them (see [lifecycle.md](lifecycle.md#warnings)); `steer` rules run only in agent hooks (see [steer.md](steer.md)). |
 | `status` | yes | `proposed`, `active`, `retired`; only `active` runs (see [lifecycle.md](lifecycle.md)) |
 | `checkout` | no | `main`: the rule runs in the main checkout and not in a linked worktree; default everywhere. `gate pr` and `--ci` ignore the key. A rule it overrides or shadows stays out of the worktree too |
 | `retired_reason` | no | non-empty text; `rules retire` writes it |
@@ -211,7 +211,7 @@ Validation: a judge rule needs a non-empty `rubric`, a non-empty `files` with va
 
 ## Init
 
-`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example: those need a committed proof in CI (see [gate.md](gate.md)).
+`oncebitten init` reads files at the repository root, prints the tools it finds and enables the shipped native presets that wrap them, by adding their ids to `rules.use_examples` in `.oncebitten/config.toml`. It creates the file when missing and otherwise keeps its keys and comments, adding only ids not yet listed. It enables no ast-grep or diff example; list those yourself.
 
 | Tool | Found by | Preset |
 |---|---|---|
@@ -240,7 +240,7 @@ A linked git worktree also uses the main checkout's local rules and `baseline.lo
 
 Local rules add to the shared ones. A local rule with a bare id equal to a project or source rule's id is dropped without an error; the shared rule wins. A local rule may set `overrides = "<source>/<id>"` exactly as a project rule may, and then the local rule wins; the override rescues a bare-id clash only when it names a rule with the local rule's own id. A kept local rule shadows a same-id shipped example, as a project rule does.
 
-`check`, `replay --stale`, `rules list`, `rules validate`, `gate pre-push`, the steer hook, `rules retire` and `rules rollback` treat a local rule like a project rule. `rules list` prints its origin as `local`. Baseline entries of local rules live in `.oncebitten/baseline.local.json` as `local/<id>` (see [gate.md](gate.md#baseline)). Nothing reads the layer or that file in CI: with `--ci`, and in `gate pr`, local rules are invisible even when the directory exists.
+`check`, `replay --stale`, `rules list`, `rules validate`, `gate pre-push`, the steer hook, `rules retire`, `rules rollback` and `rules promote` treat a local rule like a project rule. `rules list` prints its origin as `local`. Baseline entries of local rules live in `.oncebitten/baseline.local.json` as `local/<id>` (see [gate.md](gate.md#baseline)). Nothing reads the layer or that file in CI: with `--ci`, and in `gate pr`, local rules are invisible even when the directory exists.
 
 Drafted proposals land here (see [proposals.md](proposals.md)). `proposals deliver --to pr` moves a drafted rule to `.oncebitten/rules/` before committing it, and moves its baseline entries into `baseline.json` and its exceptions to the bare id; `--to rules-repo` copies it and keeps the local one.
 
@@ -267,9 +267,10 @@ Git runs through the `git` binary.
 | `oncebitten draft code\|command "<sentence>" --bad <text> --fixed <text>` | Test one hand-written rule on its examples and queue it for your yes (see [proposals.md](proposals.md#write-a-rule-yourself)) | 0 drafted; 2 refused |
 | `oncebitten rules sync` | Clone or fetch each source, check out `rev` or `origin/HEAD`, write `rules.lock` | 0 on success |
 | `oncebitten rules sync --frozen` | Clone any missing source, check out each locked commit, fetching one only when the clone lacks it; never writes `rules.lock` | 0 on success; 2 when the lock is missing, a source has no entry, the lock names a source the config no longer has, or a locked commit is unreachable after fetching |
-| `oncebitten rules list [--ci]` | Print `id  mode  status  origin` per rule | 0; 1 on rule errors; 2 when the check cannot run |
+| `oncebitten rules list [--ci]` | Print `id  mode  status  origin` per rule; without `--ci`, also name on stderr the `warn` rules that fired 3 times | 0; 1 on rule errors; 2 when the check cannot run |
 | `oncebitten rules validate [--ci]` | Load and resolve every rule | 0 if clean; 1 on rule errors; 2 when the check cannot run |
 | `oncebitten rules retire <id> --reason <text>` | Set `status = "retired"` and `retired_reason` on a project or local rule (see [lifecycle.md](lifecycle.md#retire)) | 0 retired; 2 unknown, source or example rule, empty reason, or already retired |
+| `oncebitten rules promote <id>` | Make an active `warn` rule block (see [lifecycle.md](lifecycle.md#warnings)) | 0; 2 when an agent runs it or the rule is not an active `warn` rule |
 | `oncebitten rules rollback <id>` | Return an active project or local rule to `proposed`, keep its files and proof, print the git commands that restore an earlier version (see [lifecycle.md](lifecycle.md#rollback)) | 0 rolled back; 2 unknown, source or example rule, or not active |
 | `oncebitten exception add\|list` | Add or list exceptions in `.oncebitten/exceptions.toml` (see [lifecycle.md](lifecycle.md#exceptions)) | 0; 2 invalid entry or file |
 | `oncebitten doctor [--gateway <endpoint>]` | Read-only checks of the installation and the repository (see [doctor.md](doctor.md)) | 0 no check failed; 1 a check failed |
@@ -372,4 +373,4 @@ An ast-grep or diff rule accepts a `local` or an `openshell` proof. With `sandbo
 
 `proof.json` is text that anybody can write, so the gate and `doctor` do not trust it: they rerun the fixtures themselves (see [gate.md](gate.md#proofs)).
 
-Shipped examples are extracted to the data directory on each machine, so a proof written there stays on that machine. To prove an example for CI, copy it into `.oncebitten/rules/` under an id of its own, replay it and commit the proof.
+A shipped example listed in `rules.use_examples` needs no `proof.json`: it comes out of the binary, and the gate and `doctor` rerun its fixtures. A copy in `.oncebitten/rules/` is your rule and needs a proof of its own.

@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::config::{self, Inputs, Runtime, SessionTrigger, Triggers, GIT_MARKER};
+use crate::doctor;
 use crate::duplicates::{first_match, Candidate, Mark};
 use crate::evidence::{self, Cluster};
 use crate::held;
 use crate::hits;
 use crate::proof::{self, Replayed, Validity};
 use crate::replay::Verdict;
-use crate::rule::{self, Check, Rule, Status, Trigger};
+use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure};
 use crate::signal;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
@@ -362,6 +363,13 @@ fn record_answer(
     {
         steer_fixtures(store, &repo, cluster, &mut steered)?;
     }
+    // A rule learned from a session has no track record, so it starts as a warning.
+    if steered.mode == Mode::Block
+        && steered.engine != Engine::Judge
+        && cluster.class != signal::SUGGESTION
+    {
+        steered.mode = Mode::Warn;
+    }
     let draft = &steered;
     let existing = load_rules(inputs).context("the current rules do not load")?;
     if existing.iter().any(|resolved| resolved.rule.id == draft.id) {
@@ -567,6 +575,29 @@ fn queue_written(
     Ok(Recorded::Proposed { proven })
 }
 
+/// The one next step for a draft without a proof that counts here.
+pub fn proof_fix(rule: &Rule, dir: &Path, runtime: Runtime) -> String {
+    let in_local = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == DRAFT_RULES[1]);
+    // `replay` looks rules up by qualified id.
+    let replay = if in_local {
+        format!("oncebitten replay local/{}", rule.id)
+    } else {
+        format!("oncebitten replay {}", rule.id)
+    };
+    let sandboxed = runtime == Runtime::Openshell && !matches!(rule.check, Check::Steer(_));
+    if sandboxed && !doctor::openshell_on_path() {
+        return format!(
+            "this project proves rules in OpenShell (sandbox.runtime = \"openshell\"), which is \
+             not installed; install it with {}, then run {replay}",
+            doctor::OPENSHELL_INSTALL
+        );
+    }
+    format!("replay it first: {replay}")
+}
+
 /// Flips a waiting proposal to `status = "active"` when its proof stands, or
 /// when its engine is exempt from replay proofs.
 /// Returns the rule directory.
@@ -605,24 +636,17 @@ pub fn accept_under(store: &Store, id: &str, runtime: Runtime) -> Result<PathBuf
     match proof::validity_under(&rule, runtime) {
         _ if !needs_proof => {}
         Validity::Valid => {}
-        Validity::Missing => {
-            let in_local = dir
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == DRAFT_RULES[1]);
-            // `replay` looks rules up by qualified id.
-            let replay_id = if in_local {
-                format!("local/{}", rule.id)
-            } else {
-                rule.id.clone()
-            };
-            bail!(
-                "rule `{}` has no proof; replay it first: oncebitten replay {replay_id}",
-                rule.id
-            )
-        }
+        Validity::Missing => bail!(
+            "rule `{}` has no proof; {}",
+            rule.id,
+            proof_fix(&rule, &dir, runtime)
+        ),
         Validity::Stale(reason) => bail!("rule `{}` has a stale proof: {reason}", rule.id),
-        Validity::NotProven(reason) => bail!("rule `{}` has no valid proof: {reason}", rule.id),
+        Validity::NotProven(reason) => bail!(
+            "rule `{}` has no valid proof: {reason}; {}",
+            rule.id,
+            proof_fix(&rule, &dir, runtime)
+        ),
     }
     let original = std::fs::read_to_string(&rule.file)
         .with_context(|| format!("reading {}", rule.file.display()))?;

@@ -4,6 +4,7 @@
 
 pub mod cite;
 pub mod digest;
+pub mod fixes;
 pub mod size_cap;
 pub mod taxonomy;
 
@@ -25,6 +26,7 @@ use crate::evidence;
 use crate::proof::Replayed;
 use crate::proposals::{self, Recorded, State};
 use crate::registry::Resolved;
+use crate::review_agent;
 use crate::reviews::prove_or_wait;
 use crate::rule::{Check, Rule, Status, Trigger};
 use crate::signal::{Signal, SUGGESTION};
@@ -341,7 +343,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
     }
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     bound(
         &text.split_whitespace().collect::<Vec<_>>().join(" "),
         MAX_LINE_BYTES,
@@ -399,13 +401,17 @@ pub fn guidance_section(files: &[Guidance]) -> String {
     )
 }
 
+fn header(max_candidates: usize) -> String {
+    HEADER
+        .replace("{max}", &max_candidates.to_string())
+        .replace("{categories}", &CATEGORIES.join(", "))
+}
+
 /// The prompt: instructions, then each section of `context` within its caps.
 pub fn prompt(context: &Context, max_candidates: usize) -> String {
     let rules: Vec<String> = context.rules.iter().map(|r| r.line.clone()).collect();
     let focus = context.focus;
-    let mut out = HEADER
-        .replace("{max}", &max_candidates.to_string())
-        .replace("{categories}", &CATEGORIES.join(", "));
+    let mut out = header(max_candidates);
     out.push_str(&format!("\nfocus: {}\n", focus.as_str()));
     if focus.guidance() {
         out.push_str(GUIDANCE_FOCUS);
@@ -649,6 +655,30 @@ fn checked(repo: &Path, locations: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     (kept, refused)
+}
+
+/// Why a draft made from text that anyone can write may not even wait for a person.
+pub(crate) fn untrusted_refusal(candidate: &Candidate) -> Option<&'static str> {
+    let draft = &candidate.draft;
+    if !matches!(draft.engine, Engine::AstGrep | Engine::Diff | Engine::Judge)
+        || draft.command.is_some()
+    {
+        return Some("a draft from text anyone can write may not run a command or steer the agent");
+    }
+    let texts = [
+        &draft.description,
+        &draft.rationale,
+        &draft.bad.content,
+        &draft.fixed.content,
+        &candidate.source,
+        &candidate.evidence,
+    ];
+    texts
+        .into_iter()
+        .chain(&draft.check)
+        .chain(&draft.rubric)
+        .any(|text| review_agent::plain(text) != *text)
+        .then_some("its text holds control characters")
 }
 
 pub(crate) fn engine_name(engine: Engine) -> String {

@@ -4,7 +4,20 @@ Git enforces block rules. Some lessons leave no trace in git: running `sudo`, `g
 
 `check`, `gate` and `baseline update` never run a steer rule. `gate pr` still requires a valid proof for each active steer rule.
 
+## Try one
+
+The rule below ships with oncebitten as `no-sudo`. List it in `.oncebitten/config.toml`, and the agent's next `sudo` is refused:
+
+```toml
+[rules]
+use_examples = ["no-sudo"]
+```
+
+For a command of your own, let [`oncebitten draft command`](proposals.md#write-a-rule-yourself) write the rule and its fixtures.
+
 ## Rule format
+
+A rule is a folder, `.oncebitten/rules/<id>/`, with this `rule.toml` and two recorded events, `fixtures/bad.json` and `fixtures/fixed.json` (see [Fixtures and proofs](#fixtures-and-proofs)). Copying the `rule.toml` alone protects nothing: without the fixtures the hook prints an error on stderr, skips the rule and lets the command run. `oncebitten rules validate` shows what is missing.
 
 ```toml
 id = "no-sudo"
@@ -213,14 +226,3 @@ Sources:
 - Copilot: <https://docs.github.com/en/copilot/reference/hooks-reference> ("`preToolUse` decision control": `permissionDecision` `allow`, `deny`, `ask`; cloud agent and autopilot treat `ask` as `deny`)
 - opencode v2.2.5: the plugin adapter in the opencode binary (`ctx.tool.hook`, `ctx.session.hook`); the v1 `tool.execute.before` docs on opencode.ai do not apply.
 - pi 0.73.1: `docs/extensions.md` and `dist/core/extensions/types.d.ts` in the `@mariozechner/pi-coding-agent` package.
-
-## Example
-
-`examples/no-sudo` ships inactive (`status = "proposed"`). To use it, list it in the project config:
-
-```toml
-[rules]
-use_examples = ["no-sudo"]
-```
-
-A listed example is active and resolves as `examples/no-sudo`.

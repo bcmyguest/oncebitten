@@ -57,8 +57,8 @@ fixtures/fixed.<ext>   # the same thing done right
 corpus/                # similar files that must stay clean
 ```
 
-- `diff`: `mode = "block"`, with `when_changed` and `require_changed` glob arrays. Fixtures are `bad.diff` and `fixed.diff`: changed paths, one per line. The corpus needs at least one such file.
-- `native`: `mode = "block"`, with `command` (array), `fired_exit_codes`, and `fired_output_contains` when the tool uses the same exit code for a crash. To lint only changed files, put `{files}` as a whole argument in `command` and add `files` globs. It has no replay.
+- `diff`: `mode = "block"`, or `"warn"` to report a finding without failing the check, with `when_changed` and `require_changed` glob arrays. Fixtures are `bad.diff` and `fixed.diff`: changed paths, one per line. The corpus needs at least one such file.
+- `native`: `mode = "block"` or `"warn"`, with `command` (array), `fired_exit_codes`, and `fired_output_contains` when the tool uses the same exit code for a crash. To lint only changed files, put `{files}` as a whole argument in `command` and add `files` globs. It has no replay.
 - `steer`: `mode = "steer"`, with a `[steer]` table: `message`, `action` (`inform`, or `deny` to refuse the tool call) and one `[steer.trigger]`: `paths` for a file the agent must leave alone, `prompt` for the user's prompt (with `at = "stop"` the message comes when the agent finishes its turn), or `tool` with `command`, `input` or `on_opaque`. Fixtures are `bad.json` and `fixed.json`, one event each, such as `{"event": "tool", "tool": "Bash", "command": "sudo apt-get install jq"}`. Tool names differ per host; write the glob `{bash,shell,run_shell_command}`.
 - `judge`: a judgement no linter can express, checked by a model on changed lines in `gate pr`. Add `rubric`, `files`, `bad_lines` and `[needs]` with `model = "claude-p"` or `"hs-decide"`. It has no replay; `oncebitten judge eval <rule dir>` must reach `judge.min_precision_percent` first. Use it only when nothing above fits.
 

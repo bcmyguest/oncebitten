@@ -32,6 +32,8 @@ const CORRECTION_CURSORS: &str =
 /// Mode of the store file: its owner reads and writes, nobody else.
 #[cfg(unix)]
 const PRIVATE_MODE: u32 = 0o600;
+const FIX_RUNS: &str = "CREATE TABLE IF NOT EXISTS fix_runs \
+    (source TEXT PRIMARY KEY, ts INTEGER NOT NULL, merged_ms INTEGER NOT NULL, pr INTEGER NOT NULL);";
 const SCHEMA: &str = "
 CREATE TABLE events (
     id INTEGER PRIMARY KEY,
@@ -291,6 +293,14 @@ pub struct TriageFailure {
     pub ts: i64,
     pub host: Option<String>,
     pub error: String,
+}
+
+/// When `suggest --fixes` last ran for a repository, and where it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixRun {
+    pub ts: i64,
+    pub merged_ms: i64,
+    pub pr: u64,
 }
 
 /// A `triage_runs` row, as read back.
@@ -854,6 +864,43 @@ impl Store {
             "INSERT INTO correction_cursors (source, sha) VALUES (?1, ?2) \
              ON CONFLICT(source) DO UPDATE SET sha = excluded.sha",
             params![source, sha],
+        )?;
+        Ok(())
+    }
+
+    /// The last `suggest --fixes` run for `source`, and the last pull request it read.
+    pub fn fix_run(&self, source: &str) -> Result<Option<FixRun>> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'fix_runs')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ts, merged_ms, pr FROM fix_runs WHERE source = ?1",
+                [source],
+                |row| {
+                    Ok(FixRun {
+                        ts: row.get(0)?,
+                        merged_ms: row.get(1)?,
+                        pr: row.get::<_, i64>(2)?.unsigned_abs(),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_fix_run(&self, source: &str, run: &FixRun) -> Result<()> {
+        self.conn.execute_batch(FIX_RUNS)?;
+        self.conn.execute(
+            "INSERT INTO fix_runs (source, ts, merged_ms, pr) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(source) DO UPDATE SET \
+             ts = excluded.ts, merged_ms = excluded.merged_ms, pr = excluded.pr",
+            params![source, run.ts, run.merged_ms, i64::try_from(run.pr)?],
         )?;
         Ok(())
     }
