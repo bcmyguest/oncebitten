@@ -1,7 +1,5 @@
-//! Themes from a scan, recorded as evidence and queued as proposals on the
-//! path review comments use: co-change becomes a diff rule, a dropped call an
-//! ast-grep rule with a self-check, anything else a judge draft that waits
-//! for the step 16 precision gate.
+//! Themes from a scan, recorded as evidence. They draft no rule: a changed
+//! line does not say whether it was a mistake or a migration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -15,16 +13,11 @@ use regex::Regex;
 
 use super::shape::{self, Edit};
 use super::{git, Found, Kind, Marked, Scan, Scope};
-use crate::config::Inputs;
-use crate::evidence::{self, Cluster};
-use crate::forge::ReviewComment;
-use crate::proof::Replayed;
-use crate::proposals::{self, Recorded};
-use crate::reviews::{self, Shape, Theme as ReviewTheme};
-use crate::rule::Rule;
+use crate::evidence;
+use crate::proposals;
+use crate::reviews::{self, Shape};
 use crate::signal::Signal;
 use crate::store::{hex_sha256, Capture, NewEvent, Store};
-use crate::triage::verdict::{Answer, FixKind, Generality, Verdict as TriageVerdict};
 
 /// The `events.host` of every commit-mined theme.
 pub const HOST: &str = "commits";
@@ -116,7 +109,6 @@ pub struct Learned {
     pub cluster: String,
     pub sessions: usize,
     pub status: &'static str,
-    pub queued: Option<std::result::Result<Recorded, String>>,
 }
 
 fn first_line(lines: &[String]) -> Option<String> {
@@ -431,20 +423,16 @@ fn summary_pr(summary: &str) -> Option<u64> {
     SUMMARY_PR.captures(summary)?[1].parse().ok()
 }
 
-/// Records each theme as evidence of its kind, then queues a proposal for
-/// every cluster this run brought to its threshold. A theme recorded before
+/// Records each theme as evidence of its kind. A theme recorded before
 /// (same session, commit and key) stores nothing new.
 /// A theme joins an earlier session of its cluster with the same first line
 /// on each side, or with the same pull request (a squash subject's `(#n)`).
-#[allow(clippy::too_many_arguments)]
 pub fn learn(
     store: &Store,
-    inputs: &Inputs,
     repo: &Path,
     scope: &Scope,
     root: Option<&str>,
     themes: &[Theme],
-    prove: &dyn Fn(&Rule) -> Replayed,
     now: i64,
 ) -> Result<Vec<Learned>> {
     let repo_key = proposals::repo_key(repo);
@@ -521,81 +509,17 @@ pub fn learn(
         keyed.push((theme, id));
     }
     let mut out = Vec::with_capacity(keyed.len());
-    let mut done = BTreeSet::new();
-    let clusters_now = evidence::load(store)?;
-    let mut clusters = clusters_now;
+    let clusters = evidence::load(store)?;
     for (theme, id) in keyed {
-        let cluster = evidence::find(&clusters, &id)?.clone();
-        let fresh = cluster.is_candidate() && done.insert(id.clone());
-        let queued = if fresh && store.proposal(&id)?.is_none() {
-            let result = queue(store, inputs, repo, &cluster, theme, prove, now)
-                .map_err(|error| format!("{error:#}"));
-            clusters = evidence::load(store)?;
-            Some(result)
-        } else {
-            None
-        };
+        let cluster = evidence::find(&clusters, &id)?;
         out.push(Learned {
             theme: theme.clone(),
-            cluster: id,
             sessions: cluster.sessions(),
             status: cluster.status(),
-            queued,
+            cluster: id,
         });
     }
     Ok(out)
-}
-
-/// The draft for a theme: the review-comment drafts, fed a hunk whose added
-/// side is the corrected code and whose removed side is the correction.
-pub fn draft(theme: &Theme, cluster: &str) -> Option<crate::triage::draft::Draft> {
-    let mut hunk = String::from("@@ -1 +1 @@\n");
-    for line in &theme.after {
-        hunk.push_str(&format!("-{line}\n"));
-    }
-    for line in &theme.before {
-        hunk.push_str(&format!("+{line}\n"));
-    }
-    let comment = ReviewComment {
-        path: theme.path.clone(),
-        hunk: theme.path.as_ref().map(|_| hunk),
-        ..ReviewComment::default()
-    };
-    let review = ReviewTheme {
-        shape: theme.shape.clone(),
-        text: theme.text.clone(),
-        comment: 0,
-        position: 0,
-    };
-    reviews::draft(&review, &comment, cluster)
-}
-
-fn queue(
-    store: &Store,
-    inputs: &Inputs,
-    repo: &Path,
-    cluster: &Cluster,
-    theme: &Theme,
-    prove: &dyn Fn(&Rule) -> Replayed,
-    now: i64,
-) -> Result<Recorded> {
-    let answer = Answer {
-        verdict: TriageVerdict {
-            repeatable: true,
-            user_correction: false,
-            root_cause: theme.text.clone(),
-            proposed_fix_kind: FixKind::Lint,
-            generality: Generality::Project,
-            mistake_class: None,
-        },
-        draft: draft(theme, &cluster.id),
-    };
-    let in_repo = Inputs {
-        cwd: repo.to_path_buf(),
-        vars: inputs.vars.clone(),
-    };
-    let prove = |rule: &Rule| reviews::prove_or_wait(rule, prove);
-    proposals::record(store, &in_repo, cluster, &answer, &prove, now)
 }
 
 #[cfg(test)]

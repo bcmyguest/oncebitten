@@ -1,11 +1,11 @@
 ---
 name: harvest-reviews
-description: Harvest review comments and commit-history corrections from a repository's closed pull requests into oncebitten rule proposals, then walk the user through the queue. Use when the user asks to learn rules from PR reviews or review history, to run or schedule the weekly review harvest, or to go through proposals that review comments queued.
+description: Harvest review comments from a repository's closed pull requests into oncebitten rule proposals, with commit-history corrections as evidence, then walk the user through the queue. Use when the user asks to learn rules from PR reviews or review history, to run or schedule the weekly review harvest, or to go through proposals that review comments queued.
 ---
 
 # Harvest review comments
 
-`oncebitten review-comments` without a PR number reads every pull request closed since the last harvest, oldest first, and queues a rule proposal for each theme two pull requests raised. It reads two sources per pull request: its review comments and the corrections in its commits (a line one commit added and a later commit rewrote). `--no-corrections` reads comments only. It calls no model. Reruns read nothing twice: a cursor in the oncebitten data directory holds the last pull request read. Reference: <https://bcmyguest.github.io/oncebitten/review-comments/>.
+`oncebitten review-comments` without a PR number reads every pull request closed since the last harvest, oldest first, and queues a rule proposal for each review theme two pull requests raised. It reads two sources per pull request: its review comments and the corrections in its commits (a line one commit added and a later commit rewrote), which it records as evidence only. `--no-corrections` reads comments only. It calls no model. Reruns read nothing twice: a cursor in the oncebitten data directory holds the last pull request read. Reference: <https://bcmyguest.github.io/oncebitten/review-comments/>.
 
 GitHub only: the repository's `origin` must be on GitHub and `gh auth status` must pass. On GitLab or Azure DevOps the command exits 2; tell the user and stop.
 
