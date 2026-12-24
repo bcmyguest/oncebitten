@@ -23,6 +23,7 @@ use crate::hooks;
 use crate::host::{Host, SteerInput};
 use crate::lifecycle;
 use crate::linter_setting::{self, Edit, Plan};
+use crate::pipes::ANYTHING;
 use crate::proof;
 use crate::proposals::{self, Kind, ProposalRow, State};
 use crate::registry::{Layer, Resolved};
@@ -724,8 +725,13 @@ fn looks_for(rule: &Rule) -> Result<String> {
         Check::Steer(steer) => match &steer.trigger {
             Trigger::Tool {
                 command: Some(command),
+                piped_into,
                 ..
-            } => format!("matches: {command}"),
+            } => match piped_into.as_deref() {
+                None => format!("matches: {command}"),
+                Some(ANYTHING) => format!("matches: {command}\npiped into: any command"),
+                Some(into) => format!("matches: {command}\npiped into: {into}"),
+            },
             Trigger::Tool { name, .. } => format!("matches: each call of the tool {name}"),
             Trigger::Path { globs } => format!("matches: edits of {}", globs.join(", ")),
             Trigger::Prompt { pattern } => format!("matches: prompts like {pattern}"),

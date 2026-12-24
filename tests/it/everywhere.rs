@@ -454,6 +454,40 @@ fn a_sentence_about_all_projects_gets_the_flag_offered() {
 }
 
 #[test]
+fn a_pipe_rule_can_apply_everywhere() {
+    let repo = Repo::new();
+    let mut draft = vec![
+        "draft",
+        "command",
+        "Never pipe npm test in any of my projects",
+        "--bad",
+        "npm test | tail -5",
+        "--fixed",
+        "npm test",
+    ];
+    let here = repo.run(&draft, &[]);
+    assert_eq!(code(&here), 0, "{}", both(&here));
+    let said = stdout(&here);
+    let mut offered = said
+        .lines()
+        .skip_while(|line| !line.contains("all your projects"));
+    let command = offered.nth(1).unwrap_or_else(|| panic!("{said}"));
+    assert!(command.ends_with("--everywhere"), "{said}");
+
+    draft.push("--everywhere");
+    let plain = plain(&repo);
+    let drafted = repo.run_in(&plain, &draft);
+    assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+    let id = proposal(&drafted);
+    let accepted = repo.run_with_yes_in(&plain, &["proposals", "accept", &id, "--deny"]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    for cwd in [&repo.project(), &plain] {
+        assert!(refused(&repo, cwd, "npm test 2>&1 | head").is_some());
+        assert_eq!(refused(&repo, cwd, "npm test"), None);
+    }
+}
+
+#[test]
 fn a_prompt_about_all_projects_gets_a_hint_outside_git() {
     let repo = Repo::new();
     let prompt = json!({"prompt": "Never use git add -A in any of my projects"});

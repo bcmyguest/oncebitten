@@ -172,6 +172,7 @@ struct RawSteer {
 struct RawTrigger {
     tool: Option<String>,
     command: Option<String>,
+    piped_into: Option<String>,
     input: Option<BTreeMap<String, serde_json::Value>>,
     paths: Option<Vec<String>>,
     prompt: Option<String>,
@@ -301,6 +302,9 @@ pub enum Trigger {
     Tool {
         name: String,
         command: Option<String>,
+        /// The command counts only when its output goes down a pipe to a
+        /// command that matches this regex.
+        piped_into: Option<String>,
         /// Tool-input fields that must equal these scalars; a missing field
         /// equals `false` or null.
         input: BTreeMap<String, serde_json::Value>,
@@ -731,10 +735,14 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
     let RawTrigger {
         tool,
         command,
+        piped_into,
         input,
         paths,
         prompt,
     } = raw.trigger;
+    if piped_into.is_some() && command.is_none() {
+        return Err(invalid(file, "[steer.trigger] piped_into needs command"));
+    }
     if input.is_some() && tool.is_none() {
         return Err(invalid(file, "[steer.trigger] input needs tool"));
     }
@@ -753,6 +761,7 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
         (Some(name), command, None, None) => Trigger::Tool {
             name,
             command,
+            piped_into,
             input,
         },
         (None, None, Some(globs), None) if !globs.is_empty() => Trigger::Path { globs },

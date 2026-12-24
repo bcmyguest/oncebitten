@@ -345,6 +345,9 @@ enum DraftRule {
         /// Regex on one simple command, such as `^sudo\b` (default: the bad example's program, subcommand and first flag, and the forms known to do the same, such as `git push -f` for `git push --force`)
         #[arg(long)]
         regex: Option<String>,
+        /// Block the command only when its output is piped into a command this regex matches, such as `^tail\b`; `.` is any command (default, when the pipe is the mistake: any command)
+        #[arg(long, value_name = "REGEX")]
+        piped_into: Option<String>,
         /// Block only the program, subcommand and first flag of the bad example
         #[arg(long, conflicts_with_all = ["regex", "wider"])]
         exact: bool,
@@ -1137,6 +1140,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         DraftRule::Command {
             examples,
             regex,
+            piped_into,
             exact,
             wider,
         } => {
@@ -1145,7 +1149,12 @@ fn run_draft(rule: DraftRule) -> Result<()> {
                 (_, true) => Forms::Wider,
                 _ => Forms::Same,
             };
-            (examples, Look::Command { regex, forms })
+            let look = Look::Command {
+                regex,
+                piped_into,
+                forms,
+            };
+            (examples, look)
         }
     };
     let blocks_command = matches!(look, Look::Command { .. });
