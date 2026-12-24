@@ -87,8 +87,8 @@ oncebitten proposals linter <id>
 ```
 
 1. It shows the change to the configuration file and what the setting flags, which can be more than the pattern (`config.reload` without a call, say), and asks. An agent cannot answer for you ([who can accept](#who-can-accept)).
-2. It writes the change and runs your linter on the bad and the fixed example, read as a file you already have. When the linter misses the bad one or flags the fixed one, the file goes back to what it was and you get the setting to paste.
-3. It says how many places the setting finds today. The linter fails on those until you fix or excuse them. When the linter also reads the rule's own bad example under `.oncebitten/`, it says so: add that directory to the paths your linter skips.
+2. It writes the change and runs your linter on the bad and the fixed example, read as a file you already have. When the linter misses the bad one, or flags the fixed one or cannot read it, the file goes back to what it was and you get the setting to paste.
+3. It says how many places the setting finds today. The linter fails on those until you fix or excuse them. When the linter has no file to read, it says that nothing was counted. A linter skips the examples under `.oncebitten/`, because they end in `.txt`; those of a rule drafted with 0.10.0 or older do not, so when it flags one, add that directory to the paths your linter skips.
 
 | Linter | Files it edits | What it writes |
 |---|---|---|

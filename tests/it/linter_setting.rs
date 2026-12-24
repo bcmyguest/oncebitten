@@ -386,6 +386,43 @@ echo '[]'
     }
 
     #[test]
+    fn a_fixed_example_that_the_linter_cannot_read_is_no_clean_one() {
+        let broken = r#"'[{"code":"invalid-syntax","message":"Expected an expression","filename":"app.py","location":{"row":1}}]'; exit 1"#;
+        let project = drafted(&RUFF.replace("echo '[]'\n", &format!("echo {broken}\n")));
+        let output = project.run_with_yes();
+        let shown = stdout(&output);
+        let why = "ruff could not read your fixed example: Expected an expression";
+        assert!(shown.contains(why), "{}", both(&output));
+        assert_eq!(project.pyproject(), PYPROJECT);
+    }
+
+    #[test]
+    fn a_linter_that_reads_no_file_has_counted_nothing() {
+        for (listed, line) in [
+            (
+                "",
+                "already here: not counted, ruff reads no Python file here",
+            ),
+            // Ruff lists its own configuration too.
+            (
+                "echo /x/pyproject.toml",
+                "already here: not counted, ruff reads no Python file here",
+            ),
+            (
+                "echo /x/pyproject.toml; echo /x/app.py",
+                "already here: ruff flags no place",
+            ),
+        ] {
+            let quiet = format!(
+                "case \"$*\" in\n*--show-files*) {listed}\nexit 0 ;;\n*--stdin-filename*) ;;\n*) echo '[]'; exit 0 ;;\nesac\n"
+            );
+            let project = drafted(&RUFF.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{quiet}"), 1));
+            let output = project.run_with_yes();
+            assert!(stdout(&output).contains(line), "{line}: {}", both(&output));
+        }
+    }
+
+    #[test]
     fn a_linter_that_cannot_run_costs_nothing() {
         let project = drafted("#!/bin/sh\necho 'bad config' >&2\nexit 2\n");
         let output = project.run_with_yes();

@@ -40,8 +40,10 @@ const TIDY_IMPORTS: &str = "flake8-tidy-imports";
 const BANNED_API: &str = "banned-api";
 /// How many files lend their settings to the examples before the linter counts as silent.
 const TRIED_FILES: usize = 3;
-/// Where the example files of the rules are.
+/// Rule folders written before examples ended in `.txt` hold code that a linter reads.
 const RULES: &str = ".oncebitten/";
+/// The code ruff gives a text that is not Python.
+const RUFF_SYNTAX: &str = "invalid-syntax";
 const SHOWN_PLACES: usize = 5;
 const ERROR_LINES: usize = 5;
 
@@ -93,11 +95,21 @@ struct Document {
     ignores: Option<Value>,
 }
 
+/// What the linter made of one example.
+enum Reading {
+    Flagged,
+    Clean,
+    /// Not linted, and why: a syntax error, or a file the linter skips.
+    Unread(String),
+}
+
 struct Finding {
     code: String,
     message: String,
     file: String,
     line: u64,
+    /// Not a finding but the reason why the file was not linted.
+    unread: bool,
 }
 
 impl Paste {
@@ -186,10 +198,10 @@ pub fn plan(inputs: &Inputs, row: &ProposalRow) -> Result<Plan> {
         Ok(after) => after,
         Err(why) => return paste(why),
     };
-    // The project's own version first: it is the one that reads this configuration.
     if after == before {
         bail!("{file} already selects {}", settings[0].rule());
     }
+    // The project's own version first: it is the one that reads this configuration.
     let program = native::find_in_project(tool, &repo);
     let program = match program.or_else(|_| native::find_program(tool, &repo)) {
         Ok(program) => program,
@@ -245,7 +257,7 @@ impl Edit {
         }
         for example in &self.examples {
             // Before the edit, so that a linter that cannot run costs nothing.
-            if self.finds(example, &self.bad)? {
+            if let Reading::Flagged = self.reads(example, &self.bad)? {
                 return Ok(vec![format!(
                     "nothing written: {} already finds your bad example (tried as {example})",
                     self.tool
@@ -282,16 +294,26 @@ impl Edit {
 
     /// The file whose settings found the bad example and not the fixed one.
     fn tested(&self) -> Result<&str> {
+        let mut unread = String::new();
         for example in &self.examples {
-            if self.finds(example, &self.bad)? {
-                if self.finds(example, &self.fixed)? {
-                    bail!("{} also flags your fixed example", self.tool);
+            match self.reads(example, &self.bad)? {
+                Reading::Flagged => {}
+                Reading::Clean => continue,
+                Reading::Unread(why) => {
+                    unread = format!("; it could not read {example}: {why}");
+                    continue;
                 }
-                return Ok(example);
             }
+            return match self.reads(example, &self.fixed)? {
+                Reading::Flagged => bail!("{} also flags your fixed example", self.tool),
+                Reading::Unread(why) => {
+                    bail!("{} could not read your fixed example: {why}", self.tool)
+                }
+                Reading::Clean => Ok(example),
+            };
         }
         bail!(
-            "with the setting, {} did not find your bad example (tried as {})",
+            "with the setting, {} did not find your bad example (tried as {}){unread}",
             self.tool,
             self.examples.join(", ")
         )
@@ -317,8 +339,14 @@ impl Edit {
             Ok(all) => all,
             Err(why) => return vec![format!("already here: not counted, {why:#}")],
         };
+        if found.is_empty() && self.reads_no_code() {
+            return vec![format!(
+                "already here: not counted, {} reads no Python file here",
+                self.tool
+            )];
+        }
         let found = found.iter().filter(|found| self.ours(found));
-        // The rule's own bad example is a file too, unless git ignores it and the linter asks git.
+        // An old rule folder's bad example is no place of the project's.
         let (own, found): (Vec<&Finding>, Vec<&Finding>) =
             found.partition(|found| found.file.starts_with(RULES));
         let own = (!own.is_empty()).then(|| {
@@ -393,8 +421,20 @@ impl Edit {
         }
     }
 
-    /// Whether the linter reports this setting for `text`, read as the file `example`.
-    fn finds(&self, example: &str, text: &str) -> Result<bool> {
+    /// Whether the linter has no code to lint; ruff then prints the same as for clean files
+    /// and lists only its own configuration.
+    fn reads_no_code(&self) -> bool {
+        let args: &[&str] = match self.tool {
+            "ruff" => &["check", "--show-files", "."],
+            // ESLint fails by itself when it finds no file.
+            _ => return false,
+        };
+        self.output(args, None)
+            .is_ok_and(|files| files.lines().all(|file| file.ends_with(".toml")))
+    }
+
+    /// What the linter says of this setting for `text`, read as the file `example`.
+    fn reads(&self, example: &str, text: &str) -> Result<Reading> {
         let found = match self.tool {
             "ruff" => self.run(
                 &[
@@ -414,7 +454,18 @@ impl Edit {
                 Some(text),
             ),
         };
-        Ok(found?.iter().any(|found| self.ours(found)))
+        let found = found?;
+        if found.iter().any(|found| self.ours(found)) {
+            return Ok(Reading::Flagged);
+        }
+        Ok(match found.iter().find(|found| found.unread) {
+            Some(found) => {
+                // ESLint adds advice on its own flags after the reason.
+                let why = found.message.split(". ").next().unwrap_or_default();
+                Reading::Unread(why.to_owned())
+            }
+            None => Reading::Clean,
+        })
     }
 
     /// The ESLint rule that already has options where `example` is.
@@ -467,6 +518,8 @@ impl Edit {
                     message: text(&entry["message"]),
                     file: named(&entry["filename"]),
                     line: entry["location"]["row"].as_u64().unwrap_or(0),
+                    // Older versions give a syntax error no code.
+                    unread: matches!(entry["code"].as_str(), None | Some(RUFF_SYNTAX)),
                 }],
                 _ => {
                     let messages = entry["messages"].as_array().cloned().unwrap_or_default();
@@ -475,6 +528,8 @@ impl Edit {
                         message: text(&message["message"]),
                         file: named(&entry["filePath"]),
                         line: message["line"].as_u64().unwrap_or(0),
+                        // Only a syntax error and an ignored file have this key.
+                        unread: !message["fatal"].is_null(),
                     };
                     messages.iter().map(finding).collect()
                 }
@@ -797,6 +852,7 @@ fn example_paths(inputs: &Inputs, repo: &Path, language: &str, check: &str) -> R
     files.retain(|file| {
         <SupportLang as ast_grep_core::Language>::from_path(file) == Some(wanted)
             && !ESLINT_FILES.contains(&file.as_str())
+            && !file.starts_with(RULES)
     });
     let hit = |file: &String| {
         std::fs::read_to_string(repo.join(file))
