@@ -106,7 +106,7 @@ pub fn file_row(sentence: &str, bad: &str) -> Option<Row> {
         false => format!(r"'?(?:[^\s']*/)?{}'?", escape(file)),
     };
     let regex = format!(
-        r"^\s*(?:(?:\S*/)?(?:(?:sed|perl){WORDS}\s+(?:-\w*i\S*|'-\w*i[^']*'|--in-place\S*){WORDS}\s+{path}|(?:tee|truncate|vi|vim|nvim|nano|emacs|code){WORDS}\s+{path}|(?:cp|mv|install|ln){WORDS}\s+{path}\s*$)|\S+{WORDS}\s+\d*&?>{{1,2}}\|?\s*{path}){END}"
+        r"^\s*(?:(?:\S*/)?(?:(?:sed|perl){WORDS}\s+(?:-[pnlaswEruz0-9]*i\S*|'-[pnlaswEruz0-9]*i[^']*'|--in-place\S*){WORDS}\s+{path}|(?:tee|truncate|vi|vim|nvim|nano|emacs|code){WORDS}\s+{path}|(?:cp|mv|install|ln){WORDS}\s+{path}\s*$)|\S+{WORDS}\s+\d*&?>{{1,2}}\|?\s*{path}){END}"
     );
     if !hits(&regex, bad) {
         return None;
