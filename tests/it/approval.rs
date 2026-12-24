@@ -260,36 +260,6 @@ fn waiting_reminder() -> Repo {
     repo
 }
 
-/// Runs `line` with `sh` in a terminal and types `answer`.
-#[cfg(unix)]
-fn at_terminal(repo: &Repo, line: &str, answer: &str) -> String {
-    use std::io::Write;
-
-    let line = line.replacen("oncebitten", env!("CARGO_BIN_EXE_oncebitten"), 1);
-    let args: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["-q", "/dev/null", "/bin/sh", "-c", &line]
-    } else {
-        vec!["-qec", &line, "/dev/null"]
-    };
-    let mut child = std::process::Command::new("script")
-        .args(&args)
-        .current_dir(repo.project())
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", repo.root.path().join("home"))
-        .env("XDG_CONFIG_HOME", repo.root.path().join("xdg-config"))
-        .env("XDG_DATA_HOME", repo.root.path().join("data"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(answer.as_bytes()).unwrap();
-    let output = child.wait_with_output().unwrap();
-    both(&output)
-}
-
 fn decision(repo: &Repo) -> Value {
     hook(repo, "claude", Some("default"), "sudo true")["hookSpecificOutput"]["permissionDecision"]
         .clone()
@@ -309,7 +279,7 @@ fn accept_in_a_terminal_asks_whether_a_command_rule_blocks() {
         ("remind\n", "is active and reminds the agent", false),
     ] {
         let repo = waiting_reminder();
-        let said = at_terminal(&repo, &plain, answer);
+        let said = repo.at_terminal(&plain, answer, &[]);
         assert!(said.contains("[block/REMIND]"), "{said}");
         assert!(said.contains(says), "{answer:?} {said}");
         assert_eq!(
@@ -320,7 +290,7 @@ fn accept_in_a_terminal_asks_whether_a_command_rule_blocks() {
         assert_eq!(decision(&repo) == "deny", blocks, "{answer:?}");
     }
     let repo = waiting_reminder();
-    let said = at_terminal(&repo, &plain, "yes\n");
+    let said = repo.at_terminal(&plain, "yes\n", &[]);
     assert!(said.contains("neither block nor remind"), "{said}");
     assert!(!is_active(&repo));
 }
@@ -356,7 +326,7 @@ fn an_accepted_reminder_says_so_and_lists_the_same_word() {
 
     #[cfg(unix)]
     {
-        let said = at_terminal(&repo, "oncebitten rules promote local/no-sudo", "");
+        let said = repo.at_terminal("oncebitten rules promote local/no-sudo", "", &[]);
         assert!(said.contains("local/no-sudo now blocks"), "{said}");
         assert!(listed().contains("active  local  blocks"), "{}", listed());
         let doctor = support::stdout(&repo.run(&["doctor"], &[]));
@@ -586,10 +556,10 @@ fn a_person_adds_an_exception_at_a_terminal() {
     let repo = utcnow_blocked();
     let file = repo.project().join(".oncebitten/exceptions.toml");
     let command = shlex::try_join([&["oncebitten"], &EXCEPT[..]].concat()).unwrap();
-    let said = at_terminal(&repo, &command, "n\n");
+    let said = repo.at_terminal(&command, "n\n", &[]);
     assert!(said.contains("no longer checked: src/app.py"), "{said}");
     assert!(!file.exists(), "{said}");
-    let said = at_terminal(&repo, &command, "y\n");
+    let said = repo.at_terminal(&command, "y\n", &[]);
     assert!(file.exists(), "{said}");
 }
 
@@ -610,9 +580,9 @@ fn a_person_allows_todays_findings_at_a_terminal() {
     repo.write("a.py", "import datetime\nx = datetime.datetime.utcnow()\n");
     repo.commit_all("one");
     let file = repo.project().join(".oncebitten/baseline.json");
-    let said = at_terminal(&repo, "oncebitten baseline update", "n\n");
+    let said = repo.at_terminal("oncebitten baseline update", "n\n", &[]);
     assert!(said.contains("a.py: 1 (py-utcnow)"), "{said}");
     assert!(!file.exists(), "{said}");
-    let said = at_terminal(&repo, "oncebitten baseline update", "y\n");
+    let said = repo.at_terminal("oncebitten baseline update", "y\n", &[]);
     assert!(file.exists(), "{said}");
 }

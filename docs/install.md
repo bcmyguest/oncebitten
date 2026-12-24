@@ -13,7 +13,7 @@ No route needs a Rust toolchain. Every release on GitHub carries `oncebitten-<ta
 Once `oncebitten` is on `PATH` ([Command line](#command-line)), one command installs everything else:
 
 ```sh
-oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>]... [--scope user|project] [--share]
+oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>]... [--scope user|project] [--share] [--learn on|off]
 ```
 
 | Step | What `setup` does |
@@ -27,7 +27,7 @@ oncebitten setup [--dry-run] [--yes] [--host <host>]... [--review-agent <name>].
 | Pre-push hook | Writes `.git/hooks/pre-push`, or `pre-push.legacy` beside the hook of prek or pre-commit, which run that file too. It is a short script that runs the gate on the commits the push sends; delete the file to stop it. It runs the `oncebitten` on `PATH`, else the binary that ran `setup`: after `npx oncebitten setup` that is the one in the launcher's cache, and the commands the hook prints then start with its full path. When the copy on `PATH` is older than the script needs, the push is refused, and the message names the copy, its version, the version needed and the command that replaces it. With `--share`, or when the shared config already holds the gate, `setup` runs `prek install --hook-type pre-push` instead, else `pre-commit install --hook-type pre-push`, whichever is on `PATH`; they rename a hook you already have to `pre-push.legacy` and still run it. Otherwise `setup` leaves your hook as it is and writes no file into a `core.hooksPath` directory: the last line of the output then says that pushes from this machine are not checked and gives the line to add, which finds the binary the same way. A pre-push hook that calls `oncebitten gate` counts as installed, and so does the hook of prek or pre-commit when their config holds the gate. |
 | Review agent | Looks for CodeRabbit, Claude, Codex, Cursor Bugbot or GitHub Copilot among the newest 300 line comments on GitHub, and sets `reviews.agents` in `.oncebitten/config.toml` to those it finds. `--review-agent <name>` picks one, `--review-agent none` declines. A config that already sets the key is left alone. Without a signed-in `gh` it says so and the other steps go on. See [review-comments.md](review-comments.md#your-review-agent). |
 
-The plan also says how many times a day oncebitten may run your own agent in the background, on your account, to draft rules, and which setting turns that off (`triage.background`, see [configuration.md](configuration.md)).
+`--learn` needs 0.11.0; see [Background learning](#background-learning).
 
 Outside a git repository `setup` does the host steps only and says so. It ends with what the shipped starter rules find in the repository, and one next step:
 
@@ -55,9 +55,34 @@ agent hosts (user scope):
 ```
 
 - `--dry-run` prints the plan and writes nothing. Whether a hook would change is found by running the install code on a scratch copy of its file.
-- Without `--yes`, `setup` prints the plan and asks once. When stdin is not a terminal it refuses and exits 2; rerun with `--yes`.
+- Without `--yes`, `setup` prints the plan and asks before it writes. When stdin is not a terminal it refuses and exits 2; rerun with `--yes`.
 - A second run prints `nothing to change: already set up` and writes nothing.
 - Exit 0 when done, declined or already set up; 1 when a host or the hook runner failed; 2 on a refusal or an error.
+
+### Background learning
+
+From 0.11.0, `setup` asks about this apart from the plan, and never asks again once you answered:
+
+```text
+May oncebitten draft rules for you in the background?
+  What you get: after one correction, or the same mistake in two sessions, it tries to draft a rule against it. A draft does nothing until you accept it.
+  What it reads: the message in which you corrected the agent, your rules here and why you rejected earlier drafts, the agent's commands and file names, the code it changed and the end of failed commands' output. It removes known secret formats first.
+  What it uses: it runs your own claude (haiku) on your account, at most 10 runs a day, not counting the day's first 3 that fail. Each run makes two calls.
+  To stop: oncebitten setup --learn off
+  If you say no, oncebitten still records corrections in a file on this machine. That calls no model and spends nothing.
+Draft rules in the background? [y/N]
+```
+
+- `y` writes `background = true` under `[triage]` in [your own config file](configuration.md). Enter, or any other answer, writes `background = false`.
+- Nothing asks, and it stays off, with `--yes`, without a terminal, in an agent's shell, or when `claude` (the agent `triage.default` names) is not on `PATH`. The output then names the command that turns it on.
+- `oncebitten setup --learn on` or `--learn off` changes only this setting, at any time. With `--yes` as well, `setup` also installs. An agent's shell can turn it off and is refused `--learn on`.
+- A repository's `.oncebitten/config.toml` can turn it off there. It cannot turn it on: only your own file can.
+- An upgrade from 0.10.0 or older changes nothing: if oncebitten has recorded anything on this machine, background learning stays on without a question, unless your config turned it off.
+- `oncebitten doctor` shows where it stands.
+
+Turning it on covers later corrections. For an earlier one, run `oncebitten triage <id>` with an id from `oncebitten evidence list`. [triage.md](triage.md#daily-budget) has the exact limits.
+
+On 0.10.0 and older it is on after `setup`. To turn it off there, put `background = false` under `[triage]` in your config file.
 
 Plugin records read:
 

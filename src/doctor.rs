@@ -12,12 +12,13 @@ use anyhow::{anyhow, Result};
 
 use crate::baseline;
 use crate::check;
-use crate::config::{self, Inputs, Platform, Runtime};
+use crate::config::{self, Inputs, Loaded, Platform, Runtime};
 use crate::engine::native::{self, find_on_path, spawn_path};
 use crate::exceptions;
 use crate::gate;
 use crate::hooks::{self, HookKind, Scope, ALL_HOOK_KINDS};
 use crate::host::{Host, ALL_HOSTS};
+use crate::learning::{self, State};
 use crate::lockfile;
 use crate::needs;
 use crate::precision;
@@ -233,9 +234,27 @@ pub fn run(inputs: &Inputs, gateway: Option<&str>) -> Vec<Line> {
         _ => openshell(gateway),
     });
     if let Some(loaded) = &loaded {
+        lines.push(background_learning(inputs, loaded));
         lines.extend(triage_hosts(loaded));
     }
     lines
+}
+
+fn background_learning(inputs: &Inputs, loaded: &Loaded) -> Line {
+    let check = "background learning";
+    let said = learning::state_at(inputs, loaded)
+        .and_then(|state| Ok((state, learning::describe(inputs, loaded, state)?)));
+    let (state, text) = match said {
+        Ok(said) => said,
+        Err(error) => {
+            return warn(check, format!("{error:#}"), "see the evidence store line");
+        }
+    };
+    let text = text.replace("\n  ", "; ");
+    match learning::missing_program(&loaded.config) {
+        Some(program) if state == State::On => warn(check, text, install_hint(program)),
+        _ => ok(check, text),
+    }
 }
 
 /// The hook runner: pre-commit, else prek, else uvx, which runs either. A git

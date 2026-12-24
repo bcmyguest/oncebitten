@@ -49,6 +49,7 @@ mod judge_cli;
 mod judge_engine;
 mod judge_precision;
 mod judge_rule;
+mod learning;
 mod lifecycle;
 mod linter_setting;
 mod lsp;

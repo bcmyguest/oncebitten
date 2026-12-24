@@ -22,6 +22,7 @@ export PATH=$SRC/target/release:$PATH
 ROOT=$(mktemp -d)
 mkdir -p "$ROOT/data" "$ROOT/config/oncebitten"
 export XDG_DATA_HOME=$ROOT/data XDG_CONFIG_HOME=$ROOT/config
+printf '[triage]\nbackground = true\n' > "$XDG_CONFIG_HOME/oncebitten/config.toml"
 export ONCEBITTEN_TRIAGE_DEFAULT=$TARGET ONCEBITTEN_TRIAGE_CLAUDE=
 WAIT_SECONDS=300
 pass=0; fail=0
