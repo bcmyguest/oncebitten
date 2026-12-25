@@ -1543,6 +1543,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -2539,6 +2540,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

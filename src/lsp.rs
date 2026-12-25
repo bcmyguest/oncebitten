@@ -16,13 +16,14 @@ use lsp_types::notification::{
     LogMessage, Notification as _, PublishDiagnostics,
 };
 use lsp_types::{
-    CodeDescription, Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    LogMessageParams, MessageType, NumberOrString, Position, PublishDiagnosticsParams, Range,
-    SaveOptions, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, Url,
+    CodeDescription, Diagnostic, DiagnosticSeverity, LogMessageParams, MessageType, NumberOrString,
+    Position, Range, SaveOptions, ServerCapabilities, TextDocumentSyncCapability,
+    TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
 };
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use url::Url;
 
 use crate::config;
 use crate::engine::Finding;
@@ -34,12 +35,45 @@ use crate::rule::{Check, Mode};
 /// Quiet time after the last edit before the rules run.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const SOURCE: &str = "oncebitten";
+/// Characters `Url` leaves bare in a path and `lsp_types::Uri` refuses.
+const BARE: &AsciiSet = &CONTROLS.add(b'[').add(b']').add(b'^').add(b'|');
 
 /// A document to diagnose, or to clear when `text` is `None`.
 struct Job {
     uri: Url,
     version: Option<i32>,
     text: Option<String>,
+}
+
+/// The fields the server reads from any document notification. `lsp_types::Uri`
+/// refuses links some editors send, such as `file:///app/[id].py`, so `uri` is a `Url`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentParams {
+    text_document: Document,
+    #[serde(default)]
+    content_changes: Vec<Change>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Document {
+    uri: Url,
+    version: Option<i32>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Change {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct PublishParams {
+    uri: Url,
+    diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i32>,
 }
 
 /// Serves on stdin and stdout until the client sends `exit`.
@@ -168,7 +202,11 @@ fn work(
                 },
                 _ => Vec::new(),
             };
-            let params = PublishDiagnosticsParams::new(job.uri, diagnostics, job.version);
+            let params = PublishParams {
+                uri: job.uri,
+                diagnostics,
+                version: job.version,
+            };
             let notification = Notification::new(PublishDiagnostics::METHOD.to_owned(), params);
             if sender.send(Message::Notification(notification)).is_err() {
                 return;
@@ -188,56 +226,40 @@ fn log(sender: &crossbeam_channel::Sender<Message>, typ: MessageType, message: S
 
 /// The job a document notification asks for; `texts` keeps the latest text of each open document.
 fn job(notification: Notification, texts: &mut HashMap<Url, String>) -> Option<Job> {
-    match notification.method.as_str() {
-        DidOpenTextDocument::METHOD => {
-            let params: DidOpenTextDocumentParams =
-                serde_json::from_value(notification.params).ok()?;
-            let document = params.text_document;
-            texts.insert(document.uri.clone(), document.text.clone());
-            Some(Job {
-                uri: document.uri,
-                version: Some(document.version),
-                text: Some(document.text),
-            })
-        }
-        DidChangeTextDocument::METHOD => {
-            let params: DidChangeTextDocumentParams =
-                serde_json::from_value(notification.params).ok()?;
-            let text = params.content_changes.into_iter().last()?.text;
-            texts.insert(params.text_document.uri.clone(), text.clone());
-            Some(Job {
-                uri: params.text_document.uri,
-                version: Some(params.text_document.version),
-                text: Some(text),
-            })
-        }
-        DidSaveTextDocument::METHOD => {
-            let params: DidSaveTextDocumentParams =
-                serde_json::from_value(notification.params).ok()?;
-            let uri = params.text_document.uri;
-            let text = match params.text {
-                Some(text) => text,
-                None => texts.get(&uri).cloned()?,
-            };
-            texts.insert(uri.clone(), text.clone());
-            Some(Job {
+    let method = notification.method.as_str();
+    if !matches!(
+        method,
+        DidOpenTextDocument::METHOD
+            | DidChangeTextDocument::METHOD
+            | DidSaveTextDocument::METHOD
+            | DidCloseTextDocument::METHOD
+    ) {
+        return None;
+    }
+    let params: DocumentParams = serde_json::from_value(notification.params).ok()?;
+    let Document { uri, version, text } = params.text_document;
+    let text = match method {
+        DidOpenTextDocument::METHOD => text?,
+        DidChangeTextDocument::METHOD => params.content_changes.into_iter().last()?.text,
+        DidSaveTextDocument::METHOD => match params.text {
+            Some(text) => text,
+            None => texts.get(&uri).cloned()?,
+        },
+        _ => {
+            texts.remove(&uri);
+            return Some(Job {
                 uri,
                 version: None,
-                text: Some(text),
-            })
-        }
-        DidCloseTextDocument::METHOD => {
-            let params: DidCloseTextDocumentParams =
-                serde_json::from_value(notification.params).ok()?;
-            texts.remove(&params.text_document.uri);
-            Some(Job {
-                uri: params.text_document.uri,
-                version: None,
                 text: None,
-            })
+            });
         }
-        _ => None,
-    }
+    };
+    texts.insert(uri.clone(), text.clone());
+    Some(Job {
+        uri,
+        version: version.filter(|_| method != DidSaveTextDocument::METHOD),
+        text: Some(text),
+    })
 }
 
 /// One diagnostic per finding. A native finding has no position, so each
@@ -284,6 +306,12 @@ fn base_diagnostic(resolved: &Resolved) -> Diagnostic {
         code: Some(NumberOrString::String(resolved.id.clone())),
         code_description: Url::from_directory_path(&dir)
             .ok()
+            .and_then(|url| {
+                utf8_percent_encode(url.as_str(), BARE)
+                    .to_string()
+                    .parse()
+                    .ok()
+            })
             .map(|href| CodeDescription { href }),
         source: Some(SOURCE.to_owned()),
         data: Some(json!({ "rule_dir": dir })),
