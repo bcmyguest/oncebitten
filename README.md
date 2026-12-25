@@ -2,18 +2,9 @@
 
 [![PyPI](https://img.shields.io/pypi/v/oncebitten)](https://pypi.org/project/oncebitten/) [![npm](https://img.shields.io/npm/v/oncebitten)](https://www.npmjs.com/package/oncebitten)
 
+<img src="https://raw.githubusercontent.com/bcmyguest/oncebitten/main/docs/media/refused.png" alt="You say it once: never use git push --force, use git push --force-with-lease. Later the agent runs git push --force origin main. oncebitten refuses the command and tells the agent the rule." width="800">
+
 oncebitten stops a coding agent from running a command you have ruled out. You say the rule once, in a sentence, and approve it. From then on the agent's own hook refuses the command before it runs.
-
-```text
-you:      Never use git push --force,
-          use git push --force-with-lease
-          (the agent drafts the rule, you say yes)
-
-agent:    git push --force origin main
-refused:  oncebitten local/never-use-git-push-force:
-          Never use git push --force,
-          use git push --force-with-lease
-```
 
 It works with Claude Code, Codex, Cursor, Copilot, opencode and pi, and can also [refuse a push](#block-a-push) that adds code you ruled out.
 
