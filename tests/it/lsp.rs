@@ -7,9 +7,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use lsp_types::Url;
 use serde_json::{json, Value};
 use support::{both, code, stdout, Repo};
+use url::Url;
 
 const BAD: &str = "import datetime\n\nx = datetime.datetime.utcnow()\n";
 const FIXED: &str = "import datetime\n\nx = datetime.datetime.now(datetime.UTC)\n";
@@ -180,6 +180,19 @@ fn summary(diagnostics: &[Value]) -> Vec<(String, u64, String)> {
         .collect();
     rows.sort();
     rows
+}
+
+#[test]
+fn a_file_name_with_brackets_is_checked() {
+    let repo = utcnow_repo();
+    let file = repo.project().join("src/[id].py");
+    repo.write("src/[id].py", BAD);
+    let mut server = Server::start(&repo);
+
+    assert!(uri(&file).ends_with("/[id].py"), "{}", uri(&file));
+    assert_eq!(server.open(&file, BAD).len(), 1);
+    assert!(server.change(&file, 2, FIXED).is_empty());
+    server.stop();
 }
 
 #[test]
