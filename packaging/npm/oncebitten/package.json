@@ -3,6 +3,19 @@
   "version": "0.13.0",
   "description": "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push",
   "license": "Apache-2.0",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "cursor",
+    "copilot",
+    "opencode",
+    "coding-agent",
+    "ai-agent",
+    "agent-hooks",
+    "guardrails",
+    "git-hooks",
+    "ast-grep"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bcmyguest/oncebitten.git",
