@@ -98,7 +98,7 @@ Until a person accepts, the old rule stays on. [Who can accept](proposals.md#who
 ## Retire
 
 ```sh
-oncebitten rules retire <id> --reason "Python 3.12 removed datetime.utcnow"
+oncebitten rules retire <id> --reason "the linter covers this now"
 ```
 
 Sets `status = "retired"` and `retired_reason` in the rule's `rule.toml`, keeping its comments and layout. A retired rule never runs in `check` or `gate` and needs no proof. The next `baseline update` drops its entries from `baseline.json`.

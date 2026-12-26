@@ -19,9 +19,9 @@ You write the rule; the user turns it on. Take the first row that fits.
 Keep the user's sentence. Say what to do instead: the agent reads it when it is blocked.
 
 ```sh
-oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
-  --lang python --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
-  --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
+oncebitten draft code 'Never use open(path, "w"), use write_atomic(path, text)' \
+  --lang python --pattern 'open($PATH, "w")' \
+  --bad 'open("a.txt", "w")' --fixed 'write_atomic("a.txt", text)'
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
