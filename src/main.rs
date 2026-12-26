@@ -344,6 +344,9 @@ enum DraftRule {
         /// Where the rule does not look: a directory or a glob from the repository root; repeatable
         #[arg(long, conflicts_with = "check")]
         ignore: Vec<String>,
+        /// Also find the pattern under any name a Python import gives it: `t.time()` after `import time as t`
+        #[arg(long, conflicts_with = "check")]
+        renamed_imports: bool,
     },
     /// Block a push that changes some files without another, such as code without its changelog; it makes the examples itself
     Diff {
@@ -1152,6 +1155,7 @@ fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
 /// Tests and queues one hand-written rule, then prints it with the command that asks for the yes.
 fn run_draft(rule: DraftRule) -> Result<()> {
     let inputs = Inputs::from_process()?;
+    let mut renamed = false;
     let (examples, look) = match rule {
         DraftRule::Diff {
             sentence,
@@ -1176,6 +1180,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
             check: None,
             paths,
             ignore,
+            renamed_imports,
         } => {
             let patterns = match pattern.is_empty() {
                 true => {
@@ -1190,6 +1195,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
                 }
                 false => pattern,
             };
+            renamed = renamed_imports;
             (
                 examples,
                 Look::Pattern {
@@ -1197,6 +1203,7 @@ fn run_draft(rule: DraftRule) -> Result<()> {
                     patterns,
                     paths,
                     ignores: ignore,
+                    renamed: Vec::new(),
                 },
             )
         }
@@ -1245,6 +1252,10 @@ fn run_draft(rule: DraftRule) -> Result<()> {
         id: examples.id,
         replaces: examples.replaces,
         everywhere: examples.everywhere,
+    };
+    let request = match renamed {
+        true => drafting::with_renamed_imports(&inputs, &request)?,
+        false => request,
     };
     queue_draft(&inputs, &request)
 }

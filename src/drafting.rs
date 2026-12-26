@@ -99,6 +99,8 @@ pub enum Look {
         patterns: Vec<String>,
         paths: Vec<String>,
         ignores: Vec<String>,
+        /// The patterns named from their module down, to find under any imported name.
+        renamed: Vec<String>,
     },
     /// The text of a full ast-grep rule file.
     CheckFile { language: String, text: String },
@@ -573,8 +575,12 @@ fn draft_command(request: &Request, wider: bool) -> Option<String> {
             patterns,
             paths,
             ignores,
+            renamed,
         } => {
             words.extend(["--lang", language]);
+            if !renamed.is_empty() {
+                words.push("--renamed-imports");
+            }
             for (flag, values) in [
                 ("--pattern", patterns),
                 ("--paths", paths),
@@ -796,6 +802,7 @@ fn explain_pattern(inputs: &Inputs, repo: &Path, request: &Request, draft: &Draf
             patterns,
             paths: Vec::new(),
             ignores: Vec::new(),
+            renamed: Vec::new(),
         };
         build(&other)
     };
@@ -910,6 +917,7 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
         patterns,
         paths,
         ignores,
+        renamed,
     } = &request.look
     else {
         return family_notes(request, &files);
@@ -928,10 +936,15 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
     let mut linters = Vec::new();
     for (index, pattern) in patterns.iter().enumerate() {
         let import = imported(inputs, &repo, &examples(request), language, pattern);
-        if index == 0 {
+        if index == 0 && !renamed.is_empty() {
+            notes.push(format!(
+                "also caught: `{pattern}` under any name that an `import` or `from … import` in the file gives it"
+            ));
+        } else if index == 0 {
             notes.extend(form_notes(request, language, pattern, import.as_ref()));
             if pattern_advice::imported_name(language, pattern).is_some() {
                 notes.extend(pattern_advice::misses(pattern, import.as_ref()));
+                notes.extend(offer_renamed(inputs, request));
             }
         }
         linters.extend(pattern_advice::linter(language, pattern, import.as_ref()));
@@ -940,6 +953,49 @@ pub fn code_notes(inputs: &Inputs, request: &Request) -> Vec<String> {
     linters.dedup();
     notes.extend(linters);
     notes
+}
+
+/// `request` as a rule that also finds its patterns under other imported names.
+pub fn with_renamed_imports(inputs: &Inputs, request: &Request) -> Result<Request> {
+    let mut request = request.clone();
+    let repo = config::repo_root(&inputs.cwd).context("not inside a git repository")?;
+    let texts = request.clone();
+    if let Look::Pattern {
+        language,
+        patterns,
+        renamed,
+        ..
+    } = &mut request.look
+    {
+        for pattern in patterns.iter() {
+            let import = imported(inputs, &repo, &examples(&texts), language, pattern);
+            let full = pattern_advice::from_module(language, pattern, import.as_ref());
+            if full.is_empty() {
+                bail!(
+                    "--renamed-imports takes the dotted name of something Python imports, such as \
+                     `time.time()`, and nothing says where `{pattern}` comes from\n\
+                     put the import in the bad example, or leave the flag out"
+                );
+            }
+            renamed.extend(full);
+        }
+    }
+    Ok(request)
+}
+
+/// The command that also finds renamed imports, when that rule passes the examples.
+fn offer_renamed(inputs: &Inputs, request: &Request) -> Vec<String> {
+    let command = with_renamed_imports(inputs, request)
+        .ok()
+        .filter(|wider| build(wider).is_ok_and(|draft| test(&draft).is_ok()))
+        .and_then(|wider| draft_command(&wider, false));
+    let Some(command) = command else {
+        return Vec::new();
+    };
+    vec![
+        "to catch those too, draft the rule with --renamed-imports in its place:".to_owned(),
+        format!("  {command}"),
+    ]
 }
 
 /// Says when a text search finds more lines than a pattern that is one comment:
@@ -1122,7 +1178,7 @@ fn siblings(request: &Request, language: &str, patterns: &[String]) -> Vec<&'sta
         {
             return false;
         }
-        let Some(scanner) = check_yaml("sibling", name, "m", patterns)
+        let Some(scanner) = check_yaml("sibling", name, "m", patterns, &[])
             .ok()
             .and_then(|check| Scanner::new(&check, "check.yml").ok())
         else {
@@ -1245,12 +1301,15 @@ pub fn build(request: &Request) -> Result<Draft> {
             patterns,
             paths,
             ignores,
+            renamed,
         } => {
             let globs = globs_yaml(paths, ignores)?;
             let siblings = siblings(request, language, patterns);
             let documents = std::iter::once(language.as_str())
                 .chain(siblings)
-                .map(|language| Ok(check_yaml(&id, language, sentence, patterns)? + &globs))
+                .map(
+                    |language| Ok(check_yaml(&id, language, sentence, patterns, renamed)? + &globs),
+                )
                 .collect::<Result<Vec<_>>>()?;
             (
                 Engine::AstGrep,
@@ -1471,16 +1530,28 @@ fn globs_yaml(paths: &[String], ignores: &[String]) -> Result<String> {
 }
 
 /// A JSON string is a valid YAML scalar, so quoting needs no YAML writer.
-fn check_yaml(id: &str, language: &str, message: &str, patterns: &[String]) -> Result<String> {
+fn check_yaml(
+    id: &str,
+    language: &str,
+    message: &str,
+    patterns: &[String],
+    renamed: &[String],
+) -> Result<String> {
     let rule = match patterns {
-        [pattern] => format!("  pattern: {}\n", serde_json::to_string(pattern)?),
+        [pattern] if renamed.is_empty() => {
+            format!("  pattern: {}\n", serde_json::to_string(pattern)?)
+        }
         _ => {
             let mut any = "  any:\n".to_owned();
-            for pattern in patterns {
+            let others = renamed.iter().filter(|full| !patterns.contains(full));
+            for pattern in patterns.iter().chain(others) {
                 any.push_str(&format!(
                     "    - pattern: {}\n",
                     serde_json::to_string(pattern)?
                 ));
+            }
+            for full in renamed {
+                any.extend(pattern_advice::renamed_imports(full, patterns));
             }
             any
         }
