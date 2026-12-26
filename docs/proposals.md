@@ -30,6 +30,7 @@ oncebitten draft diff "Changing src/api/** needs a line in CHANGELOG.md" \
 | `--replaces <rule>` | An active rule to change. It is retired when a person accepts this one; see [Change a rule](lifecycle.md#change-a-rule) |
 | `code --lang <language>` | `python`, `rust`, `javascript`, `typescript` or `tsx`; see [JavaScript and TypeScript](#javascript-and-typescript) |
 | `code --pattern <pattern>` | What to find, as an [ast-grep pattern](https://ast-grep.github.io/guide/pattern-syntax.html); repeatable, and any of them is the mistake. From 0.12.0 you can leave it out when the sentence names the one call that `--bad` makes and `--fixed` does not: `eval` gives `eval($$$ARGS)`, and the output shows it. Otherwise the error shows a pattern to start from |
+| `code --renamed-imports` | Also find the pattern under other imported names (Python, from 0.14.0); see [Renamed imports](#renamed-imports) |
 | `code --check <file>` | A full ast-grep rule file instead of a pattern |
 | `code --paths <glob>` | Where the rule looks: a directory or a glob from the repository root, such as `lib/**`; repeatable. Default: every file |
 | `code --ignore <glob>` | Where the rule does not look; repeatable. A `--check` file says both itself, with `files:` and `ignores:` |
@@ -169,10 +170,12 @@ A draft is about the pipe when the sentence says "pipe", "piped" or "piping", wh
 ```text
 tested: blocks your bad example, lets your fixed example through
 not caught: `time.time` imported under another name, as after `import time as t` or `from time import time`
+to catch those too, draft the rule with --renamed-imports in its place:
+  oncebitten draft code 'Never use time.time(), use time.monotonic()' … --renamed-imports --pattern 'time.time()'
 ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."time.time".msg
 ```
 
-A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses. A `--check` file can catch renamed ones; see [Renamed imports](#renamed-imports). One other form `draft` can write down itself: `Path.cwd()` after `from pathlib import Path` is `pathlib.Path.cwd()` after `import pathlib`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for imports, `object.property`, `name($$$)`, `new Name($$$)`, `$X as any`, `eval`, `alert` and `debugger` (ESLint). [`proposals linter`](#write-the-linters-own-setting) writes it.
+A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses. `--renamed-imports` finds those too; see [Renamed imports](#renamed-imports). One other form `draft` can write down itself: `Path.cwd()` after `from pathlib import Path` is `pathlib.Path.cwd()` after `import pathlib`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for imports, `object.property`, `name($$$)`, `new Name($$$)`, `$X as any`, `eval`, `alert` and `debugger` (ESLint). [`proposals linter`](#write-the-linters-own-setting) writes it.
 
 A pattern that is one comment matches that comment alone: `# type: ignore` is not `# type: ignore[code]`. When a text search of the tracked files finds more lines, `draft` prints how many the pattern misses, the first of them, and a rule for `--check` that finds them all.
 
@@ -182,38 +185,17 @@ When you type a prompt with a sentence that starts with "never", "always", "from
 
 ### Renamed imports
 
-An ast-grep rule can tie a call to the import at the top of the file: use the same metavariable in both, and it matches only when the names agree. This file finds `t.time()` after `import time as t`, and leaves `t.time()` alone when `t` is another module:
+`draft code --renamed-imports` (from 0.14.0) also finds the call under any name that an import in the same file gives it. For `time.time()`:
 
-```yaml
-id: no-time-time
-language: python
-severity: error
-message: Never use time.time(), use time.monotonic()
-rule:
-  any:
-    - pattern: time.time()
-    - all:
-        - pattern: $X.time()
-        - inside:
-            kind: module
-            stopBy: end
-            has:
-              kind: import_statement
-              stopBy: end
-              has:
-                kind: aliased_import
-                all:
-                  - has: { field: name, regex: ^time$ }
-                  - has: { field: alias, pattern: $X }
-```
+| Found | Left alone |
+|---|---|
+| `t.time()` after `import time as t` | `t.time()` after `import clock as t` |
+| `now()` after `from time import time as now` | `now()` after `from clock import time as now` |
+| `time()` after `from time import time` | `time()` without that import |
 
-```sh
-oncebitten draft code "Never use time.time(), use time.monotonic()" --lang python --check no-time-time.yml \
-  --bad 'import time as t
-start = t.time()' --fixed 'start = time.monotonic()'
-```
+It takes patterns such as `time.time()` or `os.path.join($$$ARGS)`: a dotted Python name, called with nothing or with any arguments. When neither the examples nor the repository's files show how the name is imported, the error asks for the import line in `--bad`. A draft without the flag prints the command that adds it, when the wider rule passes your examples.
 
-For `from time import time as now`, add a third entry with the pattern `$X()` and an `import_from_statement` that has `module_name` `^time$`. No ast-grep rule follows a value, as in `f = time.time` and then `f()`; use a linter or a type checker for that. The technique is [Marcelfedz's](https://github.com/ast-grep/ast-grep/discussions/3221).
+The rule file ties each call to its import: ast-grep matches only when the same metavariable stands for the same text in both. The technique is [Marcelfedz's](https://github.com/ast-grep/ast-grep/discussions/3221). No ast-grep rule follows a value, as in `f = time.time` and then `f()`; use a linter or a type checker for that.
 
 ### Write the linter's own setting
 
