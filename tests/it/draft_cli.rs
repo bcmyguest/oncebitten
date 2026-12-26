@@ -1054,6 +1054,113 @@ fn a_dotted_pattern_names_its_qualified_form_and_the_printed_command_catches_bot
     assert!(!shown.contains(missed), "{shown}");
 }
 
+const TIME: [&str; 11] = [
+    "draft",
+    "code",
+    "Never use time.time(), use time.monotonic()",
+    "--lang",
+    "python",
+    "--bad",
+    "import time\nstart = time.time()",
+    "--fixed",
+    "import time\nstart = time.monotonic()",
+    "--pattern",
+    "time.time()",
+];
+
+/// The files in which the drafted rule finds something, one `path` per hit.
+fn hits(shown: &str) -> Vec<&str> {
+    let found = shown.lines().filter(|line| line.starts_with("  "));
+    let found = found.filter_map(|line| line.trim().split_once(".py:"));
+    found.map(|(file, _)| file).collect()
+}
+
+#[test]
+fn the_printed_command_catches_renamed_imports_and_no_other_module() {
+    let repo = Repo::new();
+    for (path, source) in [
+        ("module.py", "import os, time as t\nx = t.time()\n"),
+        (
+            "name.py",
+            "from time import sleep, time as now\nx = now()\n",
+        ),
+        ("bare.py", "from time import sleep, time\nx = time()\n"),
+        ("other_module.py", "import clock as t\nx = t.time()\n"),
+        (
+            "other_name.py",
+            "from clock import time as now\nx = now()\n",
+        ),
+        ("other_bare.py", "from time import sleep\nx = time()\n"),
+        ("other_call.py", "import time as t\nx = t.sleep(1)\n"),
+    ] {
+        repo.write(path, source);
+    }
+    repo.commit_all("app");
+    let shown = stdout(&repo.run(&TIME, &[]));
+    assert!(shown.contains("not caught: `time.time`"), "{shown}");
+    assert_eq!(hits(&shown), Vec::<&str>::new(), "{shown}");
+    // The bad example has two lines, and so has the command.
+    let (_, wider) = shown.split_once("  oncebitten draft code").unwrap();
+    let (wider, _) = wider.split_once("\nruff covers").unwrap();
+    let wider = shlex::split(&format!("draft code{wider}")).unwrap();
+    assert!(
+        wider.iter().any(|word| word == "--renamed-imports"),
+        "{shown}"
+    );
+    let wider: Vec<&str> = wider.iter().map(String::as_str).collect();
+    let drafted = repo.run(&wider, &[]);
+    let shown = stdout(&drafted);
+    let mut found = hits(&shown);
+    found.sort_unstable();
+    assert_eq!(found, ["bare", "module", "name"], "{shown}");
+    assert!(shown.contains("also caught: `time.time()`"), "{shown}");
+    assert!(!shown.contains("not caught"), "{shown}");
+    let (_, accepted) = accept_as(&repo, &["proposals", "accept", &proposal(&drafted)]);
+    assert_eq!(code(&accepted), 0, "{}", both(&accepted));
+    repo.write("new.py", "import time as clock\ny = clock.time()\n");
+    let checked = both(&repo.run(&["check"], &[]));
+    assert!(checked.contains("new.py:2"), "{checked}");
+}
+
+#[test]
+fn renamed_imports_cover_a_class_and_a_nested_module() {
+    let repo = Repo::new();
+    repo.write(
+        "a.py",
+        "from datetime import datetime as dt\nx = dt.utcnow()\n",
+    );
+    repo.write("b.py", "import datetime as d\nx = d.datetime.utcnow()\n");
+    repo.write("c.py", "import datetime\nx = datetime.datetime.utcnow()\n");
+    repo.commit_all("app");
+    let shown = stdout(&repo.run(&[&UTCNOW[..], &["--renamed-imports"]].concat(), &[]));
+    let mut found = hits(&shown);
+    found.sort_unstable();
+    assert_eq!(found, ["a", "b", "c"], "{shown}");
+
+    let repo = Repo::new();
+    repo.write("a.py", "import os.path as p\nx = p.join(a, b)\n");
+    repo.write("b.py", "from os.path import join as j\nx = j(a, b)\n");
+    repo.write("c.py", "from os import path\nx = path.join(a, b)\n");
+    repo.commit_all("app");
+    let mut args = TIME;
+    args[2] = "Never use os.path.join, use pathlib";
+    args[6] = "import os\nx = os.path.join(a, b)";
+    args[8] = "x = Path(a) / b";
+    args[10] = "os.path.join($$$ARGS)";
+    let shown = stdout(&repo.run(&[&args[..], &["--renamed-imports"]].concat(), &[]));
+    let mut found = hits(&shown);
+    found.sort_unstable();
+    assert_eq!(found, ["a", "b", "c"], "{shown}");
+}
+
+#[test]
+fn renamed_imports_need_a_name_from_a_known_module() {
+    let repo = Repo::new();
+    let args = [&CODE[..], &["--renamed-imports"]].concat();
+    let error = draft_error(&repo, &args);
+    assert!(error.contains("nothing says where"), "{error}");
+}
+
 #[test]
 fn the_wrong_one_of_two_dotted_forms_is_answered_with_the_right_one() {
     let repo = Repo::new();

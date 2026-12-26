@@ -99,6 +99,100 @@ fn without_module(dotted: &str) -> Option<&str> {
     CLASSES.contains(&(class, module)).then_some(rest)
 }
 
+/// `pattern` with its name written from the module down, once per module it can
+/// come from: `datetime.datetime.utcnow()` for `datetime.utcnow()`. Empty when
+/// nothing says which module that is.
+pub fn from_module(language: &str, pattern: &str, import: Option<&Import>) -> Vec<String> {
+    let (Some(root), Some(dotted)) = (imported_name(language, pattern), name(pattern)) else {
+        return Vec::new();
+    };
+    let within = |module: &str| in_other_form(pattern, dotted, &format!("{module}.{dotted}"));
+    if without_module(dotted).is_some() {
+        return vec![pattern.to_owned()];
+    }
+    if let Some(Import::From(module)) = import {
+        return match module.starts_with('.') {
+            true => Vec::new(),
+            false => vec![within(module)],
+        };
+    }
+    let class = CLASSES.iter().find(|(class, _)| *class == root);
+    let module = (import == Some(&Import::Module)).then(|| pattern.to_owned());
+    let class = class.map(|(_, module)| within(module));
+    class.into_iter().chain(module).collect()
+}
+
+/// The entries of an ast-grep `any:` that find `full`, a pattern named from its
+/// module down, under every name an import gives it. Each ties the call to its
+/// import through the metavariable `$IMPORTED`. A call that `patterns` finds
+/// anyway gets no entry.
+pub fn renamed_imports(full: &str, patterns: &[String]) -> Vec<String> {
+    let Some(dotted) = name(full) else {
+        return Vec::new();
+    };
+    let call = &full[dotted.len()..];
+    let parts: Vec<&str> = dotted.split('.').collect();
+    let mut entries = Vec::new();
+    for at in 0..parts.len() {
+        let (module, rest) = (parts[..at].join("."), &parts[at + 1..]);
+        let used = |first: &str| [&[first], rest].concat().join(".") + call;
+        // A bare name without a call would match every mention of it.
+        if rest.is_empty() && call.is_empty() {
+            continue;
+        }
+        let renamed = |name: &str| {
+            format!(
+                "kind: aliased_import, all: [{{ has: {{ field: name, regex: '^{}$' }} }}, \
+                 {{ has: {{ field: alias, pattern: $IMPORTED }} }}]",
+                regex::escape(name)
+            )
+        };
+        if !rest.is_empty() {
+            let name = parts[..=at].join(".");
+            entries.push(tied(
+                &used("$IMPORTED"),
+                "import_statement",
+                &[renamed(&name)],
+            ));
+        }
+        if at > 0 {
+            let from = format!("field: module_name, regex: '^{}$'", regex::escape(&module));
+            let plain = format!(
+                "kind: dotted_name, regex: '^{}$', follows: {{ regex: '^import$', stopBy: end }}",
+                regex::escape(parts[at])
+            );
+            for (first, import) in [("$IMPORTED", renamed(parts[at])), (parts[at], plain)] {
+                let import = [from.clone(), import];
+                let used = used(first);
+                if !patterns.contains(&used) {
+                    entries.push(tied(&used, "import_from_statement", &import));
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// One entry of an `any:`: `pattern` in a file that has an import of `kind` with all of `parts`.
+fn tied(pattern: &str, kind: &str, parts: &[String]) -> String {
+    let parts: String = parts
+        .iter()
+        .map(|part| format!("                - has: {{ {part} }}\n"))
+        .collect();
+    format!(
+        "    - all:
+        - pattern: {pattern}
+        - inside:
+            kind: module
+            stopBy: end
+            has:
+              kind: {kind}
+              stopBy: end
+              all:
+{parts}"
+    )
+}
+
 /// The import line that a snippet with the name of `pattern` needs.
 pub fn import_line(pattern: &str, import: Option<&Import>) -> Option<String> {
     let dotted = name(pattern)?;
