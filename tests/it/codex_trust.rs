@@ -5,6 +5,7 @@ use std::fs;
 
 use oncebitten::codex_trust::{describe, plugin_trusted, skipped, Skipped};
 
+#[cfg(unix)]
 use crate::support::{both, write_script, Repo};
 
 const HOOKS: &str = r#"{"hooks":{
