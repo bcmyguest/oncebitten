@@ -1,5 +1,6 @@
 //! The one integration test binary: each module was a file under `tests/`.
 
+mod codex_trust;
 mod support;
 
 mod approval;
