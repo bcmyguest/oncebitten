@@ -55,8 +55,8 @@ git config --global commit.gpgsign false
 install_pip() {
     export UV_TOOL_DIR="$work/uv-tools" UV_TOOL_BIN_DIR="$work/uv-bin"
     case "$mode" in
-        artifacts) uv tool install "$(find_one '*.whl')" >&2 ;;
-        published) uv tool install --refresh "oncebitten==$arg" >&2 ;; # a cached index hides a just-published version
+        artifacts) uv tool install "$(find_one '*.whl')" >&2 || return 1 ;;
+        published) uv tool install --refresh "oncebitten==$arg" >&2 || return 1 ;; # a cached index hides a just-published version
     esac
     echo "$UV_TOOL_BIN_DIR"
 }
@@ -83,9 +83,9 @@ install_npm() {
     mkdir -p "$project"
     echo '{"name":"fresh","private":true}' >"$project/package.json"
     if [ "$mode" = artifacts ]; then
-        (cd "$project" && npm install --no-audit --no-fund "$(find_one 'oncebitten-[0-9]*.tgz')" >&2)
+        (cd "$project" && npm install --no-audit --no-fund "$(find_one 'oncebitten-[0-9]*.tgz')" >&2) || return 1
     else
-        (cd "$project" && npm install --no-audit --no-fund "oncebitten@$arg" >&2)
+        (cd "$project" && npm install --no-audit --no-fund "oncebitten@$arg" >&2) || return 1
     fi
     echo "$project/node_modules/.bin"
 }
@@ -136,12 +136,17 @@ smoke() {
 
 want=""
 [ "$mode" = published ] && want="$arg"
+# The directory is assigned first: a failed install in an argument would not stop the script.
 for channel in $channels; do
     case "$channel" in
-        pip) smoke pip "$(install_pip)" "$want" ;;
+        pip)
+            bin_dir="$(install_pip)" || fail "pip: install failed"
+            smoke pip "$bin_dir" "$want"
+            ;;
         npm)
             [ "$mode" = artifacts ] && serve_release
-            smoke npm "$(install_npm)" "$want"
+            bin_dir="$(install_npm)" || fail "npm: install failed"
+            smoke npm "$bin_dir" "$want"
             ;;
         *) fail "unknown channel $channel" ;;
     esac
