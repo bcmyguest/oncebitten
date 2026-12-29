@@ -7,9 +7,9 @@ Triage turns an evidence cluster into a queued result (see [triage.md](triage.md
 `oncebitten draft` turns one sentence into a tested proposal. Your agent runs it for you, or you do; no model is called.
 
 ```sh
-oncebitten draft code "Never use datetime.utcnow, use datetime.now(UTC)" \
-  --lang python --pattern 'datetime.utcnow()' --pattern 'datetime.datetime.utcnow()' \
-  --bad 'created = datetime.utcnow()' --fixed 'created = datetime.now(UTC)'
+oncebitten draft code 'Never use open(path, "w"), use write_atomic(path, text)' \
+  --lang python --pattern 'open($PATH, "w")' \
+  --bad 'open("a.txt", "w")' --fixed 'write_atomic("a.txt", text)'
 
 oncebitten draft command "Never run npm install, use pnpm add" \
   --bad 'npm install left-pad' --fixed 'pnpm add left-pad'
@@ -172,13 +172,48 @@ not caught: `time.time` imported under another name, as after `import time as t`
 ruff covers this too, under any imported name: select TID251 and set lint.flake8-tidy-imports.banned-api."time.time".msg
 ```
 
-A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses instead of guessing. One of them it can write down: `datetime.utcnow()` after `from datetime import datetime` is `datetime.datetime.utcnow()` after `import datetime`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for imports, `object.property`, `name($$$)`, `new Name($$$)`, `$X as any`, `eval`, `alert` and `debugger` (ESLint). [`proposals linter`](#write-the-linters-own-setting) writes it.
+A pattern matches the text of the code and does not follow imports, so oncebitten names the Python imports it misses. A `--check` file can catch renamed ones; see [Renamed imports](#renamed-imports). One other form `draft` can write down itself: `Path.cwd()` after `from pathlib import Path` is `pathlib.Path.cwd()` after `import pathlib`. `draft` tries that form too. When the rule misses it, the output says `NOT caught` and prints the command that drafts the rule with both patterns. It knows the form from the import in your examples or files, and for `datetime`, `date`, `Path` and `Decimal` without one. The linter line appears for dotted names Python imports, `print`, `eval`, `exec` and a bare `except:` (ruff), and for imports, `object.property`, `name($$$)`, `new Name($$$)`, `$X as any`, `eval`, `alert` and `debugger` (ESLint). [`proposals linter`](#write-the-linters-own-setting) writes it.
 
 A pattern that is one comment matches that comment alone: `# type: ignore` is not `# type: ignore[code]`. When a text search of the tracked files finds more lines, `draft` prints how many the pattern misses, the first of them, and a rule for `--check` that finds them all.
 
 A pattern must be one whole statement or expression. For a part of one, such as `except:` or `.unwrap()`, the error prints a whole pattern that finds your bad example, when it knows one. When `--ignore`, or `files:` in a `--check` file, leaves out the bad example, the error names the path filter: examples are tested as `/corpus/0-bad.<ext>`, so `files:` needs `"/corpus/*"` next to your own globs. `--paths` adds it for you. When no tracked file is under `--paths`, the output says so.
 
 When you type a prompt with a sentence that starts with "never", "always", "from now on", "going forward", "don't use", "do not use" or "stop using", or one that says a change needs another ("Changing the API needs a changelog line", "when the schema changes, docs/schema.md must change too"; from 0.12.0), the [steer hook](steer.md#the-steer-hook) tells the agent about this command. It says nothing for a question, for quoted text, for "don't use that", "don't use the …" or "don't use X for now", and for prompts relayed by another agent.
+
+### Renamed imports
+
+An ast-grep rule can tie a call to the import at the top of the file: use the same metavariable in both, and it matches only when the names agree. This file finds `t.time()` after `import time as t`, and leaves `t.time()` alone when `t` is another module:
+
+```yaml
+id: no-time-time
+language: python
+severity: error
+message: Never use time.time(), use time.monotonic()
+rule:
+  any:
+    - pattern: time.time()
+    - all:
+        - pattern: $X.time()
+        - inside:
+            kind: module
+            stopBy: end
+            has:
+              kind: import_statement
+              stopBy: end
+              has:
+                kind: aliased_import
+                all:
+                  - has: { field: name, regex: ^time$ }
+                  - has: { field: alias, pattern: $X }
+```
+
+```sh
+oncebitten draft code "Never use time.time(), use time.monotonic()" --lang python --check no-time-time.yml \
+  --bad 'import time as t
+start = t.time()' --fixed 'start = time.monotonic()'
+```
+
+For `from time import time as now`, add a third entry with the pattern `$X()` and an `import_from_statement` that has `module_name` `^time$`. No ast-grep rule follows a value, as in `f = time.time` and then `f()`; use a linter or a type checker for that. The technique is [Marcelfedz's](https://github.com/ast-grep/ast-grep/discussions/3221).
 
 ### Write the linter's own setting
 

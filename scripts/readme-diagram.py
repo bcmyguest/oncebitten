@@ -43,7 +43,7 @@ HEADLINE = "Caught. Approved. Enforced."
 TITLE = "oncebitten: caught, approved, enforced"
 DESC = ("Three columns. Caught: a Claude correction, a Codex revert and a failing Cursor test each count as evidence. "
         "Rule: oncebitten proposes the strongest rule that fits, a check over an instruction over nothing, and you "
-        "approve it. Enforced: agent edits, git push and pull requests are checked for py-utcnow: use datetime.now(UTC).")
+        "approve it. Enforced: agent edits, git push and pull requests are checked for no-open-w: use write_atomic(path, text).")
 
 
 def hexc(rgb):
@@ -138,19 +138,19 @@ def caught(s):
     x, w = C1
     y = TOP
     trigger_card(s, y, 112, "Claude")
-    s.text(x + 15, y + 50, "stamp = datetime.utcnow()", "text", size=18, mono=True)
+    s.text(x + 15, y + 50, "open(path, \"w\")", "text", size=18, mono=True)
     bw = 256
     s.rect(x + w - bw - 12, y + 66, bw, 34, "orange", "brown", r=17, sw=1.5)
-    s.text(x + w - 12 - bw / 2, y + 83, "“use datetime.now(UTC)”", "text", anchor="middle")
+    s.text(x + w - 12 - bw / 2, y + 83, "“use write_atomic()”", "text", anchor="middle")
 
     y += 112 + 12
     trigger_card(s, y, 88, "Codex")
     s.text(x + 15, y + 50, "git revert a1b2c3", "text", size=18, mono=True)
-    s.text(x + 15, y + 72, "utcnow → now(UTC)", "muted", size=18, mono=True)
+    s.text(x + 15, y + 72, "open → write_atomic", "muted", size=18, mono=True)
 
     y += 88 + 12
     trigger_card(s, y, 88, "Cursor", tag="pytest")
-    s.text(x + 15, y + 50, "FAILED test_stamp_is_utc", "bad", size=18, mono=True, weight=700)
+    s.text(x + 15, y + 50, "FAILED test_write_atomic", "bad", size=18, mono=True, weight=700)
     s.text(x + 15, y + 72, "PASSED", "ok", size=18, mono=True, weight=700)
 
 
@@ -170,8 +170,8 @@ def rule(s):
     cw = 270
     cx = rx + rw - cw - 16
     s.rect(cx, TOP + 2, cw, check_y - TOP - 2 + 8, "card_hl", "accent", r=8, sw=1.5)
-    s.text(cx + 14, TOP + 20, "py-utcnow", "accent", size=18, mono=True, weight=700)
-    s.text(cx + 14, TOP + 44, s.tspan("flags ", "muted") + s.tspan("datetime.utcnow()", "text", mono=True),
+    s.text(cx + 14, TOP + 20, "no-open-w", "accent", size=18, mono=True, weight=700)
+    s.text(cx + 14, TOP + 44, s.tspan("flags ", "muted") + s.tspan("open(path, \"w\")", "text", mono=True),
            "text", raw=True)
 
     # CHECK: strongest, lit.
@@ -213,11 +213,11 @@ def enforced(s):
     for label in ("agent edit", "git push", "pull request"):
         s.rect(x, y, w, 52, "orange", "brown", sw=1.5)
         s.text(x + 14, y + 26, label, "text", weight=600)
-        s.text(x + w - 14, y + 26, "✗ py-utcnow", "bad", size=18, mono=True, weight=700, anchor="end")
+        s.text(x + w - 14, y + 26, "✗ no-open-w", "bad", size=18, mono=True, weight=700, anchor="end")
         y += 52 + 12
     y += 14
     s.rect(x, y, w, 52, "note", "accent", sw=1.5)
-    s.text(x + w / 2, y + 26, "use datetime.now(UTC)", "note_text", size=18, mono=True, weight=700, anchor="middle")
+    s.text(x + w / 2, y + 26, "use write_atomic()", "note_text", size=18, mono=True, weight=700, anchor="middle")
 
 
 def arrow(s, x1, x2, y):

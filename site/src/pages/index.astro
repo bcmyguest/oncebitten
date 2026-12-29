@@ -1,5 +1,5 @@
 ---
-// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of a build for oncebitten 0.11.0; … marks a cut.
+// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of a build for oncebitten 0.11.0, the code rule from 0.12.1; … marks a cut.
 import '@fontsource/dm-sans/latin-400.css';
 import '@fontsource/dm-sans/latin-600.css';
 import '@fontsource/dm-sans/latin-700.css';
@@ -19,14 +19,12 @@ const docs = (slug = '') => withBase(slug ? `docs/${slug}/` : 'docs/');
 const title = site.tagline;
 const canonical = absolute('', Astro.site);
 
-const RULE = `id: no-datetime-utcnow
+const RULE = `id: never-use-open-path
 language: "python"
 severity: error
-message: "Never use datetime.utcnow(), use datetime.now(UTC)"
+message: "Never use open(path, \\"w\\"), use write_atomic(path, text)"
 rule:
-  any:
-    - pattern: "datetime.utcnow()"
-    - pattern: "datetime.datetime.utcnow()"`;
+  pattern: "open(\$PATH, \\"w\\")"`;
 
 const stops = [
   { when: 'Before a command runs', what: '<b>Blocks.</b> A steer rule set to <code>deny</code> refuses the command. A drafted one blocks once you accept it; accept it with <code>--remind</code> and it only reminds the agent. Tested live in Claude Code, Codex and opencode; built for Cursor, Copilot CLI and pi, but not yet tested live there.', command: 'oncebitten steer', slug: 'steer' },
@@ -166,7 +164,7 @@ git push origin +main</code></pre>
           <p><a class="more" href={docs('rules')}>Rule format</a></p>
         </div>
         <figure>
-          <figcaption><code>.oncebitten/rules.local/no-datetime-utcnow/check.yml</code></figcaption>
+          <figcaption><code>.oncebitten/rules.local/never-use-open-path/check.yml</code></figcaption>
           <pre tabindex="0"><code>{RULE}</code></pre>
         </figure>
       </div>
