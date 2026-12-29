@@ -14,17 +14,19 @@ use crate::hits;
 use crate::hooks;
 use crate::pipes::Pipe;
 use crate::proof::{self, Replayed, Validity};
+use crate::redact::redact;
 use crate::registry::EVERYWHERE_PREFIX;
 use crate::replay::Verdict;
 use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure, Home};
 use crate::signal;
 use crate::stated;
+use crate::steer::SteerEvent;
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
-use crate::triage::draft::{default_trigger, recorded_trigger, Draft, Engine};
+use crate::triage::draft::{default_trigger, recorded_trigger, CommandTrigger, Draft, Engine};
 use crate::triage::flow::corrected_turns;
-use crate::triage::prompt::{classes_block, context_block, KnownClass};
+use crate::triage::prompt::{bound, classes_block, context_block, KnownClass};
 use crate::triage::verdict::Answer;
 
 pub const LIST_HINT: &str = "oncebitten proposals list";
@@ -35,6 +37,9 @@ const INFORM_ACTION: &str = "action = \"inform\"";
 const WARN_LINE: &str = "mode = \"warn\"";
 /// Most clean commands a steer draft takes from the store as its corpus.
 const STEER_CORPUS: usize = 5;
+/// Recorded commands a trigger is tried on before the corpus is taken from them.
+const STEER_LOOKBACK: usize = 50;
+const MAX_SHOWN_COMMAND: usize = 200;
 /// A triage lock older than this is taken over. It outlasts two host calls
 /// at the triage timeout plus a sandbox replay.
 pub const TRIAGE_LOCK_STALE_MS: i64 = 30 * 60 * 1000;
@@ -359,7 +364,7 @@ fn record_answer(
         Some(_) => return Ok(Recorded::AlreadyQueued),
     };
     let home = Home::of_draft(inputs, queue == Queue::Everywhere)?;
-    let row = ProposalRow {
+    let mut row = ProposalRow {
         cluster: cluster.id.clone(),
         ts,
         repo: home_key(&home),
@@ -395,13 +400,14 @@ fn record_answer(
         return Ok(Recorded::Finding);
     };
     let mut steered = answered.clone();
+    let mut left_out = None;
     // A drafted trigger has its own fixtures. A suggestion has no recorded command; its fixtures are the agent's own.
     if steered.engine == Engine::Steer
         && steered.prompt.is_none()
-        && steered.trigger.is_none()
+        && !steered.trigger.as_ref().is_some_and(|t| t.own_examples)
         && cluster.class != signal::SUGGESTION
     {
-        steer_fixtures(store, home.path(), cluster, &mut steered)?;
+        left_out = steer_fixtures(store, home.path(), cluster, &mut steered)?;
     }
     // A rule learned from a session has no track record, so it starts as a warning.
     if steered.mode == Mode::Block
@@ -410,6 +416,7 @@ fn record_answer(
     {
         steered.mode = Mode::Warn;
     }
+    row.note = left_out;
     let draft = &steered;
     let existing = home
         .load(inputs)
@@ -538,8 +545,20 @@ pub fn mark_lines(marks: &ProposalMarks) -> Vec<String> {
 
 /// Fills a command steer draft's fixtures from a recorded command, which
 /// becomes `bad`, and from the repo's other successful commands, which become
-/// the corpus. Fails when the evidence holds no such command.
-fn steer_fixtures(store: &Store, repo: &Path, cluster: &Cluster, draft: &mut Draft) -> Result<()> {
+/// the corpus. Fails when the evidence holds no such command. A trigger the
+/// model wrote stays only when it finds that command and not `fixed`. Returns
+/// what to tell the person about commands left out of the corpus.
+fn steer_fixtures(
+    store: &Store,
+    repo: &Path,
+    cluster: &Cluster,
+    draft: &mut Draft,
+) -> Result<Option<String>> {
+    let fixed = draft.fixed_command();
+    draft.trigger = draft
+        .trigger
+        .take()
+        .filter(|trigger| !fixed.as_deref().is_some_and(|fixed| finds(trigger, fixed)));
     let (tool, command) = if cluster.class == signal::USER_CORRECTION {
         corrected_command(store, cluster, draft)?
     } else {
@@ -560,16 +579,69 @@ fn steer_fixtures(store: &Store, repo: &Path, cluster: &Cluster, draft: &mut Dra
             latest.summary.clone(),
         )
     };
-    let corpus: Vec<String> = store
-        .successful_commands(&repo_key(repo), &command, STEER_CORPUS)?
+    draft.trigger = draft
+        .trigger
+        .take()
+        .filter(|trigger| finds(trigger, &command));
+    let ran: Vec<String> = store
+        .successful_commands(&repo_key(repo), &command, STEER_LOOKBACK)?
         .into_iter()
         .map(|event| event.summary)
         .collect();
-    draft.with_recorded_command(&tool, &command, &corpus)
+    // The text or pipe is the mistake, so an earlier command with it is the same mistake.
+    let precise = draft
+        .trigger
+        .as_ref()
+        .filter(|trigger| trigger.is_precise());
+    let (same, mut corpus): (Vec<String>, Vec<String>) = ran
+        .into_iter()
+        .partition(|ran| precise.is_some_and(|trigger| finds(trigger, ran)));
+    corpus.truncate(STEER_CORPUS);
+    draft.with_recorded_command(&tool, &command, &corpus)?;
+    Ok(same.first().map(|first| {
+        let shown = first.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!(
+            "it also blocks {} of the last {STEER_LOOKBACK} commands that succeeded here, such as `{}`",
+            same.len(),
+            bound(&redact(&shown), MAX_SHOWN_COMMAND)
+        )
+    }))
+}
+
+fn finds(trigger: &CommandTrigger, command: &str) -> bool {
+    let event = SteerEvent::Tool {
+        tool: "Bash".to_owned(),
+        command: Some(command.to_owned()),
+        paths: Vec::new(),
+    };
+    trigger
+        .matcher()
+        .is_ok_and(|matcher| matcher.matches(&event))
 }
 
 /// Proves and queues the rule directory `dir`. The caller removes `dir`
 /// unless this returns `Proposed`.
+/// The dropped draft as a command the person can edit and run.
+fn by_hand(draft: &Draft, bad: &str) -> String {
+    let Some(fixed) = draft.fixed_command() else {
+        return String::new();
+    };
+    let words = [
+        "oncebitten",
+        "draft",
+        "command",
+        draft.description.trim(),
+        "--bad",
+        bad,
+        "--fixed",
+        &fixed,
+    ];
+    match shlex::try_join(words) {
+        Ok(command) => format!("\nto write the rule yourself: {}", redact(&command)),
+        Err(_) => String::new(),
+    }
+}
+
 /// The recorded command a correction's steer draft is about: the latest
 /// command of the corrected turns that the draft's own `bad` command, turned
 /// into a trigger, matches. The model picks the command; the store supplies it.
@@ -589,13 +661,23 @@ fn corrected_command(store: &Store, cluster: &Cluster, draft: &Draft) -> Result<
         Some(pipe) => pipe.hits(summary),
         None => trigger.is_match(summary),
     };
-    corrected_turns(store, cluster)?
+    let ran: Vec<(String, String)> = corrected_turns(store, cluster)?
         .into_iter()
         .flat_map(|turn| turn.actions)
-        .rfind(|(tool, summary)| crate::host::is_command_tool(tool) && matches(summary))
-        .context(
-            "a steer draft for a correction needs a recorded command in a corrected turn that its bad fixture matches",
+        .filter(|(tool, _)| crate::host::is_command_tool(tool))
+        .collect();
+    let written = draft.trigger.as_ref();
+    let found = ran
+        .iter()
+        .rfind(|(_, summary)| written.is_some_and(|trigger| finds(trigger, summary)))
+        .or_else(|| ran.iter().rfind(|(_, summary)| matches(summary)));
+    found.cloned().with_context(|| {
+        format!(
+            "a steer draft for a correction needs a recorded command in a corrected turn that its \
+             bad fixture matches{}",
+            by_hand(draft, &named)
         )
+    })
 }
 
 fn queue_written(
@@ -613,7 +695,7 @@ fn queue_written(
     row.rule = Some(draft.id.clone());
     row.dir = Some(dir.to_path_buf());
     row.proven = proven;
-    row.note = note;
+    row.note = note.or(row.note);
     row.rationale = Some(draft.rationale.trim().to_owned());
     // A rule whose hits fail to count stays unmeasured; it never blocks a proposal.
     row.hits = config::repo_root(&inputs.cwd)

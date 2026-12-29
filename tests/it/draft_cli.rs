@@ -1657,3 +1657,29 @@ fn a_draft_says_when_it_is_unsure_which_word_is_the_program() {
     );
     assert!(missed.contains(&"mise exec -- other | tail"), "{drafted}");
 }
+
+#[test]
+fn a_draft_can_name_the_text_that_makes_a_command_a_mistake() {
+    let repo = Repo::new();
+    let args = [
+        "draft",
+        "command",
+        "No co-author lines in commits",
+        "--bad",
+        "git commit -m 'fix\n\nCo-Authored-By: A'",
+        "--fixed",
+        "git commit -m fix",
+        "--regex",
+        r"^git\s+commit\b",
+        "--contains",
+        "(?i)co-authored-by:",
+    ];
+    let shown = enforced(&repo, &args);
+    assert!(shown.contains("containing"), "{shown}");
+    assert!(!shown.contains("also tried"), "{shown}");
+    assert_decisions(
+        &repo,
+        &["git commit -F - <<'EOF'\nx\nCo-Authored-By: B\nEOF"],
+        &["git commit -m x", "git log --grep Co-Authored-By:"],
+    );
+}

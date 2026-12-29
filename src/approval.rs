@@ -647,6 +647,8 @@ pub fn preview(
     if !row.proven {
         let why = row.note.as_deref().unwrap_or("no valid replay on record");
         lines.push(format!("not proven: {why}"));
+    } else if let Some(note) = &row.note {
+        lines.push(note.clone());
     }
     Ok(visible(&lines.join("\n")))
 }
@@ -768,13 +770,20 @@ fn looks_for(rule: &Rule) -> Result<String> {
         Check::Steer(steer) => match &steer.trigger {
             Trigger::Tool {
                 command: Some(command),
+                contains,
                 piped_into,
                 ..
-            } => match piped_into.as_deref() {
-                None => format!("matches: {command}"),
-                Some(ANYTHING) => format!("matches: {command}\npiped into: any command"),
-                Some(into) => format!("matches: {command}\npiped into: {into}"),
-            },
+            } => {
+                let contains = contains.as_ref();
+                let contains =
+                    contains.map_or(String::new(), |text| format!("\ncontaining: {text}"));
+                let pipe = match piped_into.as_deref() {
+                    None => String::new(),
+                    Some(ANYTHING) => "\npiped into: any command".to_owned(),
+                    Some(into) => format!("\npiped into: {into}"),
+                };
+                format!("matches: {command}{contains}{pipe}")
+            }
             Trigger::Tool { name, .. } => format!("matches: each call of the tool {name}"),
             Trigger::Path { globs } => format!("matches: edits of {}", globs.join(", ")),
             Trigger::Prompt { pattern } => format!("matches: prompts like {pattern}"),

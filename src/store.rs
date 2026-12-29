@@ -22,7 +22,10 @@ const ASKS_TO_LEARN: &str = "CREATE TABLE IF NOT EXISTS asks_to_learn (since INT
 
 const APP_DIR: &str = "oncebitten";
 const DB_FILE: &str = "events.db";
-pub const SUMMARY_LIMIT: usize = 2000;
+/// Characters kept of a command; a commit message's last line must survive.
+pub const SUMMARY_LIMIT: usize = 8000;
+/// Characters kept of a prompt that corrects the agent, and of a refused call.
+pub const TEXT_LIMIT: usize = 2000;
 /// The end of a failed call's error output that is kept.
 pub const ERROR_OUTPUT_LINES: usize = 20;
 pub const ERROR_OUTPUT_BYTES: usize = 2048;
@@ -1088,7 +1091,7 @@ impl Store {
         ts: i64,
         before: i64,
     ) -> Result<()> {
-        let call = truncate_chars(&redact(call), SUMMARY_LIMIT);
+        let call = truncate_chars(&redact(call), TEXT_LIMIT);
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM refused_calls WHERE ts < ?1", [before])?;
         for rule in rules {
@@ -2292,7 +2295,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 }
 
 /// A prompt with a `user-correction` signal keeps its text, cut to
-/// `SUMMARY_LIMIT`, because triage drafts the rule from what the user said.
+/// `TEXT_LIMIT`, because triage drafts the rule from what the user said.
 /// Any other prompt keeps only a SHA-256 digest. Tool summaries keep their
 /// command or path, cut to `SUMMARY_LIMIT`. Kept text loses known secrets first.
 fn stored_summary(event: &NewEvent, signals: &[Signal]) -> String {
@@ -2300,7 +2303,11 @@ fn stored_summary(event: &NewEvent, signals: &[Signal]) -> String {
     if event.kind == KIND_PROMPT && !correction {
         prompt_digest(&event.summary)
     } else {
-        truncate_chars(&redact(&event.summary), SUMMARY_LIMIT)
+        let limit = match event.kind.as_str() {
+            KIND_PROMPT => TEXT_LIMIT,
+            _ => SUMMARY_LIMIT,
+        };
+        truncate_chars(&redact(&event.summary), limit)
     }
 }
 
@@ -2395,7 +2402,7 @@ fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
             event.session_id,
             event.kind,
             prompt_digest(&event.summary),
-            truncate_chars(&redact(&event.summary), SUMMARY_LIMIT),
+            truncate_chars(&redact(&event.summary), TEXT_LIMIT),
             event.ts - PROMPT_REDELIVERY_WINDOW_MS,
             event.ts + PROMPT_REDELIVERY_WINDOW_MS
         ],

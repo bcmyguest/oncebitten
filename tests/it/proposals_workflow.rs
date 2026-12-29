@@ -385,3 +385,68 @@ fn a_manual_triage_leaves_a_queued_proposal_alone() {
     assert_eq!(again, Recorded::AlreadyQueued);
     assert_eq!(store.proposal(&cluster.id).unwrap().unwrap().ts, 10);
 }
+
+const CREDITED: &str =
+    "git add . && git commit -m \"$(cat <<'EOF'\nfix\n\nCo-Authored-By: A\nEOF\n)\"";
+
+fn answer_with(trigger: serde_json::Value, bad: &str, fixed: &str) -> Answer {
+    let mut answer = answer(bad);
+    let draft = answer.draft.as_mut().unwrap();
+    draft.trigger = serde_json::from_value(trigger).unwrap();
+    draft.fixed.content =
+        serde_json::json!({"event": "tool", "tool": "Bash", "command": fixed}).to_string();
+    answer
+}
+
+fn queued(commands: &[&str], answer: &Answer) -> (Sandbox, Store, Recorded) {
+    let sandbox = Sandbox::new();
+    let store = Store::open_in_memory().unwrap();
+    let cluster = corrected(&store, &sandbox.repo(), commands);
+    let inputs = sandbox.inputs();
+    let recorded = proposals::record(&store, &inputs, &cluster, answer, &prove, 10).unwrap();
+    (sandbox, store, recorded)
+}
+
+#[test]
+fn a_trigger_on_the_text_of_a_command_is_proven_though_the_mistake_was_made_before() {
+    let contains = "(?i)co-authored-by:";
+    let trigger = serde_json::json!({
+        "command": r"^git\s+commit\b", "contains": contains, "piped_into": null
+    });
+    let answer = answer_with(trigger, CREDITED, "git add . && git commit -m fix");
+    let before = CREDITED.replace("fix", "an earlier fix");
+    let (sandbox, store, recorded) = queued(&[&before, CREDITED], &answer);
+    assert!(matches!(recorded, Recorded::Proposed { proven: true }));
+    let rule = fs::read_to_string(written_rule(&sandbox).file).unwrap();
+    assert!(rule.contains(contains), "{rule}");
+    let note = store.proposals().unwrap().remove(0).note.unwrap();
+    assert!(note.contains("also blocks"), "{note}");
+    assert!(note.contains("an earlier fix"), "{note}");
+}
+
+#[test]
+fn a_trigger_that_misses_the_command_or_hits_the_fix_gives_way_to_the_recorded_one() {
+    for command in ["^npm", r"^(pip|uv)\b"] {
+        let trigger = serde_json::json!({"command": command});
+        let answer = answer_with(trigger, "pip install flask", "uv add flask");
+        let (sandbox, _, recorded) = queued(&["pip install requests"], &answer);
+        assert!(
+            matches!(recorded, Recorded::Proposed { proven: true }),
+            "{command}"
+        );
+        let rule = fs::read_to_string(written_rule(&sandbox).file).unwrap();
+        assert!(!rule.contains(command), "{rule}");
+    }
+}
+
+#[test]
+fn a_dropped_draft_prints_the_command_that_writes_it() {
+    let sandbox = Sandbox::new();
+    let store = Store::open_in_memory().unwrap();
+    let cluster = corrected(&store, &sandbox.repo(), &["pip install requests"]);
+    let answer = answer("npm install left-pad");
+    let error = proposals::record(&store, &sandbox.inputs(), &cluster, &answer, &prove, 10);
+    let error = format!("{:#}", error.unwrap_err());
+    assert!(error.contains("oncebitten draft command"), "{error}");
+    assert!(error.contains("--bad 'npm install left-pad'"), "{error}");
+}

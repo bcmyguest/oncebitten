@@ -281,6 +281,15 @@ pub struct Act {
     pub places: Vec<Place>,
     /// How many substitutions capture the command's output.
     captured: usize,
+    /// The command with its here-document bodies, its substitutions' too, when it has any.
+    whole: Option<String>,
+}
+
+impl Act {
+    /// The command with the here-document bodies `text` leaves out.
+    pub fn whole(&self) -> &str {
+        self.whole.as_deref().unwrap_or(&self.text)
+    }
 }
 
 /// Two or more stages joined by `|`.
@@ -352,7 +361,16 @@ impl Line {
             opaque,
             places: Vec::new(),
             captured: self.captured,
+            whole: None,
         });
+    }
+
+    /// Gives the texts from `from` on the command as written in full, if it differs.
+    fn wholly(&mut self, from: usize, words: &[String], io: &Io) {
+        let whole = io.whole(words);
+        for act in &mut self.acts[from..] {
+            act.whole.clone_from(&whole);
+        }
     }
 
     /// Gives `places` to the texts from `from` on that have none yet.
@@ -489,11 +507,13 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
     let mut tokens = Vec::new();
     let mut bodies = Vec::new();
     let mut subs = Vec::new();
+    let mut full_subs = Vec::new();
     Scanner {
         chars: &chars,
         tokens: &mut tokens,
         bodies: &mut bodies,
         subs: &mut subs,
+        full_subs: &mut full_subs,
         skipped: Vec::new(),
     }
     .scan(0, false);
@@ -534,6 +554,7 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
             Some(words) => {
                 let (words, mut io) = split_redirections(words, &bodies);
                 io.subs = subs.clone();
+                io.full_subs = full_subs.clone();
                 pipes.keywords(&words, out);
                 walk.begin(&words, end);
                 add(&mut places, &unwrap(words, &io, depth, walk, out));
@@ -569,6 +590,8 @@ struct Scanner<'a> {
     bodies: &'a mut Vec<String>,
     /// Substitutions' source text, indexed by the number after [`SUB_START`].
     subs: &'a mut Vec<String>,
+    /// The same with comments and here-document bodies.
+    full_subs: &'a mut Vec<String>,
     /// Ranges of `chars` left out of a substitution's source text: comments
     /// and here-document bodies.
     skipped: Vec<(usize, usize)>,
@@ -585,6 +608,20 @@ struct Io {
     stdin: Vec<String>,
     /// The line's substitutions' source text.
     subs: Vec<String>,
+    /// The same with comments and here-document bodies.
+    full_subs: Vec<String>,
+}
+
+impl Io {
+    /// The command with every here-document body, or `None` when it has none.
+    fn whole(&self, words: &[String]) -> Option<String> {
+        let subs = (self.full_subs != self.subs).then_some(self.full_subs.as_slice());
+        if self.heredocs.is_empty() && subs.is_none() {
+            return None;
+        }
+        let subs = subs.or(Some(&self.subs));
+        Some(with_redirections(words, self, subs) + &self.heredocs.concat())
+    }
 }
 
 /// One redirection: the operator as written, with the space after it if any,
@@ -727,13 +764,15 @@ impl Scanner<'_> {
             tokens: self.tokens,
             bodies: self.bodies,
             subs: self.subs,
+            full_subs: self.full_subs,
             skipped: Vec::new(),
         };
         inner.tokens.push(Token::Open(Paren::Substitution));
         inner.scan(0, false);
         inner.tokens.push(Token::Close(Paren::Substitution));
         let source = format!("`{}`", inner.source(0, body.len()));
-        self.mark(source, current);
+        let full = format!("`{}`", body.iter().collect::<String>());
+        self.mark(source, full, current);
         end + 1
     }
 
@@ -744,7 +783,10 @@ impl Scanner<'_> {
         let end = self.scan(start + 2, true);
         self.tokens.push(Token::Close(Paren::Substitution));
         let source = self.source(start, end);
-        self.mark(source, current);
+        let full = self.chars[start..end.min(self.chars.len())]
+            .iter()
+            .collect();
+        self.mark(source, full, current);
         end
     }
 
@@ -757,11 +799,12 @@ impl Scanner<'_> {
             .collect()
     }
 
-    fn mark(&mut self, source: String, current: &mut String) {
+    fn mark(&mut self, source: String, full: String, current: &mut String) {
         current.push(SUB_START);
         current.push_str(&self.subs.len().to_string());
         current.push(SUB_END);
         self.subs.push(source);
+        self.full_subs.push(full);
     }
 }
 
@@ -1016,9 +1059,11 @@ fn peel(
             if rest.len() != args.len() {
                 let mut normal = vec!["git".to_owned()];
                 normal.extend_from_slice(rest);
+                let from = out.acts.len();
                 for subs in forms(&normal, io) {
                     out.command(render(&normal, subs));
                 }
+                out.wholly(from, &normal, io);
             }
             let mut inner = walk.clone();
             inner.assign(&assigned);
@@ -1027,7 +1072,9 @@ fn peel(
             for path in paths {
                 let mut moved = vec!["git".to_owned(), "-C".to_owned(), path];
                 moved.extend_from_slice(rest);
+                let from = out.acts.len();
                 out.act(render(&moved, None), false);
+                out.wholly(from, &moved, io);
             }
             places
         }
@@ -1065,12 +1112,14 @@ fn peel(
 /// Lists `words` without and, when there are any, with the redirections,
 /// each with `$()` for a substitution and, when there is one, with its source.
 fn emit(out: &mut Line, words: &[String], io: &Io) {
+    let from = out.acts.len();
     for subs in forms(words, io) {
         out.command(render(words, subs));
         if !io.redirections.is_empty() {
             out.command(with_redirections(words, io, subs));
         }
     }
+    out.wholly(from, words, io);
 }
 
 /// `None` for the form with `$()`, then `Some` for the form with each

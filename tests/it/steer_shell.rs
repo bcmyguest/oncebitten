@@ -654,3 +654,46 @@ fn many_nested_pipes_are_all_read() {
     assert!(wrong(&pipe_rule(r"^tail\b"), &[&line], false).is_empty());
     assert!(wrong(&pipe_rule("^cat$"), &[&line], true).is_empty());
 }
+
+fn text_rule() -> Steer {
+    steer_of(
+        &PIPE_RULE
+            .replace(r"^npm\s+test\b", r"^git\s+commit\b")
+            .replace("piped_into = '{into}'", "contains = '(?i)co-authored-by:'"),
+    )
+}
+
+#[test]
+fn contains_reads_the_command_with_its_here_documents() {
+    let credited = [
+        "git commit -m 'x\n\nCo-Authored-By: A <a@b>'",
+        "cd w && git add . && git commit -m \"$(cat <<'EOF'\nx\n\nCo-Authored-By: A\nEOF\n)\" && git log",
+        "git -C w commit -m \"$(cat <<EOF\nCo-Authored-By: A\nEOF\n)\"",
+        "git commit -m \"`cat <<EOF\nCo-Authored-By: A\nEOF\n`\"",
+        "git commit -F - <<'EOF'\nx\n\nCo-authored-by: A\nEOF",
+        "bash -c 'git commit -m \"Co-Authored-By: A\"'",
+    ];
+    let slipped = wrong(&text_rule(), &credited, true);
+    assert!(slipped.is_empty(), "slipped past: {slipped:#?}");
+    let plain = [
+        "git commit -m x",
+        "git commit -m x && git log --grep Co-Authored-By:",
+        "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && cat <<'EOF'\nCo-Authored-By: A\nEOF",
+        "echo 'Co-Authored-By: A'",
+    ];
+    let caught = wrong(&text_rule(), &plain, false);
+    assert!(caught.is_empty(), "caught: {caught:#?}");
+}
+
+#[test]
+fn contains_and_piped_into_must_both_hold() {
+    let rule = PIPE_RULE.replace(
+        "piped_into = '{into}'",
+        "piped_into = '.'\ncontains = 'slow'",
+    );
+    let steer = steer_of(&rule);
+    assert!(wrong(&steer, &["npm test slow | tail"], true).is_empty());
+    let one = ["npm test slow", "npm test | tail", "npm test | grep slow"];
+    let caught = wrong(&steer, &one, false);
+    assert!(caught.is_empty(), "{caught:#?}");
+}

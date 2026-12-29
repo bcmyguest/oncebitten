@@ -49,7 +49,7 @@ Triggers:
 
 | Trigger | Matches |
 |---|---|
-| `tool = "<glob>"`, optional `command = "<regex>"`, with it optional `piped_into = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, one of whose simple commands matches the regex (see [Command lines](#command-lines)), with `piped_into`, only when that command's output goes [down a pipe](#pipes), and with `input`, whose tool-input fields equal the given values |
+| `tool = "<glob>"`, optional `command = "<regex>"`, with it optional `contains = "<regex>"` and `piped_into = "<regex>"`, optional `input = { <field> = <scalar>, ... }` | a tool call whose tool name matches the glob (case-insensitive), with `command`, one of whose simple commands matches the regex (see [Command lines](#command-lines)), with `contains`, only when that command also [contains such text](#text-in-a-command), with `piped_into`, only when that command's output goes [down a pipe](#pipes), and with `input`, whose tool-input fields equal the given values |
 | `paths = ["<glob>", ...]` | an edit or write tool call touching a file that matches a glob. Paths are repo-relative with `/` separators; `*` stays within one directory, `**` crosses directories. Read tools never match. |
 | `prompt = "<regex>"` | a prompt the user submits |
 
@@ -79,7 +79,7 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | `$( ... )`, backticks, `<( ... )`, `>( ... )`, also inside double quotes and nested | the commands inside, each on its own; the outer command is matched both ways: with `'$()'` in its place (`kill '$()'`) and with the substitution as written (`kill $(pgrep -f x)`, `` kill `pgrep x` ``), minus its comments and here-document bodies; a word with other quoted text is double-quoted (`echo "a b $(date)"`) |
 | `if`, `then`, `else`, `elif`, `while`, `until`, `do`, `!` before a command | the command after them |
 | `# comment` | skipped |
-| here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped, except as a shell's script or an interpreter's input (below) |
+| here-document bodies (`<<EOF ... EOF`, `<<'EOF'`, `<<-EOF`) | skipped by `command`, read by [`contains`](#text-in-a-command), except as a shell's script or an interpreter's input (below) |
 | `NAME=value` before the program | dropped; the command is also matched with them |
 | redirections (`>out`, `2>&1`, `< in`, `<<EOF`, `<<< word`) | matched both ways: the command without them, and with them at the end (`echo x > out.json`); every peeled form keeps them (`sudo echo x > f` is also `echo x > f`) |
 | `/usr/bin/npm` | also matched as `npm` |
@@ -100,6 +100,31 @@ Known gaps:
 - A relative path after `cd` keeps its relative form (a `git` command under `checkout = "main"` excepted): `cd ~/.local/share/temmo/tasks && sed -i s/a/b/ a.json` is matched as `cd ~/.local/share/temmo/tasks` and `sed -i s/a/b/ a.json`, so a pattern naming `temmo/tasks/a.json` misses it. Match on the file name alone, or on `cd` into the directory, to cover it.
 - A pattern never spans two commands of a pipeline: `pgrep -f x | xargs kill` is matched as `pgrep -f x`, `xargs kill` and `kill`, so `kill\b.*pgrep` misses it. To cover it, match the `pgrep` alone (`^pgrep\b.*temmo`), or from 0.12.0 say what it is [piped into](#pipes).
 - A redirection written inside a word without a space before it (`echo x>out`) stays part of that word, quoted: `'x>out'`.
+
+### Text in a command
+
+From 0.14.0, `contains` makes the text inside a command the mistake. This rule refuses a commit whose message has a co-author line and leaves other commits alone:
+
+```toml
+[steer.trigger]
+tool = "{bash,shell,run_shell_command}"
+command = '^git\s+commit\b'
+contains = '(?i)co-authored-by:'
+```
+
+The rule matches when one command matches both regexes. `command` sees it as the table above says. `contains` sees the same command with its redirections and every here-document body, those inside its `$( ... )` included, so it reads the message in both forms:
+
+| Command line | the rule above |
+|---|---|
+| `git commit -m "x` ⏎ `Co-Authored-By: A"` | matches |
+| `git add . && git commit -m "$(cat <<'EOF'` ⏎ `x` ⏎ `Co-Authored-By: A` ⏎ `EOF` ⏎ `)"` | matches |
+| `git commit -F - <<'EOF'` ⏎ `x` ⏎ `Co-Authored-By: A` ⏎ `EOF` | matches |
+| `git commit -m x && git log --grep Co-Authored-By:` | no: the text is in another command |
+| `git commit -F message.txt` | no: the text is in a file |
+
+- `.` stops at the end of a line; start the regex with `(?s)` to cross lines.
+- With `piped_into` too, the command must match all three.
+- oncebitten 0.13.0 and older do not know the key and do not load a rule file that has it, as with [`piped_into`](#pipes): upgrade everyone who shares the rules, and CI, first.
 
 ### Pipes
 
@@ -214,7 +239,7 @@ A steer rule's fixtures are recorded events in the normalized shape:
 
 ## Drafted by triage
 
-Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "deny"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). Triage proves the draft with the matcher when it queues it. The draft blocks nothing until you accept it. `oncebitten proposals accept <id>` makes it block; with `--remind` it only reminds the agent, and `oncebitten rules promote <id>` makes such a rule block later. See [proposals.md](proposals.md#steer-drafts).
+Triage drafts a steer rule when a cluster's evidence is a command, or when a user corrected a command the agent ran. It writes `action = "deny"` and fixtures built from the recorded command (`bad`) and the same repo's other successful commands (corpus). From 0.14.0 the model may name the trigger: the command, the [text in it](#text-in-a-command) that is the mistake, or [the pipe](#pipes). oncebitten uses that trigger only when it finds the recorded command and not the fixed one; otherwise the recorded command gives one. Triage proves the draft with the matcher when it queues it. The draft blocks nothing until you accept it. `oncebitten proposals accept <id>` makes it block; with `--remind` it only reminds the agent, and `oncebitten rules promote <id>` makes such a rule block later. See [proposals.md](proposals.md#steer-drafts).
 
 For agent behaviour that no command and no check on changed files catches, triage drafts a prompt rule with `at = "stop"` and `action = "inform"`. The model writes the prompt regex, the message and the prompt-event fixtures; triage accepts the draft only when the regex matches `bad`, misses `fixed` and every corpus prompt, and does not match the empty string. `accept --deny` refuses such a rule. See [proposals.md](proposals.md#prompt-steer-drafts).
 
