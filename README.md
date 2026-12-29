@@ -88,7 +88,7 @@ Code that was there before does not block you. A rule can also say that [changin
 - It is no sandbox. It catches a mistake, not an agent that sets out to get round it: the agent [can edit the rules or take the hooks out](docs/lifecycle.md#what-an-agent-can-still-turn-off).
 - It stops only the forms a rule matches. The rule above misses a git alias and a script that pushes.
 - `git push --no-verify` skips the push check; the [CI gate](docs/gate.md) does not depend on it.
-- It is pre-alpha: commands and file formats can change. Blocking was tried with real runs of Claude Code, Codex and opencode; for Cursor, Copilot and pi it [follows their documentation](docs/steer.md#hosts).
+- It is new: commands and file formats can still change before 1.0. Blocking was tried with real runs of Claude Code, Codex and opencode; for Cursor, Copilot and pi it [follows their documentation](docs/steer.md#hosts).
 
 ## Remove
 
