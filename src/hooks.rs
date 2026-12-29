@@ -637,6 +637,11 @@ fn is_ours(hook: &Value) -> bool {
     hook["command"].as_str().is_some_and(is_capture_command)
 }
 
+/// Whether `hook` is any of the hooks oncebitten installs.
+pub fn is_any(hook: &Value) -> bool {
+    is_ours(hook) || is_steer(hook) || is_post_edit(hook)
+}
+
 fn is_capture_command(command: &str) -> bool {
     ALL_HOSTS.into_iter().any(|host| {
         command

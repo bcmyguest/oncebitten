@@ -12,6 +12,7 @@ use anyhow::{anyhow, Result};
 
 use crate::baseline;
 use crate::check;
+use crate::codex_trust;
 use crate::config::{self, Inputs, Loaded, Platform, Runtime};
 use crate::engine::native::{self, find_on_path, spawn_path};
 use crate::evidence;
@@ -851,9 +852,38 @@ fn capture_hooks(inputs: &Inputs, project: &Path) -> Vec<Line> {
         ));
         lines.extend(duplicate_hooks(inputs, host, &home, project, plugin));
         lines.extend(hook_versions(inputs, host, &home, project, plugin));
+        if host == Host::Codex {
+            lines.extend(codex_trust_line(inputs, &home, project, plugin));
+        }
         lines.push(host_signals(host));
     }
     lines
+}
+
+/// Warns when Codex skips oncebitten's hooks; nothing when none is installed.
+fn codex_trust_line(inputs: &Inputs, home: &Path, project: &Path, plugin: bool) -> Option<Line> {
+    let check = "hook trust codex";
+    let config = setup::codex_config(home, &inputs.vars);
+    if plugin && !codex_trust::plugin_trusted(&config, setup::PLUGIN_ID_PREFIX) {
+        return Some(warn(
+            check,
+            "Codex skips the plugin's hooks: not trusted yet, so no rule acts in Codex",
+            codex_trust::FIX,
+        ));
+    }
+    let skipped = setup::codex_skips(home, project, &inputs.vars);
+    if !skipped.is_empty() {
+        let which = codex_trust::describe(&skipped);
+        return Some(warn(
+            check,
+            format!("Codex skips {which}"),
+            codex_trust::FIX,
+        ));
+    }
+    let installed = ALL_HOOK_KINDS
+        .into_iter()
+        .any(|kind| !installed_hooks(inputs, kind, Host::Codex, home, project).is_empty());
+    (plugin || installed).then(|| ok(check, "Codex runs the oncebitten hooks"))
 }
 
 /// Fails when `host` runs a hook from more than one place, once per event each.

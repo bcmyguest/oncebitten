@@ -7,6 +7,7 @@ use oncebitten::approval::{self, Change, Off, Wish};
 use oncebitten::baseline::{self, Baseline};
 use oncebitten::capture;
 use oncebitten::check::{self, Checked};
+use oncebitten::codex_trust;
 use oncebitten::commit;
 use oncebitten::config::{self, Inputs, Platform, Runtime};
 use oncebitten::corrections::{self, Scope as CorrectionScope};
@@ -3697,7 +3698,18 @@ fn run_setup(
     };
     failed |= hosts.iter().any(|(_, plan)| plan.is_err());
     let no_agent = hosts.is_empty();
+    let codex = hosts.iter().any(|(host, _)| *host == Host::Codex);
     let finish = |failed: bool, repo: Option<&RepoPlan>| {
+        let skipped = match codex {
+            true => setup::codex_skips(&home, &project, &inputs.vars),
+            false => Vec::new(),
+        };
+        if !skipped.is_empty() {
+            println!(
+                "warning: no rule acts in Codex until you trust its hooks: {}",
+                codex_trust::FIX
+            );
+        }
         if let Some(repo) = repo {
             let sentence = print_survey(repo);
             if no_agent {

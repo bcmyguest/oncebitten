@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::check;
+use crate::codex_trust::{self, Skipped};
 use crate::config::{Inputs, Platform};
 use crate::doctor;
 use crate::engine::native::{self, find_on_path};
@@ -24,7 +25,7 @@ use crate::init;
 use crate::rule::Check;
 use crate::rules;
 
-const PLUGIN_ID_PREFIX: &str = "oncebitten@";
+pub const PLUGIN_ID_PREFIX: &str = "oncebitten@";
 const PLUGIN_NAME: &str = "oncebitten";
 const PI_PACKAGE_SOURCE: &str = "github.com/bcmyguest/oncebitten";
 const CLAUDE_CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
@@ -265,6 +266,25 @@ fn claude_plugin(dir: &Path, project: &Path) -> Option<(String, Value)> {
                     })?;
             Some((id.clone(), entry.clone()))
         })
+}
+
+/// The `config.toml` that holds what the user trusted in Codex.
+pub fn codex_config(home: &Path, vars: &BTreeMap<String, String>) -> PathBuf {
+    dir_var(vars, CODEX_HOME_VAR, home, ".codex").join("config.toml")
+}
+
+/// The oncebitten hooks Codex skips, in the user's file and the project's.
+pub fn codex_skips(
+    home: &Path,
+    project: &Path,
+    vars: &BTreeMap<String, String>,
+) -> Vec<(String, Skipped)> {
+    let config = codex_config(home, vars);
+    [Scope::User, Scope::Project]
+        .into_iter()
+        .map(|scope| hooks::target_path(Host::Codex, scope, home, project))
+        .flat_map(|file| codex_trust::skipped(&config, &file))
+        .collect()
 }
 
 /// `config.toml` has `[plugins."oncebitten@<marketplace>"]` without `enabled = false`.

@@ -128,6 +128,11 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(hex(&Sha256::digest(&bytes)))
 }
 
+/// The hash of `text` as it is, line ends included.
+pub fn exact_sha256(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes()))
+}
+
 pub fn text_sha256(text: &str) -> String {
     hex(&Sha256::digest(lf_only(text.as_bytes())))
 }

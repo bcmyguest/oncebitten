@@ -123,6 +123,8 @@ codex plugin marketplace add bcmyguest/oncebitten
 
 Then install `oncebitten` from `/plugins`. Marketplace file `.agents/plugins/marketplace.json`, plugin `packaging/codex`.
 
+Codex runs a new or changed hook only after you trust it: start `codex` and trust the oncebitten hooks when it asks, or open `/hooks`. Until then no rule acts in Codex, also after `oncebitten setup`. `oncebitten doctor` shows it as `hook trust codex` and names the hooks that are new, changed since you trusted them, or turned off (from 0.14.0).
+
 ### Copilot CLI
 
 ```sh
