@@ -172,6 +172,7 @@ struct RawSteer {
 struct RawTrigger {
     tool: Option<String>,
     command: Option<String>,
+    contains: Option<String>,
     piped_into: Option<String>,
     input: Option<BTreeMap<String, serde_json::Value>>,
     paths: Option<Vec<String>>,
@@ -302,6 +303,9 @@ pub enum Trigger {
     Tool {
         name: String,
         command: Option<String>,
+        /// The command counts only when it, with its here-document bodies,
+        /// matches this regex too.
+        contains: Option<String>,
         /// The command counts only when its output goes down a pipe to a
         /// command that matches this regex.
         piped_into: Option<String>,
@@ -735,11 +739,15 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
     let RawTrigger {
         tool,
         command,
+        contains,
         piped_into,
         input,
         paths,
         prompt,
     } = raw.trigger;
+    if contains.is_some() && command.is_none() {
+        return Err(invalid(file, "[steer.trigger] contains needs command"));
+    }
     if piped_into.is_some() && command.is_none() {
         return Err(invalid(file, "[steer.trigger] piped_into needs command"));
     }
@@ -761,6 +769,7 @@ fn build_steer(file: &Path, raw: RawSteer) -> Result<Steer> {
         (Some(name), command, None, None) => Trigger::Tool {
             name,
             command,
+            contains,
             piped_into,
             input,
         },

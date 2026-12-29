@@ -131,7 +131,7 @@ impl Provenance {
         if !self.can_correct(&typed, store.opens_session(event)?) {
             return Ok(false);
         }
-        if phrases.is_empty() || event.summary.chars().count() >= store::SUMMARY_LIMIT {
+        if phrases.is_empty() || event.summary.chars().count() >= store::TEXT_LIMIT {
             return Ok(true);
         }
         let (host, session) = (&event.host, &event.session_id);

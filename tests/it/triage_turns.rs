@@ -8,8 +8,8 @@ use oncebitten::store::{NewEvent, Store};
 use oncebitten::triage::flow::{ask_cluster, corrected_turns};
 use oncebitten::triage::host::{Captured, Invocation};
 use oncebitten::triage::prompt::{
-    build_prompt_turns, turns_block, PromptInput, Turn, MAX_ACTION_BYTES, MAX_PROMPT_BYTES,
-    MAX_SUMMARY_BYTES, MAX_TURN_ACTIONS,
+    build_prompt_turns, commands_block, turns_block, PromptInput, Turn, MAX_ACTION_BYTES,
+    MAX_PROMPT_BYTES, MAX_SUMMARY_BYTES, MAX_TURN_ACTIONS,
 };
 use oncebitten::triage::run::{RunError, Runner};
 
@@ -204,4 +204,17 @@ fn triage_sends_the_corrected_turn_to_the_host() {
     let prompts = runner.prompts.borrow();
     let prompt = prompts.last().expect("the host was called");
     assert!(prompt.contains("- ts=100 write: src/parser.rs"), "{prompt}");
+}
+
+#[test]
+fn a_long_command_is_also_shown_in_full() {
+    let turn = |command: String| Turn {
+        ts: 1,
+        actions: vec![("Bash".into(), command)],
+    };
+    let long = format!("git commit -m '{}\n\nCo-Authored-By: A'", "x ".repeat(3000));
+    let block = commands_block(&[turn(long)]);
+    assert!(block.trim_end().ends_with("Co-Authored-By: A'"), "{block}");
+    assert!(!block.contains("[truncated]"), "{block}");
+    assert_eq!(commands_block(&[turn("git status".into())]), "");
 }

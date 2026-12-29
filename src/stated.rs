@@ -11,7 +11,7 @@ use crate::proposals::repo_key;
 use crate::shell;
 use crate::signal::{self, typed_words};
 use crate::spellings;
-use crate::store::{Store, SUMMARY_LIMIT};
+use crate::store::{Store, TEXT_LIMIT};
 use crate::triage::draft::Draft;
 use crate::triage::flow::corrected_turns;
 use crate::triage::verdict::{Answer, FixKind, Generality, Verdict};
@@ -91,7 +91,7 @@ pub fn answer(store: &Store, inputs: &Inputs, cluster: &Cluster) -> Result<Optio
         return Ok(None);
     };
     // A cut prompt may have lost the exception.
-    if prompt.chars().count() >= SUMMARY_LIMIT {
+    if prompt.chars().count() >= TEXT_LIMIT {
         return Ok(None);
     }
     let Some(stated) = stated(prompt) else {
@@ -104,6 +104,7 @@ pub fn answer(store: &Store, inputs: &Inputs, cluster: &Cluster) -> Result<Optio
         sentence: stated.sentence,
         look: Look::Command {
             regex: None,
+            contains: None,
             piped_into: None,
             forms: Forms::Same,
         },

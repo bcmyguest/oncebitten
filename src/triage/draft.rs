@@ -8,10 +8,11 @@ use crate::named;
 use crate::pipes::{self, Asked};
 use crate::replay::Verdict;
 use crate::rule::{
-    self, example_name, is_fixture_named, is_kebab_case, stored_name, Check, Mode, Status,
+    self, example_name, is_fixture_named, is_kebab_case, stored_name, Action, At, Check, Mode,
+    OnOpaque, Status, Steer, Trigger,
 };
 use crate::spellings::{self, Drafted, Valued};
-use crate::steer::{self, SteerEvent};
+use crate::steer::{self, Matcher, SteerEvent};
 
 /// Subcommands that run the tool named after them, as `npx` does.
 const RUNNERS: [(&str, &str); 4] = [
@@ -71,6 +72,8 @@ const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
 const CORPUS_DIR: &str = "corpus";
 const EVENT_EXTENSION: &str = "json";
+/// The tool glob of a drafted command rule: the shell tool of every host.
+pub const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
 /// The `[needs].model` a judge draft declares; `needs::MODELS` lists the known ones.
 const JUDGE_MODEL: &str = "claude-p";
 
@@ -113,17 +116,51 @@ pub struct Draft {
     pub corpus: Option<Vec<DraftFile>>,
     pub rationale: String,
     /// A command steer's trigger when the author names it; else it comes from `bad`.
-    #[serde(skip)]
+    #[serde(default)]
     pub trigger: Option<CommandTrigger>,
 }
 
 /// The shell tool glob and command regex of a steer rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommandTrigger {
+    #[serde(skip, default = "shell_tools")]
     pub tool: String,
     pub command: String,
+    /// Regex of the text that makes the command a mistake, here-document bodies included.
+    #[serde(default, deserialize_with = "empty_string_as_none")]
+    pub contains: Option<String>,
     /// Regex of the command that takes the output, when the pipe is the mistake.
+    #[serde(default, deserialize_with = "empty_string_as_none")]
     pub piped_into: Option<String>,
+    /// Whether the draft's examples are its author's, not recorded commands.
+    #[serde(skip)]
+    pub own_examples: bool,
+}
+
+impl CommandTrigger {
+    /// The compiled trigger; fails when a regex does not compile.
+    pub fn matcher(&self) -> Result<Matcher> {
+        let steer = Steer {
+            trigger: Trigger::Tool {
+                name: self.tool.clone(),
+                command: Some(self.command.clone()),
+                contains: self.contains.clone(),
+                piped_into: self.piped_into.clone(),
+                input: Default::default(),
+            },
+            action: Action::Deny,
+            at: At::Prompt,
+            on_opaque: OnOpaque::Allow,
+            message: String::new(),
+        };
+        Matcher::new(&steer).map_err(anyhow::Error::msg)
+    }
+
+    /// Whether text or a pipe, not the command alone, is the mistake.
+    pub fn is_precise(&self) -> bool {
+        self.contains.is_some() || self.piped_into.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +182,10 @@ pub enum Engine {
     Steer,
     #[serde(rename = "judge")]
     Judge,
+}
+
+fn shell_tools() -> String {
+    SHELL_TOOLS.to_owned()
 }
 
 /// `rule.toml` as a proposal writes it. Field order matches docs/rules.md.
@@ -201,6 +242,8 @@ enum TriggerToml<'a> {
         tool: String,
         command: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        contains: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         piped_into: Option<String>,
     },
     Prompt {
@@ -231,6 +274,7 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
             trigger: TriggerToml::Tool {
                 tool: trigger.tool.clone(),
                 command: trigger.command.clone(),
+                contains: trigger.contains.clone(),
                 piped_into: trigger.piped_into.clone(),
             },
         });
@@ -243,6 +287,7 @@ fn steer_table(draft: &Draft) -> Option<SteerToml<'_>> {
         trigger: TriggerToml::Tool {
             tool: trigger.tool,
             command: trigger.command,
+            contains: trigger.contains,
             piped_into: trigger.piped_into,
         },
     })
@@ -277,12 +322,16 @@ pub fn recorded_trigger(draft: &Draft) -> Option<CommandTrigger> {
         Some(pipe) => CommandTrigger {
             tool,
             command: pipe.command,
+            contains: None,
             piped_into: Some(pipe.piped_into),
+            own_examples: false,
         },
         None => CommandTrigger {
             tool,
             command: default_trigger(&command, &allowed),
+            contains: None,
             piped_into: None,
+            own_examples: false,
         },
     })
 }
@@ -608,6 +657,23 @@ impl Draft {
     /// The command a steer draft's `bad` fixture names, when it names one.
     pub fn bad_command(&self) -> Option<String> {
         command_of(&self.bad)
+    }
+
+    /// The command a steer draft's `fixed` fixture names, when it names one.
+    pub fn fixed_command(&self) -> Option<String> {
+        command_of(&self.fixed)
+    }
+
+    /// Drops a trigger the model wrote that no command steer can use, so the
+    /// recorded command gives one instead.
+    pub fn without_unusable_trigger(mut self) -> Self {
+        self.trigger = self.trigger.take().filter(|trigger| {
+            self.engine == Engine::Steer
+                && self.prompt.is_none()
+                && !trigger.command.trim().is_empty()
+                && trigger.matcher().is_ok()
+        });
+        self
     }
 
     /// Sets a steer draft's fixtures from recorded commands: `command` run with

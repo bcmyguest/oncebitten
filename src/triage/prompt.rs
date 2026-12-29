@@ -37,6 +37,10 @@ answer with its mistake_class; the mistake then recurred, so repeatable is true.
 pub const MAX_CONTEXT_ITEMS: usize = 30;
 /// Bytes the context block may hold.
 pub const MAX_CONTEXT_BYTES: usize = 4096;
+/// Bytes of one command and of all commands in `commands_block`.
+pub const MAX_COMMAND_BYTES: usize = 12_000;
+pub const MAX_COMMANDS_BYTES: usize = 24_000;
+const COMMANDS_HEADER: &str = "Commands of the corrected turns, in full, oldest first:\n";
 /// Items of the context block held for past rejections, so rules cannot crowd them out.
 pub const RESERVED_REJECTION_ITEMS: usize = 10;
 /// Bytes of the context block held for past rejections.
@@ -113,10 +117,21 @@ Its bad and fixed contents are recorded tool events, one JSON object each, named
 bad {\"event\": \"tool\", \"tool\": \"Bash\", \"command\": \"git push --force origin main\"} and \
 fixed {\"event\": \"tool\", \"tool\": \"Bash\", \"command\": \"git push origin main\"}. \
 oncebitten replaces bad with the cluster's latest recorded command and the corpus with the repo's \
-other successful commands, and triggers on the program plus its first flag or subcommand. \
+other successful commands. \
+trigger, on a command steer: {command, contains, piped_into}, Rust regexes. oncebitten splits a command line \
+into simple commands and strips a leading cd, sudo and env, so command is a regex on one simple command: \
+anchor it with ^ on the program and its subcommand, such as ^git\\s+commit\\b. \
+contains is set when text inside the command is the mistake, such as a line of a commit message, a path it writes to \
+or a flag; it also sees here-document bodies, spans lines only with (?s), and matches that text and no more. \
+piped_into is set when the pipe is the mistake: a regex on the command that takes the output, such as ^(tail|head)\\b. \
+bad is the full recorded command line and fixed the same work without the mistake, which the trigger must not match. \
+Set contains and piped_into to null when they do not apply. With trigger null, oncebitten triggers on the program \
+plus its first flag or subcommand. trigger is null in every other draft. \
 For a user-correction cluster, when a command listed under corrected turns is the mistake, \
 proposed_fix_kind is agent-workflow and the draft is a steer whose bad command is that command; \
 with no such command the draft is a prompt steer or null. \
+A rule that stops the command prevents the mistake and a prompt steer only reminds, so write the prompt steer only when \
+no recorded command shows the mistake. \
 prompt steer: write one when the verdict is repeatable, the mistake is agent behaviour that no check on changed files \
 and no single command catches, and a topic in the user's request predicts it; a command steer is preferred \
 when a recorded command is the mistake. It is a steer draft with prompt set: a case-insensitive regex, starting (?i), \
@@ -167,6 +182,45 @@ pub fn turns_block(turns: &[Turn]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The newest commands of the corrected turns, each on one line and in full. "" when that block cut nothing.
+pub fn commands_block(turns: &[Turn]) -> String {
+    if !turns_block(turns).contains(TRUNCATED) {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut left = MAX_COMMANDS_BYTES;
+    let actions = turns.iter().flat_map(|turn| &turn.actions).rev();
+    for (_, command) in actions.filter(|(tool, _)| crate::host::is_command_tool(tool)) {
+        let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("  | {}\n", ends(&redact(&command), MAX_COMMAND_BYTES));
+        if lines.contains(&line) {
+            continue;
+        }
+        if line.len() > left {
+            break;
+        }
+        left -= line.len();
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("{COMMANDS_HEADER}{}", lines.concat())
+}
+
+/// `text`, or its first and last halves of `max` bytes with the cut marked.
+fn ends(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max / 2;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{} {}", bound(text, max / 2), &text[start..])
 }
 
 /// The newest `MAX_FAILURES` failures that hold an error or a later success,

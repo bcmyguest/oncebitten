@@ -336,6 +336,7 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
                 Trigger::Tool {
                     name,
                     command,
+                    contains,
                     piped_into,
                     ..
                 } => match command {
@@ -343,7 +344,10 @@ fn trigger_summary(rule: &Rule) -> (&'static str, String) {
                         let pipe = piped_into
                             .as_ref()
                             .map_or(String::new(), |into| format!(" piped into /{into}/"));
-                        format!("tool {name} command /{command}/{pipe}")
+                        let contains = contains
+                            .as_ref()
+                            .map_or(String::new(), |text| format!(" containing /{text}/"));
+                        format!("tool {name} command /{command}/{contains}{pipe}")
                     }
                     None => format!("tool {name}"),
                 },

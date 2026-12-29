@@ -12,8 +12,8 @@ use crate::triage::code::{self, Code};
 use crate::triage::draft::{similar_commands, Engine};
 use crate::triage::host::{answer_from, control_invocation, invocation};
 use crate::triage::prompt::{
-    build_prompt_failures, failures_block, turns_block, Failure, Occurrence, PromptInput, Turn,
-    MAX_OCCURRENCES, MAX_TURN_ACTIONS,
+    build_prompt_failures, commands_block, failures_block, turns_block, Failure, Occurrence,
+    PromptInput, Turn, MAX_OCCURRENCES, MAX_TURN_ACTIONS,
 };
 use crate::triage::proof::{prove, requires_proof, workdir_sentinels};
 use crate::triage::run::Runner;
@@ -192,8 +192,10 @@ pub fn ask_cluster_with_context(
     } else {
         Code::default()
     };
-    let turns = turns_block(&corrected_turns(store, cluster)?);
-    let failures = failures_block(&failed_calls(store, cluster, error_output)?);
+    let corrected = corrected_turns(store, cluster)?;
+    let turns = turns_block(&corrected);
+    let failures =
+        commands_block(&corrected) + &failures_block(&failed_calls(store, cluster, error_output)?);
     let answer = run_answer_full(
         runner,
         host,

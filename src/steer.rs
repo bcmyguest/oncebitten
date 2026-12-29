@@ -76,6 +76,7 @@ enum Kind {
     Tool {
         name: GlobMatcher,
         command: Option<Regex>,
+        contains: Option<Regex>,
         piped_into: Option<Regex>,
         input: BTreeMap<String, Value>,
     },
@@ -89,6 +90,7 @@ impl Matcher {
             Trigger::Tool {
                 name,
                 command,
+                contains,
                 piped_into,
                 input,
             } => Kind::Tool {
@@ -99,6 +101,7 @@ impl Matcher {
                     .map_err(|error| format!("tool glob `{name}`: {error}"))?
                     .compile_matcher(),
                 command: command.as_deref().map(regex).transpose()?,
+                contains: contains.as_deref().map(regex).transpose()?,
                 piped_into: piped_into.as_deref().map(regex).transpose()?,
             },
             Trigger::Path { globs } => {
@@ -164,6 +167,7 @@ impl Matcher {
                 Kind::Tool {
                     name,
                     command,
+                    contains,
                     piped_into,
                     input,
                 },
@@ -182,8 +186,10 @@ impl Matcher {
                         None => true,
                         Some(pattern) => {
                             return given.as_deref().and_then(|text| match piped_into {
-                                None => command_hit(pattern, text, main),
-                                Some(into) => pipe_hit(pattern, into, text, main),
+                                None => command_hit(pattern, contains.as_ref(), text, main),
+                                Some(into) => {
+                                    pipe_hit(pattern, contains.as_ref(), into, text, main)
+                                }
                             });
                         }
                     }
@@ -202,12 +208,23 @@ fn in_opaque(pattern: &Regex, text: &str) -> bool {
     shell::word_starts(text).any(|suffix| pattern.is_match(suffix))
 }
 
+/// Whether the command, here-document bodies included, has what `contains` asks for.
+fn holds(contains: Option<&Regex>, act: &Act) -> bool {
+    contains.is_none_or(|contains| contains.is_match(act.whole()))
+}
+
 /// How a command that matches `pattern` is piped into one that matches `into`.
-fn pipe_hit(pattern: &Regex, into: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
+fn pipe_hit(
+    pattern: &Regex,
+    contains: Option<&Regex>,
+    into: &Regex,
+    command: &str,
+    main: Option<&Here>,
+) -> Option<Hit> {
     let line = shell::parse(command);
     let here = |act: &Act| main.is_none_or(|main| act.places.iter().any(|at| main.is_main(at)));
     if line.piped(
-        |act| !act.opaque && pattern.is_match(&act.text) && here(act),
+        |act| !act.opaque && pattern.is_match(&act.text) && holds(contains, act) && here(act),
         |act| !act.opaque && into.is_match(&act.text),
     ) {
         return Some(Hit::Plain);
@@ -217,12 +234,11 @@ fn pipe_hit(pattern: &Regex, into: &Regex, command: &str, main: Option<&Here>) -
         false => pattern.is_match(&act.text),
     };
     let hidden = line.piped(
-        |act| found(pattern, act) && here(act),
+        |act| found(pattern, act) && holds(contains, act) && here(act),
         |act| found(into, act),
-    ) || line
-        .acts
-        .iter()
-        .any(|act| act.opaque && here(act) && pipes_in_opaque(pattern, into, &act.text));
+    ) || line.acts.iter().any(|act| {
+        act.opaque && here(act) && holds(contains, act) && pipes_in_opaque(pattern, into, &act.text)
+    });
     hidden.then_some(Hit::Opaque)
 }
 
@@ -239,15 +255,20 @@ fn pipes_in_opaque(pattern: &Regex, into: &Regex, text: &str) -> bool {
     })
 }
 
-fn command_hit(pattern: &Regex, command: &str, main: Option<&Here>) -> Option<Hit> {
+fn command_hit(
+    pattern: &Regex,
+    contains: Option<&Regex>,
+    command: &str,
+    main: Option<&Here>,
+) -> Option<Hit> {
     let line = shell::parse(command);
     let in_opaque = |text: &str| in_opaque(pattern, text);
-    let (plain, opaque) = match main {
-        None => (
+    let (plain, opaque) = match (main, contains) {
+        (None, None) => (
             line.commands.iter().any(|simple| pattern.is_match(simple)),
             line.opaque.iter().any(|text| in_opaque(text)),
         ),
-        Some(here) => {
+        _ => {
             let hit = |opaque: bool| {
                 line.acts
                     .iter()
@@ -256,7 +277,10 @@ fn command_hit(pattern: &Regex, command: &str, main: Option<&Here>) -> Option<Hi
                         true => in_opaque(&act.text),
                         false => pattern.is_match(&act.text),
                     })
-                    .any(|act| act.places.iter().any(|place| here.is_main(place)))
+                    .filter(|act| holds(contains, act))
+                    .any(|act| {
+                        main.is_none_or(|here| act.places.iter().any(|place| here.is_main(place)))
+                    })
             };
             (hit(false), hit(true))
         }

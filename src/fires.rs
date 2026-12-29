@@ -203,6 +203,7 @@ fn narrow(resolved: &Resolved) -> Option<String> {
     };
     let Trigger::Tool {
         command: Some(_),
+        contains,
         piped_into,
         ..
     } = &steer.trigger
@@ -214,12 +215,16 @@ fn narrow(resolved: &Resolved) -> Option<String> {
         Layer::Everywhere => " --everywhere",
         _ => return None,
     };
+    let contains = match contains {
+        Some(_) => " --contains '<pattern of the text it contains>'",
+        None => "",
+    };
     let pipe = match piped_into {
         Some(_) => " --piped-into '<pattern of what it is piped into>'",
         None => "",
     };
     Some(format!(
-        "{} draft command \"<the rule>\" --regex '<narrower pattern>'{pipe} --bad '<call to refuse>' \
+        "{} draft command \"<the rule>\" --regex '<narrower pattern>'{contains}{pipe} --bad '<call to refuse>' \
          --fixed '<call to make instead>' --clean '<call to let through>' --replaces {}{everywhere}",
         hooks::command_name(),
         resolved.id
