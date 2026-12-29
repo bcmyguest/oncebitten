@@ -15,7 +15,7 @@ requires-python = ">=3.8"
 dynamic = ["version"]
 keywords = ["claude-code", "codex", "cursor", "copilot", "opencode", "coding-agent", "ai-agent", "agent-hooks", "guardrails", "git-hooks", "ast-grep"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Programming Language :: Rust",
 ]
