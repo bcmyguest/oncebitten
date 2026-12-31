@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -42,6 +43,7 @@ const WARN_LINE: &str = "mode = \"warn\"";
 const STEER_CORPUS: usize = 5;
 /// Recorded commands a trigger is tried on before the corpus is taken from them.
 const STEER_LOOKBACK: usize = 50;
+const SHARED_CONTEXT: &str = "\nThis mistake happened in several projects, so its rule applies in every project. Only a rule on a shell command can do that: draft one, or no rule.\n";
 const MAX_SHOWN_COMMAND: usize = 200;
 /// A triage lock older than this is taken over. It outlasts two host calls
 /// at the triage timeout plus a sandbox replay.
@@ -103,7 +105,7 @@ fn session_trigger_for(class: &str) -> Option<SessionTrigger> {
     }
 }
 
-fn session_trigger_on(class: &str, triggers: &Triggers) -> bool {
+pub(crate) fn session_trigger_on(class: &str, triggers: &Triggers) -> bool {
     match session_trigger_for(class) {
         Some(trigger) => triggers.session.contains(&trigger),
         None => true,
@@ -112,7 +114,7 @@ fn session_trigger_on(class: &str, triggers: &Triggers) -> bool {
 
 /// The repository a background run for evidence captured in `path` belongs to:
 /// a linked worktree's main checkout, also after the worktree is deleted.
-fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf> {
+pub(crate) fn home_repo(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf> {
     path.ancestors().find_map(|dir| {
         if dir.join(GIT_MARKER).exists() {
             return Some(config::main_repo(dir));
@@ -135,6 +137,7 @@ pub fn pickup(
     let worktrees = store.worktrees()?;
     let queued: HashSet<String> = store.proposals()?.into_iter().map(|p| p.cluster).collect();
     let by_id: HashMap<&str, &Cluster> = clusters.iter().map(|c| (c.id.as_str(), c)).collect();
+    let filed = store.filed_history()?;
     let mut homes = HashMap::<&Path, Option<PathBuf>>::new();
     let mut out = Vec::new();
     for run in store.budget_skipped()? {
@@ -147,9 +150,11 @@ pub fn pickup(
         let Some(event) = cluster.occurrences.last().map(|o| &o.event) else {
             continue;
         };
-        let repo = event
-            .repo
-            .as_deref()
+        let home = filed
+            .get(&cluster.id)
+            .and_then(|filed| filed.repo.as_deref());
+        let repo = home
+            .or(event.repo.as_deref())
             .map(Path::new)
             .filter(|r| r.is_absolute())
             .and_then(|path| {
@@ -366,7 +371,13 @@ fn record_answer(
         }
         Some(_) => return Ok(Recorded::AlreadyQueued),
     };
-    let home = Home::of_draft(inputs, queue == Queue::Everywhere)?;
+    let shared = is_shared(store, &cluster.id)?;
+    let home = Home::of_draft(inputs, shared || queue == Queue::Everywhere)?;
+    // Only a rule on a command can apply in every project.
+    let drafted = answer
+        .draft
+        .as_ref()
+        .filter(|draft| !shared || (draft.engine == Engine::Steer && draft.prompt.is_none()));
     let mut row = ProposalRow {
         cluster: cluster.id.clone(),
         ts,
@@ -386,18 +397,15 @@ fn record_answer(
         hits: None,
     };
     let class = answer.verdict.mistake_class.as_deref();
-    let text = answer
-        .draft
-        .as_ref()
-        .map_or(answer.verdict.root_cause.as_str(), |draft| {
-            draft.rationale.as_str()
-        });
+    let text = drafted.map_or(answer.verdict.root_cause.as_str(), |draft| {
+        draft.rationale.as_str()
+    });
     let mark = match possible_duplicate(store, &cluster.id, class, Some(text))? {
         Some(mark) => Some(mark),
         None => same_evidence(store, cluster)?,
     }
     .map(|m| m.to_string());
-    let Some(answered) = &answer.draft else {
+    let Some(answered) = drafted else {
         store.insert_proposal(&row)?;
         store.set_proposal_marks(&cluster.id, class, mark.as_deref())?;
         return Ok(Recorded::Finding);
@@ -411,7 +419,11 @@ fn record_answer(
         && !steered.trigger.as_ref().is_some_and(|t| t.own_examples)
         && cluster.class != signal::SUGGESTION
     {
-        left_out = steer_fixtures(store, home.path(), cluster, &mut steered, cause)?;
+        let ran_in = match &home {
+            Home::Repo(repo) => vec![repo_key(repo)],
+            Home::Everywhere(_) => cluster.repos().into_iter().map(str::to_owned).collect(),
+        };
+        left_out = steer_fixtures(store, &ran_in, cluster, &mut steered, cause)?;
     }
     // A rule learned from a session has no track record, so it starts as a warning.
     if steered.mode == Mode::Block
@@ -516,8 +528,12 @@ pub fn triage_context(store: &Store, inputs: &Inputs) -> Result<String> {
 /// named on other clusters, so the same mistake phrased differently reuses a
 /// class and counts as recurring.
 pub fn triage_context_for(store: &Store, inputs: &Inputs, cluster: &str) -> Result<String> {
+    let shared = is_shared(store, cluster)?;
+    let here = config::repo_root(&inputs.cwd)
+        .filter(|_| !shared)
+        .map(|root| repo_key(&config::main_repo(&root)));
     let classes: Vec<KnownClass> = store
-        .mistake_classes(cluster)?
+        .mistake_classes(cluster, here.as_deref())?
         .into_iter()
         .map(|(class, clusters, verdict)| KnownClass {
             class,
@@ -529,10 +545,61 @@ pub fn triage_context_for(store: &Store, inputs: &Inputs, cluster: &str) -> Resu
         })
         .collect();
     Ok(format!(
-        "{}{}",
+        "{}{}{}",
         triage_context(store, inputs)?,
-        classes_block(&classes)
+        classes_block(&classes),
+        if shared { SHARED_CONTEXT } else { "" }
     ))
+}
+
+/// Whether `learn --history` found the cluster in several projects.
+fn is_shared(store: &Store, cluster: &str) -> Result<bool> {
+    let filed = store.filed_history()?;
+    Ok(filed.get(cluster).is_some_and(|filed| filed.repo.is_none()))
+}
+
+/// Hides every other project's evidence and rejections from `store`, so neither the
+/// model nor a file in this repository sees them. A mistake of several projects keeps them.
+pub fn confine(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
+    let Some(root) = config::repo_root(&inputs.cwd) else {
+        return Ok(());
+    };
+    if is_shared(store, id)? {
+        return Ok(());
+    }
+    let here = repo_key(&config::main_repo(&root));
+    let worktrees = store.worktrees()?;
+    let is_here = |repo: &str| {
+        home_repo(Path::new(repo), &worktrees).is_some_and(|home| repo_key(&home) == here)
+    };
+    let mut repos = store.event_repos()?;
+    repos.retain(|repo| is_here(repo));
+    let clusters = evidence::load(store)?;
+    let only_here = |cluster: &Cluster| {
+        let ran_in = cluster.repos();
+        !ran_in.is_empty() && ran_in.iter().all(|repo| is_here(repo))
+    };
+    let mut rejections = vec![id.to_owned()];
+    rejections.extend(
+        clusters
+            .iter()
+            .filter(|c| only_here(c))
+            .map(|c| c.id.clone()),
+    );
+    let queued = store.proposals()?.into_iter();
+    rejections.extend(
+        queued
+            .filter(|row| is_here(&row.repo))
+            .map(|row| row.cluster),
+    );
+    // A person may triage by hand what happened only elsewhere.
+    if let Some(cluster) = clusters.iter().find(|cluster| cluster.id == id) {
+        let ran_in = cluster.repos();
+        if !ran_in.iter().any(|repo| is_here(repo)) {
+            repos.extend(ran_in.into_iter().map(str::to_owned));
+        }
+    }
+    store.confine(&repos, &rejections)
 }
 
 /// Lines that show a proposal's duplicate marks in `list`, `show` and PR bodies.
@@ -554,7 +621,7 @@ pub fn mark_lines(marks: &ProposalMarks) -> Vec<String> {
 /// what to tell the person about commands left out of the corpus.
 fn steer_fixtures(
     store: &Store,
-    repo: &Path,
+    repos: &[String],
     cluster: &Cluster,
     draft: &mut Draft,
     cause: &str,
@@ -577,7 +644,7 @@ fn steer_fixtures(
                     .as_deref()
                     .is_some_and(crate::host::is_command_tool)
             })
-            .max_by_key(|event| event.id)
+            .max_by_key(|event| (event.ts, event.id))
             .context("a steer draft needs a cluster whose evidence is a command")?;
         (
             latest.tool.clone().unwrap_or_default(),
@@ -588,11 +655,12 @@ fn steer_fixtures(
         .trigger
         .take()
         .filter(|trigger| trigger.finds(&command));
-    let mut ran: Vec<String> = store
-        .successful_commands(&repo_key(repo), &command, usize::MAX)?
-        .into_iter()
-        .map(|event| event.summary)
-        .collect();
+    let mut ran = Vec::new();
+    for repo in repos {
+        ran.extend(store.successful_commands(repo, &command, usize::MAX)?);
+    }
+    ran.sort_by_key(|event| Reverse((event.ts, event.id)));
+    let mut ran: Vec<String> = ran.into_iter().map(|event| event.summary).collect();
     draft.with_recorded_command(&tool, &command, &[])?;
     let corrected: Vec<String> = corrected_turns(store, cluster)?
         .into_iter()
@@ -1089,10 +1157,12 @@ fn waiting_where(store: &Store, here: impl Fn(&ProposalRow) -> bool) -> Result<V
     Ok(out)
 }
 
-/// Whether `row` drafts a rule that applies everywhere.
+/// Whether `row` drafts a rule that applies everywhere, or is a finding of several projects.
 pub fn is_everywhere(row: &ProposalRow, inputs: &Inputs) -> bool {
-    let dir = row.dir.as_deref();
-    dir.is_some_and(|dir| rules::is_everywhere(&inputs.vars, dir))
+    match row.dir.as_deref() {
+        Some(dir) => rules::is_everywhere(&inputs.vars, dir),
+        None => Home::everywhere(&inputs.vars).is_ok_and(|home| home_key(&home) == row.repo),
+    }
 }
 
 /// `waiting` for the repository holding `inputs.cwd`, if any, and for the rules

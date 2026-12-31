@@ -40,6 +40,7 @@ mod gate_base;
 mod gate_commits;
 mod gate_staged;
 mod held;
+mod history;
 mod hits;
 mod home;
 mod hooks;

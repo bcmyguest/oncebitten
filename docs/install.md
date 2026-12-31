@@ -83,9 +83,39 @@ Draft rules in the background? [y/N]
 - `oncebitten doctor` shows where it stands, and the last runs that failed with their reason.
 - A background run starts from a hook of your agent and gets the environment that the agent gives its hooks. Claude Code (seen with 2.1.353) leaves out `CLAUDE_CODE_OAUTH_TOKEN`, so with only that variable every background run fails with `Not logged in`. Sign in once with `claude` and `/login`, or run `oncebitten triage <id>` in your terminal. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` do reach hooks.
 
-Turning it on covers later corrections. For an earlier one, run `oncebitten triage <id>` with an id from `oncebitten evidence list`. [triage.md](triage.md#daily-budget) has the exact limits.
+Turning it on covers later corrections. For earlier ones, see [Learn from past sessions](#learn-from-past-sessions); for one already recorded, run `oncebitten triage <id>` with an id from `oncebitten evidence list`. [triage.md](triage.md#daily-budget) has the exact limits.
 
 On 0.10.0 and older it is on after `setup`. To turn it off there, put `background = false` under `[triage]` in your config file.
+
+### Learn from past sessions
+
+From 0.15.0, oncebitten can start from the sessions you already had with Claude Code. When you turned background learning on and Claude Code wrote a session in the last 30 days, `setup` asks once:
+
+```text
+Learn from your past Claude Code sessions? It reads them on this machine and shows what it found first.
+  1  This project
+  2  All projects
+  3  Not now
+Choose a number [3]
+```
+
+`--scope project` leaves out the second choice, and outside a git repository the first is missing. After 1 or 2 it reads the sessions, shows what it found and asks a second time. Until you answer that with `y`, it stores nothing and sends nothing to a model. `setup --yes` reads nothing; it prints the command to run instead:
+
+```bash
+oncebitten learn --history                # this project, the last 30 days
+oncebitten learn --history --all          # every project
+oncebitten learn --history --dry-run      # show what it finds and stop
+oncebitten learn --history --since 7d     # also <N>w, a date or an RFC 3339 timestamp
+```
+
+- It reads the transcripts in `projects` under `~/.claude`, or under `CLAUDE_CONFIG_DIR`, and never changes them. It does not read sessions of Codex, Cursor, Copilot, opencode or Pi.
+- The rules are those of [capture](capture.md): the same signals, the same removal of secrets, the same prompts ignored. It also leaves out, and counts by reason, what no person typed (subagents, compaction summaries, slash commands, notifications, prompts of programs) and what it cannot read.
+- A session belongs to the project of its working folder; a git worktree counts as its main checkout. A session whose folder is gone, or is in no git repository, is left out and counted.
+- `--since` goes back at most [`evidence.ttl_days`](configuration.md) (30 unless you raise it), because oncebitten deletes older evidence. That includes mistakes from past sessions that still wait for a run. A mistake older than 30 days needs a second session before it is drafted.
+- After your `y` it stores the sessions that hold a mistake, with their original times, and starts [background runs](proposals.md#background-triage) for the strongest mistakes: first corrections that name a command, file or tool of the turn they correct, then repeated mistakes, then other corrections. The daily limit of runs holds, and the output says how many mistakes wait. A draft does nothing until you accept it.
+- A mistake in one project is drafted there, and the agent that drafts it sees nothing from your other projects. With `--all`, a mistake in two or more projects is drafted once, as a [rule for every directory](rules.md#rules-for-every-directory); `proposals show` names the projects. Only a rule on a command can apply everywhere, so any other draft of such a mistake is listed as a finding.
+- Running it again stores nothing twice, and nothing that capture already recorded.
+- Without a terminal it stops after the count, unless you pass `--yes`. An agent's shell is refused `--yes`: exit 2.
 
 Plugin records read:
 

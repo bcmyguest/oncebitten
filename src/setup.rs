@@ -200,11 +200,7 @@ pub fn plugin_installed(
     vars: &BTreeMap<String, String>,
 ) -> bool {
     match host {
-        Host::Claude => claude_plugin(
-            &dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude"),
-            project,
-        )
-        .is_some(),
+        Host::Claude => claude_plugin(&claude_dir(vars, home), project).is_some(),
         Host::Codex => codex_plugin(&dir_var(vars, CODEX_HOME_VAR, home, ".codex")),
         Host::Copilot => copilot_plugin(&home.join(".copilot")),
         Host::Cursor => cursor_plugin(&home.join(".cursor")),
@@ -217,6 +213,11 @@ pub fn plugin_installed(
         }
         Host::OpenCode => false,
     }
+}
+
+/// Claude Code's own folder.
+pub(crate) fn claude_dir(vars: &BTreeMap<String, String>, home: &Path) -> PathBuf {
+    dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude")
 }
 
 fn dir_var(vars: &BTreeMap<String, String>, name: &str, home: &Path, default: &str) -> PathBuf {
@@ -237,7 +238,7 @@ pub fn claude_plugin_version(
     project: &Path,
     vars: &BTreeMap<String, String>,
 ) -> Option<(String, String)> {
-    let dir = dir_var(vars, CLAUDE_CONFIG_DIR_VAR, home, ".claude");
+    let dir = claude_dir(vars, home);
     let (id, entry) = claude_plugin(&dir, project)?;
     Some((id, entry["version"].as_str()?.to_owned()))
 }
