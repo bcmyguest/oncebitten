@@ -30,6 +30,7 @@ use oncebitten::history;
 use oncebitten::hits;
 use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
+use oncebitten::ignores;
 use oncebitten::init;
 use oncebitten::learning;
 use oncebitten::lifecycle;
@@ -2831,6 +2832,7 @@ fn run_check(base: &str) -> Result<()> {
             let code = report_checks(&ran.checked, &ran.warn_only);
             report_ways_out(&inputs, None, &ran.checked, &ran.warn_only);
             report_excepted(ran.excepted);
+            report_ignores(&ran.ignores);
             code
         }
         Err(Failure::Invalid(errors)) => {
@@ -2981,6 +2983,7 @@ fn report_gate(
         );
     }
     report_excepted(report.excepted);
+    report_ignores(&report.ignores);
     for exception in &report.expired {
         eprintln!(
             "warning: expired exception: {}",
@@ -2996,6 +2999,12 @@ fn report_gate(
 fn report_excepted(excepted: usize) {
     if excepted > 0 {
         eprintln!("{excepted} violation(s) excepted by .oncebitten/exceptions.toml");
+    }
+}
+
+fn report_ignores(notes: &[ignores::Note]) {
+    for warning in ignores::describe(notes) {
+        eprintln!("warning: {warning}");
     }
 }
 
@@ -3331,6 +3340,14 @@ fn report_ways_out(
                     item.id,
                     path
                 );
+                if matches!(resolved.rule.check, Check::AstGrep { .. }) {
+                    eprintln!(
+                        "to ignore {} at one place: a comment `{} {}: <why>` on that line or the line above; a check or push of that file then warns with the reason",
+                        item.id,
+                        ignores::MARKER,
+                        item.id.strip_prefix(baseline::LOCAL_PREFIX).unwrap_or(&item.id)
+                    );
+                }
             }
             _ => {}
         }

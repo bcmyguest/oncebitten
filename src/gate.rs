@@ -21,6 +21,7 @@ use crate::engine::{astgrep, diff, Finding, Outcome};
 use crate::exceptions::{self, Exception};
 use crate::forge::{self, Forge};
 use crate::hooks;
+use crate::ignores::{self, Ignores, Note};
 use crate::known::{self, Past, Text, WrittenAt};
 use crate::needs;
 use crate::precision;
@@ -95,6 +96,8 @@ pub struct Report {
     pub known_in: Vec<String>,
     /// Findings a live exception covered.
     pub excepted: usize,
+    /// What the ignore comments in the checked files do.
+    pub ignores: Vec<Note>,
     /// Exceptions past their `expires` date; they cover nothing.
     pub expired: Vec<Exception>,
     /// Problems that did not stop the gate, such as an unreadable pull request.
@@ -197,7 +200,11 @@ pub fn run_staged(inputs: &Inputs, base: &str, staged: &str) -> Result<Report, F
     let gated = gated(&judged_by.rules);
     let snapshot = Snapshot::new(&inputs.vars, &repo, from.as_deref(), staged)
         .map_err(Failure::CouldNotRun)?;
-    let checked = snapshot.run_rules(&gated, &mut warnings);
+    let (checked, comments) = snapshot.run_rules(&gated, &mut warnings);
+    let mut ignores = Ignores::new(comments, &judged_by.rules, |name| {
+        rules::load_skipping_broken(inputs).is_ok_and(|(own, _)| rules::named(&own, name).is_ok())
+    });
+    ignores.count(&checked);
     let past = Past {
         vars: &inputs.vars,
         repo: &repo,
@@ -209,7 +216,8 @@ pub fn run_staged(inputs: &Inputs, base: &str, staged: &str) -> Result<Report, F
         written_at: WrittenAt::default(),
     };
     let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
-    let (checked, excepted) = exceptions::apply(checked, &judged_by.exceptions, today);
+    let (checked, excepted) =
+        exceptions::apply(ignores.apply(checked), &judged_by.exceptions, today);
     Ok(Report {
         rules_from: Some(judged_by.commit.clone()),
         rules: gated.iter().copied().cloned().collect(),
@@ -223,6 +231,7 @@ pub fn run_staged(inputs: &Inputs, base: &str, staged: &str) -> Result<Report, F
         known: known.len(),
         known_in: vec![SHARED_BASELINE.to_owned()],
         excepted,
+        ignores: ignores.notes(),
         expired: expired(judged_by.exceptions.clone(), today),
         warnings,
         skipped: skipped_needs(&gated),
@@ -322,6 +331,12 @@ pub fn run_with_forge(
         forge_for,
         &mut warnings,
     );
+    let mut ignores = Ignores::new(
+        ignores::read_files(&repo, &changed),
+        &judged_by.rules,
+        |name| rules::named(&own_rules, name).is_ok(),
+    );
+    ignores.count(&checked);
     let past = Past {
         vars: &inputs.vars,
         repo: &repo,
@@ -333,7 +348,7 @@ pub fn run_with_forge(
         written_at: WrittenAt::default(),
     };
     let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
-    let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
+    let (checked, excepted) = exceptions::apply(ignores.apply(checked), &exceptions, today);
     Ok(Report {
         rules_from: Some(judged_by.commit.clone()),
         rules: gated.iter().copied().cloned().collect(),
@@ -347,6 +362,7 @@ pub fn run_with_forge(
         known: known.len(),
         known_in: vec![SHARED_BASELINE.to_owned()],
         excepted: excepted + waived,
+        ignores: ignores.notes(),
         expired: expired(exceptions, today),
         warnings,
         skipped,
@@ -394,8 +410,10 @@ fn pre_push(
     let from = range.from();
     let snapshot =
         Snapshot::new(&inputs.vars, repo, from.as_deref(), to).map_err(Failure::CouldNotRun)?;
-    let checked = snapshot.run_rules(&gated, &mut warnings);
-    let found = shapes(&checked);
+    let (checked, comments) = snapshot.run_rules(&gated, &mut warnings);
+    let mut ignores = Ignores::new(comments, rules, |_| false);
+    ignores.count(&checked);
+    let found = shapes(&ignores.apply(checked.clone()));
     let past = Past {
         vars: &inputs.vars,
         repo,
@@ -407,7 +425,7 @@ fn pre_push(
         written_at: WrittenAt::default(),
     };
     let (checked, known) = apply_baseline(checked, &gated, &baseline, &past, &mut warnings);
-    let (checked, excepted) = exceptions::apply(checked, &exceptions, today);
+    let (checked, excepted) = exceptions::apply(ignores.apply(checked), &exceptions, today);
     let hints = hints(inputs, repo, from.as_deref(), to, &gated, &checked, &found);
     Ok(Report {
         rules_from: judged_by.as_ref().map(|held| held.commit.clone()),
@@ -422,6 +440,7 @@ fn pre_push(
         known: known.len(),
         known_in: baseline::files_with(repo, &known.into_iter().collect()),
         excepted,
+        ignores: ignores.notes(),
         expired: expired(exceptions, today),
         warnings,
         skipped: skipped_needs(&gated),
@@ -498,7 +517,7 @@ fn hints(
             Check::AstGrep { file } => {
                 for (key, reported) in shapes(std::slice::from_ref(item)) {
                     let (_, path, shape) = &key;
-                    let left = folder_matches(repo, file, path, shape);
+                    let left = folder_matches(repo, file, &item.id, path, shape);
                     let allowed = found
                         .get(&key)
                         .map_or(0, |all| all.saturating_sub(reported));
@@ -545,8 +564,14 @@ fn hints(
     hints
 }
 
-/// How many matches of `shape` the folder's copy of `path` has; none when it is gone.
-fn folder_matches(repo: &Path, check_file: &Path, path: &str, shape: &str) -> Option<usize> {
+/// How many matches of `shape` the folder's copy of `path` has and does not ignore; none when it is gone.
+fn folder_matches(
+    repo: &Path,
+    check_file: &Path,
+    id: &str,
+    path: &str,
+    shape: &str,
+) -> Option<usize> {
     let file = repo.join(path.split('/').collect::<PathBuf>());
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -554,9 +579,14 @@ fn folder_matches(repo: &Path, check_file: &Path, path: &str, shape: &str) -> Op
         Err(_) => return None,
     };
     let found = astgrep::scan_source(check_file, path, &text).ok()?;
+    let comments = ignores::read(path, &text);
     Some(
         found
             .iter()
+            .filter(|hit| {
+                let line = hit.finding.line;
+                !line.is_some_and(|line| ignores::covered(&comments, id, line))
+            })
             .filter_map(|hit| hit.finding.text.as_deref())
             .filter(|text| baseline::shape(text) == shape)
             .count(),
@@ -724,8 +754,7 @@ fn pr_text(inputs: &Inputs, config: &Config, repo: &Path, forge_for: ForgeFor) -
 
 /// The violations the gated rules find in every tracked file now. Diff and
 /// native rules do not run: their findings are never baselined. Findings a live
-/// exception covers are left out, so they fail the gate once the exception
-/// expires. A rule that could not run fails the whole update, so a partial
+/// exception or a comment covers are left out, so they fail the gate once that is gone. A rule that could not run fails the whole update, so a partial
 /// baseline is never written.
 pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure> {
     let rules = rules::load(inputs, false)?;
@@ -747,8 +776,14 @@ pub fn current_baseline(inputs: &Inputs) -> Result<(PathBuf, Baseline), Failure>
         .map(|resolved| (resolved.id.as_str(), &resolved.rule.check))
         .collect();
     let mut baseline = Baseline::default();
+    let ignores = Ignores::new(ignores::read_files(&repo, &tracked), &rules, |_| false);
     let (checked, _) = exceptions::apply(
-        check::run_rules(gated.iter().copied(), &repo, &tracked, false),
+        ignores.apply(check::run_rules(
+            gated.iter().copied(),
+            &repo,
+            &tracked,
+            false,
+        )),
         &exceptions,
         exceptions::today(),
     );

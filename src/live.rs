@@ -15,6 +15,7 @@ use crate::config::{self, Inputs};
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
 use crate::gate;
+use crate::ignores::{self, Comments, Ignores, Note};
 use crate::known::{Past, Text, WrittenAt};
 use crate::registry::Resolved;
 use crate::rule::Check;
@@ -47,6 +48,8 @@ pub struct Scanned {
     pub results: Vec<RuleResult>,
     /// Ids of the rules left unrun because `deadline` passed.
     pub skipped: Vec<String>,
+    /// What the file's ignore comments do.
+    pub ignores: Vec<Note>,
 }
 
 /// Runs the live rules on the file at `path` holding `text`. Judge rules,
@@ -93,6 +96,8 @@ pub fn scan_file(
             ),
             Failure::CouldNotRun(error) => error,
         })?;
+    let comments = Comments::from([(rel.clone(), ignores::read(&rel, text))]);
+    let mut ignores = Ignores::new(comments, &rules, |_| !dropped.is_empty());
     for error in dropped {
         eprintln!("oncebitten: skipped: {error:#}");
     }
@@ -107,6 +112,7 @@ pub fn scan_file(
         rel: rel.clone(),
         results: Vec::new(),
         skipped: Vec::new(),
+        ignores: Vec::new(),
     };
     for resolved in &rules {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -149,6 +155,7 @@ pub fn scan_file(
             _ => Ok(Vec::new()),
         };
         let hits = hits.map(|hits| {
+            ignores.count(&[fired(resolved, &hits)]);
             if hits.is_empty() {
                 return hits;
             }
@@ -165,7 +172,9 @@ pub fn scan_file(
                 },
                 written_at: WrittenAt::default(),
             });
-            kept(resolved, &baseline, past, &exceptions, today, hits)
+            let mut hits = kept(resolved, &baseline, past, &exceptions, today, hits);
+            hits.retain(|hit| !ignores.hide(&resolved.id, &hit.finding));
+            hits
         });
         if hits.as_ref().map_or(true, |hits| !hits.is_empty()) {
             scanned.results.push(RuleResult {
@@ -174,7 +183,15 @@ pub fn scan_file(
             });
         }
     }
+    scanned.ignores = ignores.notes();
     Ok(Some(scanned))
+}
+
+fn fired(resolved: &Resolved, hits: &[Hit]) -> Checked {
+    Checked {
+        id: resolved.id.clone(),
+        outcome: Outcome::Fired(hits.iter().map(|hit| hit.finding.clone()).collect()),
+    }
 }
 
 fn cost(check: &Check) -> u8 {
@@ -262,10 +279,7 @@ fn kept(
     today: jiff::civil::Date,
     hits: Vec<Hit>,
 ) -> Vec<Hit> {
-    let checked = vec![Checked {
-        id: resolved.id.clone(),
-        outcome: Outcome::Fired(hits.iter().map(|hit| hit.finding.clone()).collect()),
-    }];
+    let checked = vec![fired(resolved, &hits)];
     let (checked, _) = gate::apply_baseline(checked, &[resolved], baseline, past, &mut Vec::new());
     let (checked, _) = exceptions::apply(checked, exceptions, today);
     let survivors = match checked.into_iter().next().map(|item| item.outcome) {

@@ -145,6 +145,7 @@ The pull request's own `.oncebitten/` must also be fit to merge, because it judg
 | adds an exception or baseline entry, or retires a rule, for its own violation | blocked. Merge that change first, where a reviewer sees it alone |
 | renames a rule | reported as one rule removed and one added; the old one gates until the merge |
 | fixes a baselined violation and drops its entry | passes. The base's entry is unused, and gone after the merge |
+| adds an [`oncebitten-ignore` comment](lifecycle.md#ignore-a-rule-at-one-place) for its own violation | passes, with a warning that names the rule, the line and the reason |
 | renames a file with baselined violations | passes: the base's entries follow a rename that `git diff -M` detects. Exceptions name globs and do not follow |
 | removes a linter that a native rule runs | the rule cannot run, exit 2. Install the linter in the CI job, or merge the rule's retirement first |
 | repairs a rule on the base whose proof is stale | passes: only the pull request's proofs count |
@@ -169,7 +170,7 @@ After the findings, `gate pre-push` prints one line per rule that stopped the pu
 
 | The rule | The line names |
 |---|---|
-| found something | the `oncebitten exception add` command that lets it through for 30 days, if the rule is wrong there; it asks a person for a yes |
+| found something | the `oncebitten exception add` command that lets it through for 30 days, if the rule is wrong there; it asks a person for a yes. From 0.16.0, for a code rule, also the comment that ignores it at one place |
 | could not run, its program is missing | how to install the program, and how to turn the rule off |
 | could not run for another reason | how to turn the rule off |
 
@@ -311,6 +312,10 @@ With no forge, no open pull request or a forge failure, the rule fires on the di
 
 `.oncebitten/exceptions.toml` lets a rule's findings through on named paths until a date; [lifecycle.md](lifecycle.md#exceptions) has the format. Every stage applies the baseline first, then drops the remaining findings a live exception covers, and prints `<n> violation(s) excepted by .oncebitten/exceptions.toml` to stderr. An expired exception covers nothing; the gate prints `warning: expired exception: <rule> on <paths> until <date>: <reason>` for each one. A file that does not parse exits 2.
 
+## Ignore comments
+
+From 0.16.0, every stage reads `oncebitten-ignore <rule>: <reason>` comments in the files it checks: the staged files, the pushed commit or the checkout. It drops the findings they cover, after the baseline and before the exceptions, and prints a warning per rule. The exit code does not count them. [lifecycle.md](lifecycle.md#ignore-a-rule-at-one-place) has the format.
+
 ## Proposals notice
 
 Every stage prints `<n> rule proposal(s) waiting: oncebitten proposals list` to stderr when triage queued proposals for this repo. The notice never changes the exit code. See [proposals.md](proposals.md#gate-notice).
@@ -340,6 +345,7 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
   "proofs": [{ "id": "diagram", "status": "missing", "reason": null, "message": "diagram: no replay proof (proof.json); run oncebitten replay diagram" }],
   "known": 0,
   "excepted": 0,
+  "ignored": 0,
   "expired_exceptions": [],
   "warnings": [],
   "hints": []
@@ -360,6 +366,7 @@ oncebitten's own format. Adding a field keeps `version`; removing or renaming a 
 | `rules[].findings[]` | `path`: repo-relative, `/`-separated, or `null` (native rules); `line`: 1-based or `null`; `message`; `text`: the matched source (ast-grep only) or `null` |
 | `proofs` | rules whose proof does not stand, at both stages (pre-push only warns about them): `status` `missing`, `stale` or `not-proven`; `reason` the cause, `null` for `missing`; `message` the stderr line without its level |
 | `known`, `excepted` | counts of findings the baseline matched and live exceptions covered |
+| `ignored` | from 0.16.0: count of findings that comments in the code ignore; the places and reasons are in `warnings` |
 | `expired_exceptions` | one `<rule> on <paths> until <date>: <reason>` string per expired exception |
 | `warnings` | non-fatal problems, such as an unreadable pull request; a skipped rule also appears here as `<id> skipped: <reason>` |
 | `hints` | `pre-push`: where the fix for a finding already is, when the pushed commit does not hold it |
@@ -375,7 +382,7 @@ A [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif
 | `runs[0].tool.driver` | `name` `oncebitten`, `version`, `informationUri`, and `rules`: one `{ "id" }` per rule the gate ran, plus each rule with a failing proof and each skipped rule |
 | `runs[0].results[]` | one per finding of a fired rule: `ruleId`, `level` `error` (`warning` for a `warn` rule), `message.text`; `locations[0].physicalLocation` with `artifactLocation` (`uri`: the repo-relative path, `/`-separated, each segment percent-encoded as an RFC 3986 relative reference, so `my file.py` is `my%20file.py`; `uriBaseId`: `%SRCROOT%`, the repository root) and, when the finding has a line, `region.startLine` and `region.snippet.text` |
 | `runs[0].invocations[0]` | `exitCode`; `executionSuccessful`, `false` when a `block` rule could not run; `toolExecutionNotifications`: an `error` per rule that could not run (`warning` for a `warn` rule, with `associatedRule.id`), a `warning` per skipped rule (`<id> skipped: <reason>`, `associatedRule.id`), a `warning` per gate warning and a `note` per rule change; `toolConfigurationNotifications`: one per failing proof (`error` at `pr`, `warning` at `pre-push` and for a `warn` rule, with `associatedRule.id`) and a `warning` per expired exception |
-| `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted` |
+| `runs[0].properties` | `stage`, `range` (as in the JSON format), `known`, `excepted`, and from 0.16.0 `ignored` |
 
 Native-rule findings carry no path, so their results have no `locations`. GitHub code scanning does not display them: it needs at least one location per result ([SARIF support for code scanning, `result` object](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning#result-object)). The JSON format and the exit code still report them.
 
@@ -386,5 +393,5 @@ When the gate cannot start, the log has empty `rules` and `results`, `exitCode` 
 | Exit | Meaning |
 |---|---|
 | 0 | no new violation; for `pr`, every active ast-grep, diff and steer rule in the checkout has a valid proof that the gate's own rerun confirms |
-| 1 | a gated rule fired on a violation that neither the baseline nor a live exception covers |
+| 1 | a gated rule fired on a violation that no baseline entry, comment or live exception covers |
 | 2 | could not run: rules did not load (at `pr`, the base's or the checkout's), a git command failed, the baseline or `exceptions.toml` did not parse, a rule could not run, or (`pr` only) a proof is missing, stale or not accepted. 2 wins over 1. |

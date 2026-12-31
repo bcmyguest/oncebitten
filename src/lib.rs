@@ -29,6 +29,7 @@ pub mod history;
 pub mod hits;
 pub mod hooks;
 pub mod host;
+pub mod ignores;
 pub mod init;
 #[cfg(feature = "intent")]
 pub mod intent;

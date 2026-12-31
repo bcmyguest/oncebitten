@@ -8,7 +8,7 @@ A rule moves through three statuses, set by `status` in its `rule.toml`:
 | `active` | runs; a `block` rule gates, a `warn` rule prints | yes, for ast-grep and diff rules in `gate pr` |
 | `retired` | never runs | no |
 
-`rules rollback` moves a rule from `active` to `proposed`; `rules retire` moves a project or local rule to `retired`. Exceptions let an active rule through on named paths until a date.
+`rules rollback` moves a rule from `active` to `proposed`; `rules retire` moves a project or local rule to `retired`. Exceptions let an active rule through on named paths until a date. A [comment in the code](#ignore-a-rule-at-one-place) ignores one rule at one place.
 
 ## Warnings
 
@@ -25,6 +25,59 @@ oncebitten rules promote <id>
 This sets `mode = "block"` in the rule's `rule.toml`; the proof stays valid. For an active steer rule that only reminds about a command, it sets `action = "deny"` and proves the rule again; when that fails, the files go back and the rule still reminds. A steer rule on a prompt or a file path can only remind. Nothing promotes itself. The command needs a person, as [accepting a rule](proposals.md#who-can-accept) does: you run it in your own terminal, or, from 0.16.0, say yes in Claude Code's permission prompt. Without one it exits 2. A source rule or shipped example exits 2, as in retire. `oncebitten stats` lists warnings older than 60 days.
 
 An oncebitten older than this mode cannot load a `warn` rule, so update every machine and CI job before you commit one.
+
+## Ignore a rule at one place
+
+From 0.16.0, a comment in the code ignores one rule at one place:
+
+```python
+# oncebitten-ignore py-utcnow: the old API wants naive times
+stamp = datetime.utcnow()
+```
+
+It names one rule, then a colon and the reason. It counts at once, without a yes, and also in the pull request that adds it. Every run that would have reported the finding prints a warning with the rule, the file, the line and the reason, and the exit code stays what it is without the finding:
+
+```text
+warning: py-utcnow is ignored in code at 2 places, so what it finds there does not count:
+  | src/app.py:2: the old API wants naive times
+  | src/report.py:8: the old API wants naive times
+```
+
+`check`, `gate pre-commit`, `gate pre-push` and `gate pr` print it, the agent reads it after its edit, and the language server shows it on the comment. To list every one in a repository, run `git grep oncebitten-ignore`.
+
+**Where to write it.** Use the language's own comment: `#` in Python, `//` or `/* */` in Rust, JavaScript and TypeScript, `{/* */}` in JSX. Oncebitten reads it in the files code rules can match: Python, Rust, JavaScript, TypeScript and TSX.
+
+- After code on the same line, it covers findings that start on that line.
+- Alone on its line, it covers findings that start on the next line. Comments may stand between, so two rules take two comments, one above the other. A blank line ends it.
+- It must open the comment. After other text, such as `# noqa`, it is not read; put it on the line above. In a string, a docstring or a doc comment (`///`, `/** */`) it is only text.
+
+**When it does not count.** It then hides nothing, and a warning says why:
+
+| Comment | What to do |
+|---|---|
+| gives no reason, or does not name exactly one rule | write `oncebitten-ignore <rule>: <reason>` |
+| names a rule that does not exist here | correct the name. A local rule exists on one machine only, so CI does not know it |
+| names a proposed or retired rule | remove the comment |
+| names a steer rule or a rule for every directory | remove the comment: the rule judges what the agent does. [Change the rule](#change-a-rule) |
+| names a `native` rule | use that tool's own ignore comment, such as `# noqa` |
+| names a `diff` rule | [add an exception](#exceptions): the rule judges which files change together |
+
+When a code rule finds nothing at the comment's place, a warning asks you to remove the comment. For a `judge` rule there is no such warning, because a model's answer can differ between runs.
+
+`baseline update` leaves ignored findings out. A comment on a baselined match does not make room for a new match. An oncebitten older than 0.16.0 does not know the comment and still reports the finding.
+
+**An agent can write this comment by itself,** and one that ignores everything passes every check. What is left is the warning at the push and in the CI log, and the comment in the diff. Read both when you review.
+
+### Which one to use
+
+| The rule is wrong | Use |
+|---|---|
+| at one place | the comment above |
+| on some files, for a time | an [exception](#exceptions), with a last day |
+| on a kind of file, for good | a rule with a narrower scope: for a code rule, `oncebitten draft code ... --paths <glob> --ignore <glob> --replaces <rule>` ([proposals.md](proposals.md)). `native` and `judge` rules have `files`, `diff` rules `when_changed`, in [`rule.toml`](rules.md) |
+| everywhere | [`oncebitten rules retire`](#retire) |
+
+Oncebitten does not propose a narrower rule when it sees many ignore comments.
 
 ## Exceptions
 

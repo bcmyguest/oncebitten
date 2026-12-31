@@ -21,6 +21,8 @@ Both run the rules `oncebitten check` runs (active, `mode = "block"` or `"warn"`
 
 Findings in `.oncebitten/baseline.json` and `.oncebitten/baseline.local.json` and findings a live exception in `.oncebitten/exceptions.toml` covers are dropped, by the same code the gate uses. More identical matches in a file than [the baseline allows](gate.md#more-matches-than-the-baseline-allows) are reported. A file outside a git repository, a file git ignores and a file under `.oncebitten/rules/` or `.oncebitten/rules.local/` get no diagnostics.
 
+From 0.16.0, a finding that an [`oncebitten-ignore` comment](lifecycle.md#ignore-a-rule-at-one-place) covers is dropped too. In its place comes a warning with the rule, the line and the reason: the hook gives it as added context, which does not block, and the language server shows it on the comment.
+
 Both read the rules, baseline and exceptions again for every file, so an edited rule or a new baseline entry applies on the next change.
 
 ## Post-edit hook

@@ -8,6 +8,7 @@ use crate::doctor::install_hint;
 use crate::engine::{astgrep, diff, native, Finding, Outcome};
 use crate::exceptions;
 use crate::hooks;
+use crate::ignores::{self, Ignores, Note};
 use crate::needs;
 use crate::registry::{Layer, Resolved};
 use crate::rule::{Check, Mode, Status};
@@ -25,6 +26,7 @@ const CONTINUATION: &str = "\n  | ";
 const LEGACY_COMMAND: &str = "##[";
 const LEGACY_COMMAND_SPLIT: &str = "# #[";
 
+#[derive(Clone)]
 pub struct Checked {
     pub id: String,
     pub outcome: Outcome,
@@ -34,6 +36,8 @@ pub struct Checked {
 pub struct Ran {
     pub checked: Vec<Checked>,
     pub excepted: usize,
+    /// What the ignore comments in the changed files do.
+    pub ignores: Vec<Note>,
     /// Ids of the `warn` rules, whose outcomes never change the exit code.
     pub warn_only: BTreeSet<String>,
     /// Rules skipped for their `[needs]`.
@@ -46,14 +50,15 @@ pub fn run(inputs: &Inputs, base: &str) -> Result<Ran, Failure> {
         .ok_or_else(|| Failure::CouldNotRun(anyhow!("not inside a git repository")))?;
     let exceptions = exceptions::read(&repo).map_err(Failure::CouldNotRun)?;
     let changed = changed_paths(inputs, &repo, base).map_err(Failure::CouldNotRun)?;
-    let (checked, excepted) = exceptions::apply(
-        run_rules(rules.iter(), &repo, &changed, false),
-        &exceptions,
-        exceptions::today(),
-    );
+    let checked = run_rules(rules.iter(), &repo, &changed, false);
+    let mut ignores = Ignores::new(ignores::read_files(&repo, &changed), &rules, |_| false);
+    ignores.count(&checked);
+    let (checked, excepted) =
+        exceptions::apply(ignores.apply(checked), &exceptions, exceptions::today());
     Ok(Ran {
         checked,
         excepted,
+        ignores: ignores.notes(),
         warn_only: warn_only(&rules),
         warnings: skipped_needs(rules.iter()),
     })
