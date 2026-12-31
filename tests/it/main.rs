@@ -11,6 +11,7 @@ mod capture_provenance;
 mod check_cli;
 mod checker;
 mod cli;
+mod command_shape;
 mod config;
 mod correction_quality;
 mod corrections;

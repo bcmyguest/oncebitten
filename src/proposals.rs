@@ -21,12 +21,15 @@ use crate::rule::{self, Check, Mode, Rule, Status, Trigger};
 use crate::rules::{self, Failure, Home};
 use crate::signal;
 use crate::stated;
-use crate::steer::SteerEvent;
+use crate::steer::{self, SteerEvent};
 pub use crate::store::{Kind, ProposalMarks, ProposalRow, State};
 use crate::store::{Outcome, Store, ANSWER_NOT_QUEUED};
-use crate::triage::draft::{default_trigger, recorded_trigger, CommandTrigger, Draft, Engine};
+use crate::triage::draft::{
+    default_trigger, recorded_trigger, CommandTrigger, Draft, Engine, RECORDED_PREFIX,
+};
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{bound, classes_block, context_block, KnownClass};
+use crate::triage::shape::{Mistake, Spares};
 use crate::triage::verdict::Answer;
 
 pub const LIST_HINT: &str = "oncebitten proposals list";
@@ -401,13 +404,14 @@ fn record_answer(
     };
     let mut steered = answered.clone();
     let mut left_out = None;
+    let cause = &answer.verdict.root_cause;
     // A drafted trigger has its own fixtures. A suggestion has no recorded command; its fixtures are the agent's own.
     if steered.engine == Engine::Steer
         && steered.prompt.is_none()
         && !steered.trigger.as_ref().is_some_and(|t| t.own_examples)
         && cluster.class != signal::SUGGESTION
     {
-        left_out = steer_fixtures(store, home.path(), cluster, &mut steered)?;
+        left_out = steer_fixtures(store, home.path(), cluster, &mut steered, cause)?;
     }
     // A rule learned from a session has no track record, so it starts as a warning.
     if steered.mode == Mode::Block
@@ -553,12 +557,13 @@ fn steer_fixtures(
     repo: &Path,
     cluster: &Cluster,
     draft: &mut Draft,
+    cause: &str,
 ) -> Result<Option<String>> {
     let fixed = draft.fixed_command();
     draft.trigger = draft
         .trigger
         .take()
-        .filter(|trigger| !fixed.as_deref().is_some_and(|fixed| finds(trigger, fixed)));
+        .filter(|trigger| !fixed.as_deref().is_some_and(|fixed| trigger.finds(fixed)));
     let (tool, command) = if cluster.class == signal::USER_CORRECTION {
         corrected_command(store, cluster, draft)?
     } else {
@@ -582,12 +587,41 @@ fn steer_fixtures(
     draft.trigger = draft
         .trigger
         .take()
-        .filter(|trigger| finds(trigger, &command));
-    let ran: Vec<String> = store
-        .successful_commands(&repo_key(repo), &command, STEER_LOOKBACK)?
+        .filter(|trigger| trigger.finds(&command));
+    let mut ran: Vec<String> = store
+        .successful_commands(&repo_key(repo), &command, usize::MAX)?
         .into_iter()
         .map(|event| event.summary)
         .collect();
+    draft.with_recorded_command(&tool, &command, &[])?;
+    let corrected: Vec<String> = corrected_turns(store, cluster)?
+        .into_iter()
+        .flat_map(|turn| turn.actions)
+        .map(|(_, summary)| summary)
+        .collect();
+    let harmless: Vec<String> = ran
+        .iter()
+        .filter(|ran| !corrected.contains(ran))
+        .cloned()
+        .collect();
+    let about = about(cause, &draft.description, &draft.rationale);
+    let mistake = Mistake {
+        about: &about,
+        bad: &command,
+        fixed: fixed.as_deref(),
+    };
+    draft.trigger = draft
+        .trigger
+        .take()
+        .filter(|trigger| mistake.fits(trigger, &harmless));
+    let mut narrow = None;
+    let piped = recorded_trigger(draft).is_some_and(|trigger| trigger.piped_into.is_some());
+    if draft.trigger.is_none() && !piped {
+        let shape = mistake.shape(&harmless)?;
+        draft.trigger = shape.look.map(|look| look.trigger(&tool));
+        narrow = shape.harmless;
+    }
+    ran.truncate(STEER_LOOKBACK);
     // The text or pipe is the mistake, so an earlier command with it is the same mistake.
     let precise = draft
         .trigger
@@ -595,7 +629,16 @@ fn steer_fixtures(
         .filter(|trigger| trigger.is_precise());
     let (same, mut corpus): (Vec<String>, Vec<String>) = ran
         .into_iter()
-        .partition(|ran| precise.is_some_and(|trigger| finds(trigger, ran)));
+        .partition(|ran| precise.is_some_and(|trigger| trigger.finds(ran)));
+    // Another form of the mistake in a corrected turn is no clean example.
+    corpus.retain(|ran| {
+        let blocked = |trigger: &CommandTrigger| trigger.finds(ran);
+        !(corrected.contains(ran) && draft.trigger.as_ref().is_some_and(blocked))
+    });
+    if let Some(harmless) = narrow {
+        corpus.retain(|ran| *ran != harmless);
+        corpus.insert(0, harmless);
+    }
     corpus.truncate(STEER_CORPUS);
     draft.with_recorded_command(&tool, &command, &corpus)?;
     Ok(same.first().map(|first| {
@@ -608,15 +651,78 @@ fn steer_fixtures(
     }))
 }
 
-fn finds(trigger: &CommandTrigger, command: &str) -> bool {
-    let event = SteerEvent::Tool {
-        tool: "Bash".to_owned(),
-        command: Some(command.to_owned()),
-        paths: Vec::new(),
+/// What a verdict and its draft say about the mistake.
+fn about(cause: &str, description: &str, rationale: &str) -> String {
+    [cause, description, rationale].join("\n")
+}
+
+/// Why the waiting rule in `dir` blocks only the form with a flag nobody named.
+pub fn narrow_note(row: &ProposalRow, rule: &Rule, dir: &Path) -> Option<String> {
+    let Check::Steer(steer) = &rule.check else {
+        return None;
     };
-    trigger
-        .matcher()
-        .is_ok_and(|matcher| matcher.matches(&event))
+    let Trigger::Tool {
+        name,
+        command: Some(command),
+        contains: None,
+        piped_into: None,
+        ..
+    } = &steer.trigger
+    else {
+        return None;
+    };
+    let read = |path: &Path| match steer::read_event(path).ok()? {
+        SteerEvent::Tool { command, .. } => command,
+        SteerEvent::Prompt { .. } => None,
+    };
+    let bad = read(&rule::fixture(dir, "bad").ok()?)?;
+    let fixed = rule::fixture(dir, "fixed")
+        .ok()
+        .and_then(|path| read(&path));
+    let recorded = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(RECORDED_PREFIX)
+    };
+    let corpus = steer::corpus(&dir.join("corpus")).unwrap_or_default();
+    let ran: Vec<String> = corpus
+        .iter()
+        .filter(|path| recorded(path))
+        .filter_map(|path| read(path))
+        .collect();
+    let verdict: serde_json::Value = serde_json::from_str(&row.verdict).ok()?;
+    let about = about(
+        verdict["root_cause"].as_str()?,
+        &rule.description,
+        &steer.message,
+    );
+    let mistake = Mistake {
+        about: &about,
+        bad: &bad,
+        fixed: fixed.as_deref(),
+    };
+    let trigger = CommandTrigger {
+        tool: name.clone(),
+        command: command.clone(),
+        contains: None,
+        piped_into: None,
+        own_examples: false,
+    };
+    let narrow = mistake.narrowed_by(&trigger, &ran)?;
+    let (said, flag) = (narrow.said, narrow.flag);
+    let shown = |command| bound(&redact(command), MAX_SHOWN_COMMAND);
+    let spares = match narrow.spares {
+        Spares::Program => format!("block every `{said}`"),
+        Spares::Allowed(command) => {
+            format!(
+                "also block `{}`, which is the allowed example",
+                shown(command)
+            )
+        }
+        Spares::Ran(command) => format!("also block `{}`, which succeeded here", shown(command)),
+    };
+    Some(format!(
+        "it blocks `{said}` only with `{flag}`: without `{flag}` it would {spares}"
+    ))
 }
 
 /// Proves and queues the rule directory `dir`. The caller removes `dir`
@@ -669,7 +775,7 @@ fn corrected_command(store: &Store, cluster: &Cluster, draft: &Draft) -> Result<
     let written = draft.trigger.as_ref();
     let found = ran
         .iter()
-        .rfind(|(_, summary)| written.is_some_and(|trigger| finds(trigger, summary)))
+        .rfind(|(_, summary)| written.is_some_and(|trigger| trigger.finds(summary)))
         .or_else(|| ran.iter().rfind(|(_, summary)| matches(summary)));
     found.cloned().with_context(|| {
         format!(

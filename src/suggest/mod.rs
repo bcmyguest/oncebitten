@@ -103,7 +103,8 @@ steer with prompt set: guidance about agent behaviour that a topic in the user's
 starting (?i) that names the topic and never matches the empty string; mode steer; rationale is one imperative sentence \
 the agent reads when it tries to finish; bad, fixed and corpus are prompt events named <name>.json, \
 for example {\"event\": \"prompt\", \"prompt\": \"address the review comments\"}: bad must trigger, fixed and corpus must not. \
-steer without prompt: guidance that bans a shell command; mode steer; bad is the banned command and fixed the allowed one, \
+steer without prompt: guidance that bans a shell command; mode steer; the agent reads its rationale at the moment the command \
+is refused, so it says why and what to run instead; bad is the banned command and fixed the allowed one, \
 as tool events named bad.json and fixed.json, for example {\"event\": \"tool\", \"tool\": \"Bash\", \"command\": \"git push --force\"}. \
 native: a check a listed tool already runs (a package.json script, a pre-commit hook, a linter); \
 prefer it to a new ast-grep ban. command is its argv run in the repo root, {files} stands for the changed paths, \
@@ -633,6 +634,7 @@ fn grounded(raw: RawCandidate, repo: &Path, focus: Focus) -> Result<Candidate> {
     }
     let draft: Draft = serde_json::from_value(raw.draft).context("the draft does not parse")?;
     draft.validate()?;
+    draft.check_refusal()?;
     let (follows, refused) = checked(repo, &raw.follows);
     if raw.kind == Kind::Convention && follows.len() < MIN_FOLLOWS {
         let why = if refused.is_empty() {

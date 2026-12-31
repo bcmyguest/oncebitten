@@ -660,6 +660,11 @@ pub fn knows(command: &str) -> bool {
     group_of(SAME, &words).is_some() || same_as_first(&words).is_some()
 }
 
+/// Whether the table of dangerous commands has a row for `bad`, so its flag is the mistake.
+pub fn dangerous(bad: &str) -> bool {
+    Dangerous::of(bad, true).is_some()
+}
+
 /// How an option in front of a subcommand carries its value.
 pub enum Valued {
     No,

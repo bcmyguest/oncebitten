@@ -5,4 +5,5 @@ pub mod host;
 pub mod prompt;
 pub mod proof;
 pub mod run;
+pub mod shape;
 pub mod verdict;

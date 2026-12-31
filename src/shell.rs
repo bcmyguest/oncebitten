@@ -249,6 +249,11 @@ const fn launcher(
     }
 }
 
+/// Whether `program` runs the command after it, as `sudo` and `timeout` do.
+pub(crate) fn is_launcher(program: &str) -> bool {
+    LAUNCHERS.iter().any(|launcher| launcher.name == program)
+}
+
 /// What a steer trigger reads in one command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Line {

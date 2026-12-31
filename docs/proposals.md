@@ -265,11 +265,39 @@ A draft with `engine = "steer"` must have `mode = "steer"`. The reverse is not r
 - `bad` is the cluster's latest recorded command, as a `{"event": "tool", "tool", "command"}` event.
 - A user-correction cluster's evidence is a prompt, not a command. Its `bad` is the latest command in the corrected turns (see [triage.md](triage.md#call-contract)) that the model's own `bad` command matches once turned into the trigger below. With no such command nothing is written; triage warns `not queued` and, from 0.14.0, prints the `draft command` that writes the rule by hand.
 - From 0.14.0 the draft may carry a `trigger`: `command`, and `contains` or `piped_into` when the text or the pipe is the mistake. It is used when it compiles, finds the recorded `bad` and leaves `fixed` alone; `bad` is then the latest command it finds.
-- Without such a trigger it is `bad`'s tool plus a regex on its program (`python -m pip` counts as one), its first subcommand (a word before any flag) and its first flag, with only options between program and subcommand, so `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. From 0.11.0 it also fires on the forms that do the same, such as `git push -f`, for the commands in [the table](#forms-a-draft-knows). Leading `NAME=value` assignments and a path on the program are ignored.
+- Without such a trigger it is `bad`'s tool plus a regex on its program (`python -m pip` counts as one) and its first subcommand (a word before any flag), with only options between the two. From 0.15.0 a flag is in the rule only when [the flag is the mistake](#which-part-of-the-command); before, the first flag always was. `git push --force origin main` also fires on `git -C repo push origin dev --force` but not on `git push origin main` or `git push --force-with-lease`. From 0.11.0 it also fires on the forms that do the same, such as `git push -f`, for the commands in [the table](#forms-a-draft-knows). Leading `NAME=value` assignments and a path on the program are ignored.
 - The corpus is up to 5 other successful commands from the same repo in the store. A trigger with `contains` or `piped_into` leaves out those that make the same mistake; the proposal says how many of the last 50 the rule also blocks. Repo paths compare in canonical form, so a Windows `\\?\` prefix or a macOS `/private` symlink still matches. With none, the model's corpus is kept.
 - A steer draft is proven when it is queued, with the matcher in the running binary.
 - A steer draft is exempt from the rule that `bad` must quote the changed code sent to triage: its fixtures are recorded events.
 - A command steer is drafted with `action = "deny"`: the draft, `proposals show` and the approval question all say it blocks, and a plain `accept` turns that on. A draft itself blocks nothing. The draft has no `action` key, so a model cannot choose it. `accept --remind` turns the rule on as a reminder.
+
+#### Which part of the command
+
+From 0.15.0 a drafted command rule looks for the program and its subcommand: `git stash push -q -m x file` gives a rule for every `git stash push`. It looks for something narrower in these cases:
+
+| Case | The rule looks for |
+|---|---|
+| The verdict names a flag as the mistake, as in "it passed `-g`", or an argument, alone in backticks. Repeating the whole command names none. | that flag or argument |
+| [The table](#forms-a-draft-knows) lists the flag as the danger, as in `git push --force` | that flag and its other forms |
+| The allowed command has the same program and subcommand | the one word it lacks |
+| The verdict says a wildcard is the mistake, as in `rtk ls -d a/* b/*` | the command with a wildcard; a quoted `*` counts too |
+| The wider rule would block a command that succeeded in this repository, outside the corrected turns | the first flag |
+| The program takes no subcommand, as in `grep -rn x`, or only runs another one, as in `rtk grep -rn x` | the first flag |
+
+In the last two cases `proposals show` says so directly above `effect once accepted`:
+
+```
+it blocks `git stash push` only with `-q`: without `-q` it would also block `git stash push -m keep`, which succeeded here
+it blocks `grep` only with `-rn`: without `-rn` it would block every `grep`
+```
+
+It prints the same line when the allowed command differs in more than one word and the verdict names none of them: the rule then needs the first flag, and may miss the mistake.
+
+A trigger from the model that needs a flag the verdict does not name is replaced in the same way. When the allowed command has a wildcard too, no rule can tell the two apart: nothing is drafted, and triage says why.
+
+#### The message
+
+An agent reads a command steer's `rationale` at the moment the command is refused, so it says why and what to run instead. From 0.15.0 an answer whose command steer reads as a checklist for the end of a turn ("Before finishing, verify ...") is invalid, and nothing is written. A prompt steer keeps that wording, because the agent reads it when it tries to finish.
 
 ### Prompt steer drafts
 

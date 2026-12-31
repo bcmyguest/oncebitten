@@ -2340,6 +2340,9 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
             if let Some(line) = approval::reach(inputs, &row, &rule) {
                 println!("{line}");
             }
+            if let Some(note) = proposals::narrow_note(&row, &rule, dir) {
+                println!("{note}");
+            }
             let effect = approval::effect_text(&rule, Wish::AsDrafted);
             println!("effect once accepted: {effect}");
         }
