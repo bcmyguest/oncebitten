@@ -48,9 +48,17 @@ const EXCERPT_CHARS: usize = 120;
 /// Which projects' sessions count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    /// The repository with this main checkout.
+    /// The repository with this main checkout, a resolved path.
     Project(PathBuf),
     All,
+}
+
+impl Scope {
+    /// The project that holds `cwd`, if any.
+    pub fn here(cwd: &Path) -> Option<Self> {
+        let root = config::main_repo(&config::repo_root(cwd)?);
+        Some(Scope::Project(proposals::resolved(&root)))
+    }
 }
 
 /// Why something in a transcript is no evidence.
@@ -157,7 +165,11 @@ struct Folder {
 
 #[derive(Clone)]
 enum Place {
-    Project { root: PathBuf, checkout: PathBuf },
+    /// `root` is the resolved main checkout; `checkout` is as the session wrote it.
+    Project {
+        root: PathBuf,
+        checkout: PathBuf,
+    },
     Gone,
     NoRepository,
 }
@@ -339,7 +351,7 @@ impl Reader<'_> {
             _ if !dir.is_absolute() || !dir.is_dir() => Place::Gone,
             None => Place::NoRepository,
             Some(checkout) => Place::Project {
-                root: config::main_repo(&checkout),
+                root: proposals::resolved(&config::main_repo(&checkout)),
                 checkout,
             },
         };
@@ -371,7 +383,7 @@ impl Reader<'_> {
 
     fn in_scope(&self, root: &Path) -> bool {
         match self.scope {
-            Scope::Project(here) => proposals::repo_key(here) == proposals::repo_key(root),
+            Scope::Project(here) => here == root,
             Scope::All => true,
         }
     }
@@ -672,7 +684,7 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         .places
         .values()
         .filter_map(|place| match place {
-            Place::Project { root, checkout } if root != checkout => {
+            Place::Project { root, checkout } if *root != proposals::resolved(checkout) => {
                 Some((checkout.clone(), root.clone()))
             }
             _ => None,
@@ -709,7 +721,7 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
             .map(|o| new[(o.event.id - FIRST_NEW_ID) as usize].0);
         kept.extend(sessions);
         let home =
-            |repo: &Option<String>| proposals::home_repo(Path::new(repo.as_deref()?), &worktrees);
+            |repo: &Option<String>| proposals::project_of(Path::new(repo.as_deref()?), &worktrees);
         let homes: Vec<PathBuf> = cluster
             .occurrences
             .iter()

@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -1239,6 +1239,28 @@ pub fn notice_line(waiting: usize) -> Option<String> {
         1 => Some(format!("1 rule proposal waiting: {name} proposals list")),
         n => Some(format!("{n} rule proposals waiting: {name} proposals list")),
     }
+}
+
+/// The project that evidence captured in `path` belongs to, in one form however
+/// the path was written: through a link, a worktree or the checkout itself.
+pub(crate) fn project_of(path: &Path, worktrees: &HashMap<String, String>) -> Option<PathBuf> {
+    home_repo(path, worktrees).map(|home| resolved(&home))
+}
+
+/// `path` without links, and without the Windows prefix `\\?\`.
+pub(crate) fn resolved(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The projects the surviving evidence of `row` comes from.
+pub fn learned_in(store: &Store, row: &ProposalRow) -> Result<BTreeSet<PathBuf>> {
+    let worktrees = store.worktrees()?;
+    let ran_in = store.repos_of(&row.occurrences)?;
+    let project = |repo: String| {
+        let repo = PathBuf::from(repo);
+        project_of(&repo, &worktrees).unwrap_or(repo)
+    };
+    Ok(ran_in.into_iter().map(project).collect())
 }
 
 /// The key a repo is queued under: its canonical path when it resolves.

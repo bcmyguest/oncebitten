@@ -25,6 +25,14 @@ fn now() -> i64 {
     since.as_millis() as i64
 }
 
+/// Whether a line says `before` and then the command, by name or, off `PATH`, by its path.
+fn names_the_command(said: &str, before: &str) -> bool {
+    said.lines().any(|line| {
+        line.split_once(before)
+            .is_some_and(|(_, command)| command.ends_with(&LEARN.join(" ")))
+    })
+}
+
 fn with(mut line: Value, extra: Value) -> Value {
     for (key, value) in extra.as_object().unwrap() {
         line[key] = value.clone();
@@ -267,8 +275,7 @@ fn without_a_terminal_it_stops_after_the_preview_and_an_agent_cannot_say_yes() {
 
     let said = past.learn(&[]);
     assert!(said.contains("1 correction"), "{said}");
-    let next = "in your own terminal: oncebitten learn --history";
-    assert!(said.contains(next), "{said}");
+    assert!(names_the_command(&said, "in your own terminal: "), "{said}");
     assert!(!past.store().exists());
 
     let output = past.run_env(&["learn", "--history", "--yes"], &[("CLAUDECODE", "1")]);
@@ -599,8 +606,9 @@ fn setup_names_the_command_and_its_yes_reads_nothing() {
     let past = Past::new();
     past.write(&Session::new("s1", &past.repo.project(), 3).corrected(STASH, CORRECTION));
     let output = past.run_env(&["setup", "--yes"], &[]);
-    let line = "past sessions: not read; to learn from them: oncebitten learn --history";
-    assert!(stdout(&output).contains(line), "{}", both(&output));
+    let line = "past sessions: not read; to learn from them: ";
+    let said = stdout(&output);
+    assert!(names_the_command(&said, line), "{}", both(&output));
     assert!(!past.store().exists() || past.corrections().is_empty());
 }
 
@@ -679,5 +687,35 @@ mod asked {
         let said = person(&past, "setup", "y\nn\n1\ny\n");
         assert!(!said.contains(QUESTION), "{said}");
         assert!(said.contains("oncebitten learn --history"), "{said}");
+    }
+
+    #[test]
+    fn a_repository_reached_through_a_link_is_one_project() {
+        let past = Past::new();
+        let real = past.repo.project();
+        let link = past.repo.root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for folders in [[&link, &link], [&real, &real], [&link, &real]] {
+            for (id, folder) in ["s1", "s2"].into_iter().zip(folders) {
+                past.write(&Session::new(id, folder, 3).corrected(STASH, CORRECTION));
+            }
+            for from in [&link, &real] {
+                for flags in [&["--dry-run"][..], &["--dry-run", "--all"]] {
+                    let output = past.repo.run_in(from, &[&LEARN[..], flags].concat());
+                    let said = stdout(&output);
+                    let line = said.lines().find(|line| line.starts_with("  /"));
+                    let line = line.unwrap_or_else(|| panic!("{folders:?}: {}", both(&output)));
+                    assert!(
+                        line.ends_with("project: 1 correction from 2 sessions"),
+                        "{line}"
+                    );
+                    assert!(said.contains("in 1 project\n"), "{said}");
+                    assert!(!said.contains("more than one project"), "{said}");
+                }
+            }
+        }
+        past.learn(&["--yes", "--all"]);
+        past.drafted(1);
+        assert!(!past.stdin(1).contains("several projects"));
     }
 }

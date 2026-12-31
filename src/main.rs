@@ -2369,9 +2369,9 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
     println!("{}", proposal_line(inputs, &row));
-    let ran_in = store.repos_of(&row.occurrences)?;
+    let ran_in = proposals::learned_in(store, &row)?;
     if proposals::is_everywhere(&row, inputs) && !ran_in.is_empty() {
-        let ran_in: Vec<String> = ran_in.into_iter().collect();
+        let ran_in: Vec<String> = ran_in.iter().map(|dir| dir.display().to_string()).collect();
         println!("learned in: {}", ran_in.join(", "));
     }
     if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
@@ -3969,10 +3969,9 @@ fn offer_history(inputs: &Inputs, ask: bool, scope: Scope) -> Result<()> {
         println!("past sessions: not read; to learn from them: {command}");
         return Ok(());
     }
-    let here = config::repo_root(&inputs.cwd).map(|root| config::main_repo(&root));
     let mut choices = Vec::new();
-    if let Some(here) = here {
-        choices.push(("This project", Some(history::Scope::Project(here))));
+    if let Some(here) = history::Scope::here(&inputs.cwd) {
+        choices.push(("This project", Some(here)));
     }
     if scope == Scope::User {
         choices.push(("All projects", Some(history::Scope::All)));
@@ -4025,9 +4024,9 @@ fn run_learn_history(since: &str, all: bool, dry_run: bool, yes: bool) -> Result
             hooks::command_name()
         );
     }
-    let scope = match (all, config::repo_root(&inputs.cwd)) {
+    let scope = match (all, history::Scope::here(&inputs.cwd)) {
         (true, _) => history::Scope::All,
-        (false, Some(root)) => history::Scope::Project(config::main_repo(&root)),
+        (false, Some(here)) => here,
         (false, None) => anyhow::bail!(
             "not inside a git repository; run it inside one, or read every project's sessions with --all"
         ),
