@@ -80,6 +80,7 @@ scripts/e2e-live.sh   # real Claude Code sessions: capture, background triage, a
 - `src/fires.rs`: how often each rule fired (`rule_fires`), and the calls the steer hook refused (`refused_calls`), which no capture event holds; `stats` and `doctor` show them. `tests/it/rule_fires.rs` and `tests/it/refused_calls.rs` cover it; `docs/stats.md` describes it.
 - `src/evidence.rs`: clusters signals into mistake classes, independent session counts, rejection memory. Backs `evidence list|show|reject`.
 - `src/signal.rs`: signal kinds and pure derivation from an event and its session history.
+- `src/said.rs`: what the agent last said before a prompt, from the transcript its host's payload names (claude, codex, cursor); `src/history.rs` takes its text rules for past sessions. `tests/it/agent_words.rs` covers it; `docs/capture.md` ("Agent messages") documents it.
 - `src/reaction.rs`: whether a prompt with a correction phrase answers the agent or sets work. `tests/it/correction_quality.rs` measures it on the labelled prompts in `tests/fixtures/corrections/`; do not tune it on `heldout.json`.
 - `src/host.rs`: per-host hook payload to normalized event (claude, codex, cursor, copilot, opencode, pi).
 - `src/capture.rs`: capture pipeline behind `oncebitten capture`.

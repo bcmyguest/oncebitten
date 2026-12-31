@@ -117,7 +117,8 @@ oncebitten learn --history --since 7d     # also <N>w, a date or an RFC 3339 tim
 - `--since` goes back at most [`evidence.ttl_days`](configuration.md) (30 unless you raise it), because oncebitten deletes older evidence. That includes mistakes from past sessions that still wait for a run. A mistake older than 30 days needs a second session before it is drafted.
 - After your `y` it stores the sessions that hold a mistake, with their original times, and starts [background runs](proposals.md#background-triage) for the strongest mistakes: first corrections that name a command, file or tool of the turn they correct, then repeated mistakes, then other corrections. The daily limit of runs holds, and the output says how many mistakes wait. A draft does nothing until you accept it.
 - A mistake in one project is drafted there, and the agent that drafts it sees nothing from your other projects. With `--all`, a mistake in two or more projects is drafted once, as a [rule for every directory](rules.md#rules-for-every-directory); `proposals show` names the projects. Only a rule on a command can apply everywhere, so any other draft of such a mistake is listed as a finding.
-- Running it again stores nothing twice, and nothing that capture already recorded.
+- Running it again stores nothing twice, and nothing that capture already recorded. Mistakes left out for that reason are counted; `oncebitten evidence list` shows them.
+- With each correction it stores what the agent [said before it](capture.md#agent-messages). After your `y`, corrections recorded earlier without that text get it too, when their session was read.
 - Without a terminal it stops after the count, unless you pass `--yes`. An agent's shell is refused `--yes`: exit 2.
 
 Plugin records read:

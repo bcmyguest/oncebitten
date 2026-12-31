@@ -58,6 +58,7 @@ pub mod review_draft;
 pub mod reviews;
 pub mod rule;
 pub mod rules;
+pub mod said;
 pub mod scripts;
 pub mod setup;
 pub mod shell;

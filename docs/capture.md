@@ -91,9 +91,10 @@ The rule leans towards keeping corrections. The false alarms left are mostly bug
   - `Authorization` and `Cookie` header values, `Bearer` tokens, `user:password@` in a URL and `curl -u user:password`;
   - a password given as a command flag: `-p<password>` of `mysql`, `mysqldump`, `mariadb` and their sister programs, `-p` of `sshpass`, `mongosh` and `docker login`, `-a` of `redis-cli`, `--pass` and `--pwd` of any program, and `MYSQL_PWD=`. `-p` of any other program, such as `mkdir`, `ssh` or `docker run`, stays. One exception: a lone port after the name `mongo` or `mysql`, as in `docker run --name mongo -p 27017` or `docker run --name mysql -p3306`, looks like a password and goes.
 - The end of a failed tool call's error output is stored in `events.error_output`: its last 20 lines, at most 2048 bytes, secrets removed before the cut. Output can hold file contents and names. It goes to the triage host ([triage.md](triage.md#failed-calls)) and leaves the store with its event. `capture.error_output = false` stores and sends none; output already stored then stays on this machine until its event expires. Output of successful calls is never stored.
+- With a correction, the agent's last message before it is stored in `events.agent_message` ([Agent messages](#agent-messages)): at most 2000 bytes, start and end kept, secrets removed before the cut. It can quote your code or files. It goes to the triage host with the correction ([triage.md](triage.md#agent-messages)) and leaves the store with its event. No setting turns it off alone.
 - Text is cleaned again when it leaves the machine, whatever the store holds:
   - `proposals deliver` removes the same formats from commit messages and pull request text, and refuses a rule file that may hold one ([proposals.md](proposals.md#delivery)).
-  - A prompt to a model has the same formats removed from evidence, error output, rejection reasons, review comments, commit subjects and pull request descriptions. In code, diffs, guidance files and rubrics only the tokens and private key blocks of the first list item are removed, because `token = next()` is code a model must read: `password = "hunter2"` in a diff is sent. That holds for `triage`, `suggest`, `review-agent --draft` and judge rules on both backends.
+  - A prompt to a model has the same formats removed from evidence, agent messages, error output, rejection reasons, review comments, commit subjects and pull request descriptions. In code, diffs, guidance files and rubrics only the tokens and private key blocks of the first list item are removed, because `token = next()` is code a model must read: `password = "hunter2"` in a diff is sent. That holds for `triage`, `suggest`, `review-agent --draft` and judge rules on both backends.
   - A model that opens files itself, as in `suggest`, reads them as they are.
 - Redaction is best effort. It finds known formats and nothing else, so it lowers the risk of a leak and does not rule one out.
 - Not removed: a secret in no listed format, such as a bare password in `echo` or the short password flag of a program not listed above; a value that starts with `$` or `<`, taken as a reference such as `$TOKEN`; or personal data such as names, addresses and host names.
@@ -115,6 +116,19 @@ The rule leans towards keeping corrections. The false alarms left are mostly bug
 Error output of a failed call comes from Claude's and Copilot's `error`, Cursor's `error_message`, or Copilot's `toolResult.textResultForLlm`. The Claude and Copilot names are from their documentation. Cursor's was not checked against its documentation or a real session; if it is wrong, a Cursor failure is stored without output. Pi's extension forwards no output, so pi failures are stored without it, as are failures from codex and opencode, which report no outcome.
 
 Codex, cursor, copilot and pi fixtures hold real payloads with personal paths and the account email replaced. Codex and cursor payloads add no repo field beyond `cwd` / `workspace_roots`. Pi's session id is a random UUID and is kept. The pi fixtures are the payloads `packaging/pi/oncebitten.js` forwarded during the real run; the raw pi events were not recorded.
+
+## Agent messages
+
+When a prompt raises `user-correction`, `capture` also keeps the last text the agent showed before it. It reads the transcript that the payload names in `transcript_path`, at most its last 1 MiB, and takes the last line with text of the agent. Thinking, tool calls, subagents and messages Claude Code wrote itself, such as an API error, are passed over. The text raises no signal and counts as no correction. Without a transcript, or when it cannot be read, the correction is stored without a message.
+
+| Host | Transcript in the prompt payload |
+| --- | --- |
+| claude | yes; real payload and file, 2.1.353 |
+| codex | yes, or `null`; real payload and file, 0.171.0 |
+| cursor | yes, or `null` when transcripts are off; from its [documentation](https://cursor.com/docs/agent/hooks), and the format from real files. No real prompt payload was seen |
+| copilot, opencode, pi | none, so no message is stored |
+
+Codex says its transcript format [may change](https://learn.chatgpt.com/docs/hooks); after a change the message is missing until oncebitten follows. Claude Code writes the file [in the background](https://code.claude.com/docs/en/hooks), so the file may lag and the message may be an earlier one of the agent.
 
 ## Install
 

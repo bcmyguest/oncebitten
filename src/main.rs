@@ -2577,6 +2577,12 @@ fn run_evidence(action: EvidenceAction) -> Result<()> {
                     event.summary,
                     event.git_head.as_deref().unwrap_or("-")
                 );
+                if let Some(message) = store.agent_message(event.id)? {
+                    println!("  the agent said before it:");
+                    for line in approval::visible(&message).lines() {
+                        println!("  | {line}");
+                    }
+                }
             }
         }
         EvidenceAction::Reject { id, reason } => {

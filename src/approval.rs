@@ -768,7 +768,7 @@ pub fn reach(inputs: &Inputs, row: &ProposalRow, rule: &Rule) -> Option<String> 
 }
 
 /// `text` with every character replaced that could hide or reorder another line of a question.
-pub(crate) fn visible(text: &str) -> String {
+pub fn visible(text: &str) -> String {
     let hides = |c: char| {
         (c.is_control() && !matches!(c, '\n' | '\t'))
             || HIDDEN.iter().any(|range| range.contains(&c))
