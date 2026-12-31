@@ -52,7 +52,7 @@ Status is `candidate`, `below-threshold`, `accepted` or `rejected`. A decided cl
 
 ## Storage
 
-Clusters are computed on read from `events` and `signals`; rejections and decisions are stored. The `decisions` table, created with `IF NOT EXISTS`, holds per cluster the outcome, rule, reject reason, occurrence and session counts, first and last seen timestamps and the decision time. Schema 3 (`PRAGMA user_version = 3`) adds the `rejections` table. Schema 4 (`PRAGMA user_version = 4`) adds `events.git_head`; opening a schema 0 to 3 database migrates it.
+Clusters are computed on read from `events` and `signals`; rejections and decisions are stored. The `decisions` table, created with `IF NOT EXISTS`, holds per cluster the outcome, rule, reject reason, occurrence and session counts, first and last seen timestamps and the decision time. `history_clusters` holds the project and rank of each mistake that `learn --history` found, and `history_answered` that a person answered its question (both from 0.15.0). Schema 3 (`PRAGMA user_version = 3`) adds the `rejections` table. Schema 4 (`PRAGMA user_version = 4`) adds `events.git_head`; opening a schema 0 to 3 database migrates it.
 
 ## Provenance and dedupe
 

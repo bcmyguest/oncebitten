@@ -400,6 +400,8 @@ When `capture` records an event that brings a cluster to its threshold (see [evi
 - prints nothing and uses the triage timeout (120 seconds per host call);
 - stores the error of a failed run, which `oncebitten proposals list` prints to stderr, for the current repository unless `--all`, as `triage failed for <id> (<host>): <error>; retry: oncebitten triage <id>` until a later run of that cluster or a queued proposal replaces it.
 
+From 0.15.0 a run for one project sees only that project's evidence, mistake classes and rejection reasons. The runs that [`learn --history`](install.md#learn-from-past-sessions) starts count against the same daily limit.
+
 Capture ignores events outside a git repository for this purpose and never fails the host's hook because of triage. `oncebitten setup --learn off` turns it off.
 
 ## Store

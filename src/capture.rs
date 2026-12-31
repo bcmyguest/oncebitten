@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::config;
 use crate::evidence::{self, Cluster};
+use crate::history::Candidate;
 use crate::host::{self, Host};
 use crate::learning;
 use crate::proposals::{self, Due};
@@ -19,7 +20,7 @@ use crate::redact::redact;
 use crate::signal;
 use crate::store::{self, Store};
 
-const HISTORY_LIMIT: usize = 500;
+pub(crate) const HISTORY_LIMIT: usize = 500;
 pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const TRIAGE_ENV: &str = "ONCEBITTEN_TRIAGE";
 /// Set by a launcher to say who writes this session's prompts: `agent` for
@@ -84,7 +85,7 @@ impl Provenance {
         }
     }
 
-    fn of(capture: &config::Capture, source: Option<&str>) -> Self {
+    pub(crate) fn of(capture: &config::Capture, source: Option<&str>) -> Self {
         Provenance::new(
             capture.relayed_prompt_markers.clone(),
             capture.person_markers.clone(),
@@ -198,6 +199,47 @@ fn record<P: AsRef<str>>(
     provenance: &Provenance,
 ) -> Result<Option<i64>> {
     let host = Host::parse(host)?;
+    let Some((event, relayed_only)) = read_event(host, payload, ts, provenance)? else {
+        return Ok(None);
+    };
+    let store = Store::open(db)?;
+    if let Some(days) = ttl_days {
+        store.expire(ts - i64::from(days) * DAY_MS)?;
+    }
+    let past = Past {
+        calls: &store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?,
+        prompted: store.has_prompt(&event.host, &event.session_id)?,
+    };
+    let signals = signals_of(
+        &event,
+        relayed_only,
+        &past,
+        lexicon,
+        test_commands,
+        provenance,
+    );
+    let capture = store::Capture {
+        git_head: event.repo.as_deref().and_then(git_head),
+        tool_use_id: tool_use_id(payload),
+    };
+    store.record_captured(&event, &signals, &capture)
+}
+
+/// What came before an event in its session.
+pub(crate) struct Past<'a> {
+    pub calls: &'a [store::StoredEvent],
+    /// Whether the session had a prompt, however far back.
+    pub prompted: bool,
+}
+
+/// The event a hook payload holds, without known secrets, and whether a relay
+/// wrote all of its prompt.
+pub(crate) fn read_event(
+    host: Host,
+    payload: &str,
+    ts: i64,
+    provenance: &Provenance,
+) -> Result<Option<(store::NewEvent, bool)>> {
     let Some(mut event) = host::normalize(host, payload, ts)? else {
         return Ok(None);
     };
@@ -210,32 +252,32 @@ fn record<P: AsRef<str>>(
     }
     // The history holds redacted commands, so the signals must compare redacted ones.
     event.summary = redact(&event.summary);
-    let store = Store::open(db)?;
-    if let Some(days) = ttl_days {
-        store.expire(ts - i64::from(days) * DAY_MS)?;
-    }
-    let history = store.session_history(&event.host, &event.session_id, HISTORY_LIMIT)?;
-    let mut signals = signal::derive_configured(&event, &history, lexicon, test_commands);
+    Ok(Some((event, relayed_only)))
+}
+
+/// The signals of `event`, without a correction that `provenance` or the past refutes.
+pub(crate) fn signals_of<P: AsRef<str>>(
+    event: &store::NewEvent,
+    relayed_only: bool,
+    past: &Past,
+    lexicon: &[P],
+    test_commands: &[String],
+    provenance: &Provenance,
+) -> Vec<signal::Signal> {
+    let mut signals = signal::derive_configured(event, past.calls, lexicon, test_commands);
     if event.kind == signal::KIND_PROMPT
         && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
         && (relayed_only
-            || !provenance.can_correct(
-                &event.summary,
-                !store.has_prompt(&event.host, &event.session_id)?,
-            )
+            || !provenance.can_correct(&event.summary, !past.prompted)
             || !answers_the_agent(
                 &event.summary,
                 &signal::matched_phrases(&event.summary, lexicon),
-                &history,
+                past.calls,
             ))
     {
         signals.retain(|s| s.kind != signal::USER_CORRECTION);
     }
-    let capture = store::Capture {
-        git_head: event.repo.as_deref().and_then(git_head),
-        tool_use_id: tool_use_id(payload),
-    };
-    store.record_captured(&event, &signals, &capture)
+    signals
 }
 
 fn tool_use_id(payload: &str) -> Option<String> {
@@ -312,7 +354,7 @@ pub fn keep_error_output(db: &Path, event_id: i64, host: &str, payload: &str) ->
     Ok(())
 }
 
-fn lexicon(capture: &config::Capture) -> Vec<String> {
+pub(crate) fn lexicon(capture: &config::Capture) -> Vec<String> {
     let phrases = capture.correction_phrases.iter();
     phrases
         .chain(&capture.extra_correction_phrases)
@@ -390,7 +432,11 @@ fn start_background_triage(
         return Ok(());
     }
     let by_id: HashMap<&str, &Cluster> = clusters.iter().map(|c| (c.id.as_str(), c)).collect();
-    due.sort_by_key(|item| by_id.get(item.cluster.as_str()).map(|c| priority(c)));
+    let filed = store.filed_history()?;
+    due.sort_by_key(|item| {
+        let place = filed.get(&item.cluster).map(|filed| filed.place);
+        (place, by_id.get(item.cluster.as_str()).map(|c| priority(c)))
+    });
     let mut noise: Vec<Due> = Vec::new();
     let day = store::local_day_start_ms(now)?;
     let exe = crate::hooks::current_exe()?;
@@ -455,26 +501,102 @@ fn start_background_triage(
         paused = !store.usage_limits()?.is_empty();
         paused_hosts.clear();
         sort_due(&mut due, &runs, paused);
-        let mut command = Command::new(&exe);
-        command.args(["triage", &item.cluster, "--queue"]);
-        if let Some(host) = host {
-            command.args(["--host", host.as_str()]);
-        }
-        command
-            .current_dir(&item.repo)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        detach(&mut command);
-        if command.spawn().is_err() {
-            store.set_triage_outcome(run, store::TriageOutcome::SpawnFailed)?;
-        }
+        spawn_triage(&store, &exe, &item.cluster, &item.repo, host, run)?;
     }
     let noise: Vec<(&str, &str)> = noise
         .iter()
         .map(|item| (item.cluster.as_str(), item.host.as_str()))
         .collect();
     store.record_not_corrections(&noise, now)
+}
+
+/// Starts the detached run that `run` claimed; whether it started.
+fn spawn_triage(
+    store: &Store,
+    exe: &Path,
+    cluster: &str,
+    repo: &Path,
+    host: Option<config::Host>,
+    run: i64,
+) -> Result<bool> {
+    let mut command = Command::new(exe);
+    command.args(["triage", cluster, "--queue"]);
+    if let Some(host) = host {
+        command.args(["--host", host.as_str()]);
+    }
+    command
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    let started = command.spawn().is_ok();
+    if !started {
+        store.set_triage_outcome(run, store::TriageOutcome::SpawnFailed)?;
+    }
+    Ok(started)
+}
+
+/// What `draft_history` did with the mistakes it was given.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Launched {
+    pub started: usize,
+    /// Past the daily limit.
+    pub waiting: usize,
+    /// While the agent's own usage limit lasts.
+    pub limited: usize,
+    /// In a project whose config turns background runs off.
+    pub off: usize,
+}
+
+/// Starts a background run for each mistake found in past sessions, in order,
+/// while the day's budget lasts. The rest wait as live ones past the budget do.
+pub fn draft_history(
+    store: &Store,
+    inputs: &config::Inputs,
+    candidates: &[Candidate],
+    now: i64,
+) -> Result<Launched> {
+    let exe = crate::hooks::current_exe()?;
+    let day = store::local_day_start_ms(now)?;
+    let mut launched = Launched::default();
+    for candidate in candidates {
+        let id = &candidate.cluster.id;
+        let loaded = config::load(&config::Inputs {
+            cwd: candidate.home.clone(),
+            vars: inputs.vars.clone(),
+        })?;
+        if learning::off_in_project(&loaded) {
+            launched.off += 1;
+            continue;
+        }
+        let triage = &loaded.config.triage;
+        let host = Some(config::Host::Claude)
+            .filter(|host| crate::triage::flow::target(triage, Some(*host)).is_ok());
+        let asked = host.unwrap_or(triage.default.host).as_str();
+        let claimed = match store.usage_paused(asked, now)? {
+            true => Err(store::TriageOutcome::SkippedLimit),
+            false => store
+                .claim_triage_run(id, Some(asked), now, day, triage.max_per_day)?
+                .ok_or(store::TriageOutcome::SkippedBudget),
+        };
+        match claimed {
+            Ok(run) => {
+                let started = spawn_triage(store, &exe, id, &candidate.home, host, run)?;
+                launched.started += usize::from(started);
+            }
+            Err(refusal) => {
+                match refusal {
+                    store::TriageOutcome::SkippedLimit => launched.limited += 1,
+                    _ => launched.waiting += 1,
+                }
+                if !store.triage_started(id)? {
+                    store.record_triage(id, Some(Host::Claude.name()), now, refusal)?;
+                }
+            }
+        }
+    }
+    Ok(launched)
 }
 
 /// The order clusters of one repository start in, first to last: failures and

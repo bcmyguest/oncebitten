@@ -38,10 +38,9 @@ pub fn allowed(loaded: &Loaded, kept: bool) -> bool {
 /// Only the person's own file says yes: a repository's config must not spend
 /// their account. Either file says no.
 fn permission(loaded: &Loaded, kept: bool) -> State {
-    let project = loaded.origins.get(KEY) == Some(&Origin::Project);
     match loaded.user_background {
         Some(false) => State::Off(Origin::User),
-        _ if project && !loaded.config.triage.background => State::Off(Origin::Project),
+        _ if off_in_project(loaded) => State::Off(Origin::Project),
         Some(true) => State::On,
         None if kept => State::On,
         None => State::NotAsked,
@@ -110,6 +109,47 @@ pub fn describe(inputs: &Inputs, loaded: &Loaded, state: State) -> Result<String
 
 /// The question `setup` asks a person.
 pub fn question(config: &Config) -> String {
+    format!(
+        "\nMay oncebitten draft rules for you in the background?\n  \
+         What you get: {WHEN}, it tries to draft a rule against it. A draft does nothing until you accept it.\n  \
+         What it reads: {}\n  \
+         What it uses: {}\n  \
+         To stop: {} setup --learn off\n  \
+         If you say no, oncebitten still records corrections in a file on this machine. That calls no model and spends nothing.\n\
+         Draft rules in the background?",
+        reads(config),
+        uses(config),
+        hooks::command_name()
+    )
+}
+
+/// The question about `mistakes` mistakes found in past sessions.
+pub fn history_question(config: &Config, mistakes: usize) -> String {
+    let each = match mistakes {
+        1 => "it tries to draft a rule against it".to_owned(),
+        _ => format!(
+            "it tries to draft a rule against each of these {mistakes} mistakes, strongest first"
+        ),
+    };
+    format!(
+        "\nMay oncebitten learn from these sessions?\n  \
+         What you get: {each}. A draft does nothing until you accept it.\n  \
+         What it stores: your corrections and the agent's commands and file names from these sessions, in a file on this machine, until they are {} days old.\n  \
+         What it sends to your agent: {}\n  \
+         What it uses: {}\n\
+         Learn from these sessions?",
+        config.evidence.ttl_days,
+        reads(config),
+        uses(config)
+    )
+}
+
+/// Whether the repository's own config turns background runs off.
+pub fn off_in_project(loaded: &Loaded) -> bool {
+    loaded.origins.get(KEY) == Some(&Origin::Project) && !loaded.config.triage.background
+}
+
+fn reads(config: &Config) -> String {
     let code = match config.triage.send_code {
         true => ", the code it changed",
         false => "",
@@ -118,6 +158,12 @@ pub fn question(config: &Config) -> String {
         true => " and the end of failed commands' output",
         false => "",
     };
+    format!(
+        "the message in which you corrected the agent, your rules here and why you rejected earlier drafts, the agent's commands and file names{code}{output}. It removes known secret formats first."
+    )
+}
+
+fn uses(config: &Config) -> String {
     let calls = match targets(&config.triage)
         .iter()
         .any(|(host, _)| requires_proof(*host))
@@ -126,16 +172,9 @@ pub fn question(config: &Config) -> String {
         false => "",
     };
     format!(
-        "\nMay oncebitten draft rules for you in the background?\n  \
-         What you get: {WHEN}, it tries to draft a rule against it. A draft does nothing until you accept it.\n  \
-         What it reads: the message in which you corrected the agent, your rules here and why you rejected earlier drafts, the agent's commands and file names{code}{output}. It removes known secret formats first.\n  \
-         What it uses: it runs {} on your account, {}.{calls}\n  \
-         To stop: {} setup --learn off\n  \
-         If you say no, oncebitten still records corrections in a file on this machine. That calls no model and spends nothing.\n\
-         Draft rules in the background?",
+        "it runs {} on your account, {}.{calls}",
         agent(config),
-        cap(config),
-        hooks::command_name()
+        cap(config)
     )
 }
 

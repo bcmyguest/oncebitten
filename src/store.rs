@@ -34,6 +34,8 @@ pub const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Two hook scopes deliver one prompt milliseconds apart; a person cannot submit the same prompt twice in one session this fast.
 const PROMPT_REDELIVERY_WINDOW_MS: i64 = 2000;
+/// A transcript and the hook may date one prompt apart by the time it was queued.
+const PROMPT_HISTORY_WINDOW_MS: i64 = 60_000;
 const CORRECTION_CURSORS: &str =
     "CREATE TABLE IF NOT EXISTS correction_cursors (source TEXT PRIMARY KEY, sha TEXT NOT NULL);";
 /// Mode of the store file: its owner reads and writes, nobody else.
@@ -173,6 +175,16 @@ CREATE TABLE IF NOT EXISTS worktrees (
     main TEXT NOT NULL
 );
 ";
+/// The clusters `learn --history` found, the project each is drafted for (none:
+/// every project) and its place, strongest first; and that a person answered `setup` about it.
+const HISTORY: &str = "
+CREATE TABLE IF NOT EXISTS history_clusters (
+    cluster TEXT PRIMARY KEY,
+    repo TEXT,
+    place INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history_answered (ts INTEGER NOT NULL);
+";
 const DELIVERY_COLUMNS: [&str; 3] = ["target", "commit_sha", "pr_url"];
 /// Columns `proposals list` and `show` read the baseline hits from. Databases
 /// created before they existed get each one on open, as `add_hits_columns`.
@@ -190,6 +202,7 @@ const MARK_COLUMNS: [&str; 3] = ["mistake_class", "possible_duplicate", "duplica
 const EXPIRY_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS signals_event ON signals (event_id);
+CREATE INDEX IF NOT EXISTS events_session_ts ON events (host, session_id, ts, id);
 ";
 /// Event ids a waiting proposal names; expiry keeps them until the decision.
 const WAITING_EVENTS: &str = "SELECT j.value FROM proposals p, json_each(p.occurrences) j \
@@ -205,6 +218,23 @@ const DECISION_COLUMNS: &str = "cluster, ts, outcome, rule, reason, occurrences,
 pub struct Capture {
     pub git_head: Option<String>,
     pub tool_use_id: Option<String>,
+}
+
+/// One event read from a past session, as `record_past` stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastEvent {
+    pub event: NewEvent,
+    pub signals: Vec<Signal>,
+    pub tool_use_id: Option<String>,
+    pub error_output: Option<String>,
+}
+
+/// Where `learn --history` filed a cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filed {
+    /// The key of the one project it is drafted for, or `None` for every project.
+    pub repo: Option<String>,
+    pub place: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -553,6 +583,7 @@ impl Store {
         conn.execute_batch(WORKTREES)?;
         conn.execute_batch(RULE_FIRES)?;
         conn.execute_batch(REFUSED_CALLS)?;
+        conn.execute_batch(HISTORY)?;
         add_error_output_column(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
@@ -575,50 +606,128 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if event.kind == KIND_PROMPT
             && capture.tool_use_id.is_none()
-            && is_prompt_redelivery(&tx, event)?
+            && holds_prompt(&tx, event, PROMPT_REDELIVERY_WINDOW_MS)?
         {
             return Ok(None);
         }
-        let event = NewEvent {
-            summary: stored_summary(event, signals),
-            ..event.clone()
-        };
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO events \
-             (ts, host, session_id, repo, kind, tool, summary, payload_hash, git_head) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                event.ts,
-                event.host,
-                event.session_id,
-                event.repo,
-                event.kind,
-                event.tool,
-                event.summary,
-                dedupe_key(&event, capture.tool_use_id.as_deref()),
-                capture.git_head
-            ],
-        )?;
-        if inserted == 0 {
-            return Ok(None);
+        let id = insert_event(&tx, event, signals, capture)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Whether the store holds `past` already, from a hook or an earlier read.
+    pub fn holds(&self, past: &PastEvent) -> Result<bool> {
+        if past.event.kind == KIND_PROMPT {
+            return holds_prompt(&self.conn, &past.event, PROMPT_HISTORY_WINDOW_MS);
         }
-        let id = tx.last_insert_rowid();
-        for signal in signals {
+        let key = dedupe_key(&past.event, past.tool_use_id.as_deref());
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE payload_hash = ?1)",
+            [key],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Stores one past session, all of it or nothing, without what the store holds.
+    pub fn record_past(&self, session: &[PastEvent]) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for past in session {
+            if self.holds(past)? {
+                continue;
+            }
+            let capture = Capture {
+                git_head: None,
+                tool_use_id: past.tool_use_id.clone(),
+            };
+            let id = insert_event(&tx, &past.event, &past.signals, &capture)?;
+            if let (Some(id), Some(output)) = (id, &past.error_output) {
+                self.set_error_output(id, output)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Files each cluster of `learn --history` with the project it is drafted for.
+    pub fn file_history(&self, clusters: &[(String, Filed)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (cluster, filed) in clusters {
             tx.execute(
-                "INSERT INTO signals (event_id, ts, host, session_id, kind, detail) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    id,
-                    event.ts,
-                    event.host,
-                    event.session_id,
-                    signal.kind,
-                    redact(&signal.detail)
-                ],
+                "INSERT OR REPLACE INTO history_clusters (cluster, repo, place) VALUES (?1, ?2, ?3)",
+                params![cluster, filed.repo, filed.place],
             )?;
         }
         tx.commit()?;
-        Ok(Some(id))
+        Ok(())
+    }
+
+    pub fn filed_history(&self) -> Result<HashMap<String, Filed>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT cluster, repo, place FROM history_clusters")?;
+        let rows = stmt.query_map([], |row| {
+            let filed = Filed {
+                repo: row.get(1)?,
+                place: row.get(2)?,
+            };
+            Ok((row.get(0)?, filed))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a person answered the question about past sessions, with yes or no.
+    pub fn history_answered(&self) -> Result<bool> {
+        // A store opened read-only may predate the table.
+        let table = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'history_answered')";
+        if !self.conn.query_row(table, [], |row| row.get(0))? {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM history_answered)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn set_history_answered(&self, ts: i64) -> Result<()> {
+        self.conn
+            .execute("INSERT INTO history_answered (ts) VALUES (?1)", [ts])?;
+        Ok(())
+    }
+
+    /// Hides, for this connection, every event of a repository not in `repos` and
+    /// every rejection not in `rejections`. Events without a repository stay.
+    pub fn confine(&self, repos: &[String], rejections: &[String]) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TEMP TABLE here_repos (repo TEXT PRIMARY KEY); \
+             CREATE TEMP TABLE here_rejections (cluster TEXT PRIMARY KEY);",
+        )?;
+        for repo in repos {
+            self.conn
+                .execute("INSERT OR IGNORE INTO here_repos VALUES (?1)", [repo])?;
+        }
+        for cluster in rejections {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO here_rejections VALUES (?1)",
+                [cluster],
+            )?;
+        }
+        self.conn.execute_batch(
+            "CREATE TEMP VIEW events AS SELECT * FROM main.events \
+             WHERE repo IS NULL OR repo IN (SELECT repo FROM here_repos); \
+             CREATE TEMP VIEW rejections AS SELECT * FROM main.rejections \
+             WHERE cluster IN (SELECT cluster FROM here_rejections);",
+        )?;
+        Ok(())
+    }
+
+    /// The repository each event ran in, as stored.
+    pub fn event_repos(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT repo FROM events WHERE repo IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Keeps the end of a failed call's `output` with its event, without known
@@ -648,13 +757,14 @@ impl Store {
     /// The commands `event`'s tool ran with success later in its session, oldest first.
     pub fn later_successes(&self, event: &StoredEvent, limit: usize) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT summary FROM events WHERE host = ?1 AND session_id = ?2 AND id > ?3 \
-             AND kind = ?4 AND tool = ?5 ORDER BY id LIMIT ?6",
+            "SELECT summary FROM events WHERE host = ?1 AND session_id = ?2 \
+             AND (ts, id) > (?3, ?4) AND kind = ?5 AND tool = ?6 ORDER BY ts, id LIMIT ?7",
         )?;
         let rows = stmt.query_map(
             params![
                 event.host,
                 event.session_id,
+                event.ts,
                 event.id,
                 signal::KIND_TOOL_OK,
                 event.tool,
@@ -684,12 +794,14 @@ impl Store {
     ) -> Result<Vec<StoredEvent>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, host, session_id, repo, kind, tool, summary, git_head FROM \
-             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 AND id < ?3 \
-              ORDER BY id DESC LIMIT ?4) ORDER BY id",
+             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 \
+              AND (ts, id) < (COALESCE((SELECT ts FROM events WHERE id = ?3), ?5), ?3) \
+              ORDER BY ts DESC, id DESC LIMIT ?4) ORDER BY ts, id",
         )?;
-        let rows = stmt.query_map(params![host, session_id, before, limit as i64], |row| {
-            stored_event(row, 0)
-        })?;
+        let rows = stmt.query_map(
+            params![host, session_id, before, limit as i64, i64::MAX],
+            |row| stored_event(row, 0),
+        )?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -711,17 +823,9 @@ impl Store {
         before: i64,
         limit: usize,
     ) -> Result<Vec<StoredEvent>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, ts, host, session_id, repo, kind, tool, summary, git_head FROM \
-             (SELECT * FROM events WHERE host = ?1 AND session_id = ?2 AND id < ?3 AND kind != ?4 \
-              AND id > COALESCE((SELECT MAX(id) FROM events WHERE host = ?1 AND session_id = ?2 \
-              AND id < ?3 AND kind = ?4), 0) ORDER BY id DESC LIMIT ?5) ORDER BY id",
-        )?;
-        let rows = stmt.query_map(
-            params![host, session_id, before, signal::KIND_PROMPT, limit as i64],
-            |row| stored_event(row, 0),
-        )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut turn = self.history_before(host, session_id, before, limit)?;
+        let start = turn.iter().rposition(|event| event.kind == KIND_PROMPT);
+        Ok(turn.split_off(start.map_or(0, |at| at + 1)))
     }
 
     /// The paths the session's edit tools named, as the hook payloads gave them.
@@ -761,7 +865,7 @@ impl Store {
     ) -> Result<Vec<StoredEvent>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, ts, host, session_id, repo, kind, tool, summary, git_head FROM events \
-             WHERE repo IS NOT NULL AND kind = ?1 AND summary != ?2 ORDER BY id DESC",
+             WHERE repo IS NOT NULL AND kind = ?1 AND summary != ?2 ORDER BY ts DESC, id DESC",
         )?;
         let rows = stmt.query_map(params![signal::KIND_TOOL_OK, exclude], |row| {
             stored_event(row, 0)
@@ -796,7 +900,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT s.kind, s.detail, e.id, e.ts, e.host, e.session_id, e.repo, e.kind, \
              e.tool, e.summary, e.git_head FROM signals s JOIN events e ON e.id = s.event_id \
-             ORDER BY e.id, s.id",
+             ORDER BY e.ts, e.id, s.id",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(SignalRow {
@@ -1294,16 +1398,21 @@ impl Store {
     }
 
     /// Each mistake class triage has named on a cluster other than `except`,
-    /// with its cluster count and latest verdict JSON; most clusters first.
-    pub fn mistake_classes(&self, except: &str) -> Result<Vec<(String, usize, String)>> {
+    /// with its cluster count and latest verdict JSON; most clusters first. With
+    /// `repo`, only from the rows queued for that repository.
+    pub fn mistake_classes(
+        &self,
+        except: &str,
+        repo: Option<&str>,
+    ) -> Result<Vec<(String, usize, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT mistake_class, COUNT(*), \
              (SELECT verdict FROM proposals AS latest WHERE latest.mistake_class = p.mistake_class \
-              AND latest.cluster != ?1 ORDER BY ts DESC, cluster LIMIT 1) \
+              AND latest.cluster != ?1 AND latest.repo = COALESCE(?2, latest.repo) ORDER BY ts DESC, cluster LIMIT 1) \
              FROM proposals AS p WHERE mistake_class IS NOT NULL AND cluster != ?1 \
-             GROUP BY mistake_class ORDER BY COUNT(*) DESC, MAX(ts) DESC, mistake_class",
+             AND repo = COALESCE(?2, repo) GROUP BY mistake_class ORDER BY COUNT(*) DESC, MAX(ts) DESC, mistake_class",
         )?;
-        let rows = stmt.query_map(params![except], |row| {
+        let rows = stmt.query_map(params![except, repo], |row| {
             Ok((row.get(0)?, row.get::<_, i64>(1)? as usize, row.get(2)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1323,6 +1432,17 @@ impl Store {
             if let Some(summary) = summary.filter(|s| !s.starts_with(PROMPT_DIGEST_PREFIX)) {
                 out.push(summary);
             }
+        }
+        Ok(out)
+    }
+
+    /// The repositories the events in `ids` that still exist ran in.
+    pub fn repos_of(&self, ids: &[i64]) -> Result<BTreeSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT repo FROM events WHERE id = ?1")?;
+        let mut out = BTreeSet::new();
+        for id in ids {
+            let repo: Option<Option<String>> = stmt.query_row([id], |row| row.get(0)).optional()?;
+            out.extend(repo.flatten());
         }
         Ok(out)
     }
@@ -1736,9 +1856,9 @@ impl Store {
     pub fn opens_session(&self, event: &StoredEvent) -> Result<bool> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT NOT EXISTS (SELECT 1 FROM events \
-             WHERE host = ?1 AND session_id = ?2 AND id < ?3)",
+             WHERE host = ?1 AND session_id = ?2 AND (ts, id) < (?3, ?4))",
         )?;
-        let args = params![event.host, event.session_id, event.id];
+        let args = params![event.host, event.session_id, event.ts, event.id];
         Ok(stmt.query_row(args, |row| row.get(0))?)
     }
 
@@ -2298,7 +2418,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 /// `TEXT_LIMIT`, because triage drafts the rule from what the user said.
 /// Any other prompt keeps only a SHA-256 digest. Tool summaries keep their
 /// command or path, cut to `SUMMARY_LIMIT`. Kept text loses known secrets first.
-fn stored_summary(event: &NewEvent, signals: &[Signal]) -> String {
+pub(crate) fn stored_summary(event: &NewEvent, signals: &[Signal]) -> String {
     let correction = signals.iter().any(|s| s.kind == USER_CORRECTION);
     if event.kind == KIND_PROMPT && !correction {
         prompt_digest(&event.summary)
@@ -2392,7 +2512,7 @@ fn dedupe_key(event: &NewEvent, tool_use_id: Option<&str>) -> String {
 
 /// Matches both forms `stored_summary` writes: the first delivery of a session's
 /// first prompt is no correction, but its redelivery follows a stored prompt.
-fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
+fn holds_prompt(conn: &Connection, event: &NewEvent, window_ms: i64) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events \
          WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary IN (?4, ?5) \
@@ -2403,11 +2523,59 @@ fn is_prompt_redelivery(conn: &Connection, event: &NewEvent) -> Result<bool> {
             event.kind,
             prompt_digest(&event.summary),
             truncate_chars(&redact(&event.summary), TEXT_LIMIT),
-            event.ts - PROMPT_REDELIVERY_WINDOW_MS,
-            event.ts + PROMPT_REDELIVERY_WINDOW_MS
+            event.ts - window_ms,
+            event.ts + window_ms
         ],
         |row| row.get(0),
     )?)
+}
+
+/// Inserts `event` and its signals; `None` for one the store holds under the same key.
+fn insert_event(
+    conn: &Connection,
+    event: &NewEvent,
+    signals: &[Signal],
+    capture: &Capture,
+) -> Result<Option<i64>> {
+    let event = NewEvent {
+        summary: stored_summary(event, signals),
+        ..event.clone()
+    };
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO events \
+         (ts, host, session_id, repo, kind, tool, summary, payload_hash, git_head) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            event.ts,
+            event.host,
+            event.session_id,
+            event.repo,
+            event.kind,
+            event.tool,
+            event.summary,
+            dedupe_key(&event, capture.tool_use_id.as_deref()),
+            capture.git_head
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let id = conn.last_insert_rowid();
+    for signal in signals {
+        conn.execute(
+            "INSERT INTO signals (event_id, ts, host, session_id, kind, detail) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id,
+                event.ts,
+                event.host,
+                event.session_id,
+                signal.kind,
+                redact(&signal.detail)
+            ],
+        )?;
+    }
+    Ok(Some(id))
 }
 
 fn payload_hash(event: &NewEvent) -> String {

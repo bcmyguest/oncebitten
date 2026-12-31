@@ -26,6 +26,7 @@ use oncebitten::gate_json;
 use oncebitten::gate_sarif;
 use oncebitten::harvest;
 use oncebitten::held;
+use oncebitten::history;
 use oncebitten::hits;
 use oncebitten::hooks::{self, HookKind, Scope};
 use oncebitten::host::{Host, ALL_HOSTS};
@@ -230,6 +231,24 @@ enum Command {
         /// With --remove: also delete what oncebitten recorded on this machine, for every repository
         #[arg(long, requires = "remove")]
         purge: bool,
+    },
+    /// Learn from sessions you already had with your agent
+    Learn {
+        /// Read past Claude Code sessions of this project, show what was found and ask before storing or drafting anything
+        #[arg(long, required = true)]
+        history: bool,
+        /// Read sessions since `<N>d`, `<N>w`, a date or an RFC 3339 timestamp
+        #[arg(long, default_value = history::DEFAULT_SINCE)]
+        since: String,
+        /// Read the sessions of every project
+        #[arg(long)]
+        all: bool,
+        /// Show what was found and stop
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+        /// Store and draft without asking; an agent cannot use it
+        #[arg(long)]
+        yes: bool,
     },
     /// Detect the tools this repository uses and enable the shipped presets that fit; exit 0 done or declined, 2 error
     Init {
@@ -740,6 +759,19 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Learn {
+            history: _,
+            since,
+            all,
+            dry_run,
+            yes,
+        } => {
+            if let Err(error) = run_learn_history(&since, all, dry_run, yes) {
+                eprintln!("oncebitten learn: {error:#}");
+                std::process::exit(2);
+            }
+            Ok(())
+        }
         Command::Setup {
             yes,
             dry_run,
@@ -1081,6 +1113,7 @@ fn backend_for(runtime: Runtime, gateway: Option<String>) -> (Box<dyn Backend>, 
 /// warnings: the verdict stands.
 fn triage_now(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
+    proposals::confine(&setup.store, &setup.inputs, id)?;
     let clusters = evidence::load(&setup.store)?;
     let cluster = evidence::find(&clusters, id)?;
     let answer = match stated::answer(&setup.store, &setup.inputs, cluster)? {
@@ -1148,6 +1181,7 @@ fn ask_by_hand(setup: &TriageSetup, cluster: &Cluster, id: &str) -> Result<Answe
 
 fn triage_queued(id: &str, host: Option<&str>) -> Result<()> {
     let setup = triage_setup(host)?;
+    proposals::confine(&setup.store, &setup.inputs, id)?;
     let checker = default_checker()?;
     let prove = |rule: &Rule| prove_rule(&setup.inputs, &checker, rule);
     let context = proposals::triage_context_for(&setup.store, &setup.inputs, id)?;
@@ -2335,6 +2369,11 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
         anyhow::bail!("no proposal `{id}`; see {}", proposals::LIST_HINT);
     };
     println!("{}", proposal_line(inputs, &row));
+    let ran_in = proposals::learned_in(store, &row)?;
+    if proposals::is_everywhere(&row, inputs) && !ran_in.is_empty() {
+        let ran_in: Vec<String> = ran_in.iter().map(|dir| dir.display().to_string()).collect();
+        println!("learned in: {}", ran_in.join(", "));
+    }
     if let (State::Waiting, Some(dir)) = (row.state, &row.dir) {
         if let Ok(rule) = rule::load_rule(dir) {
             if let Some(line) = approval::reach(inputs, &row, &rule) {
@@ -3748,6 +3787,7 @@ fn run_setup(
         print_setup(scope_name, &hosts, repo.as_ref(), false);
         println!("nothing to change: already set up");
         settle_learning(&inputs, ask, learn)?;
+        offer_history(&inputs, ask, scope)?;
         return Ok(finish(failed, repo.as_ref()));
     }
     if dry_run || !yes {
@@ -3755,12 +3795,14 @@ fn run_setup(
     }
     if dry_run {
         settle_learning(&inputs, false, None)?;
+        offer_history(&inputs, false, scope)?;
         println!("dry run: nothing written");
         return Ok(finish(failed, repo.as_ref()));
     }
     if !yes {
         if !terminal {
             settle_learning(&inputs, false, None)?;
+            offer_history(&inputs, false, scope)?;
             eprintln!(
                 "oncebitten setup: stdin is not a terminal, so setup cannot ask before writing; rerun with --yes to apply this plan, or --dry-run to only print it"
             );
@@ -3824,6 +3866,7 @@ fn run_setup(
     }
     print_setup(scope_name, &hosts, repo.as_ref(), true);
     settle_learning(&inputs, ask, learn)?;
+    offer_history(&inputs, ask, scope)?;
     Ok(finish(failed, repo.as_ref()))
 }
 
@@ -3906,6 +3949,191 @@ fn settle_learning(inputs: &Inputs, ask: bool, learn: Option<Switch>) -> Result<
         "background learning: {}",
         learning::describe(inputs, &loaded, state)?
     );
+    Ok(())
+}
+
+/// `setup`'s one question about past sessions. Asked of a person with background
+/// learning on; everybody else is told the command.
+fn offer_history(inputs: &Inputs, ask: bool, scope: Scope) -> Result<()> {
+    let since = now_millis()? - history::RECENT_DAYS * capture::DAY_MS;
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    let answered = path.is_file() && Store::open_read_only(&path)?.history_answered()?;
+    if answered || !history::any_since(inputs, since).unwrap_or(false) {
+        return Ok(());
+    }
+    let command = format!("{} learn --history", hooks::command_name());
+    let learns = config::load(inputs)
+        .and_then(|loaded| learning::state_at(inputs, &loaded))
+        .is_ok_and(|state| state == learning::State::On);
+    if !ask || !learns {
+        println!("past sessions: not read; to learn from them: {command}");
+        return Ok(());
+    }
+    let mut choices = Vec::new();
+    if let Some(here) = history::Scope::here(&inputs.cwd) {
+        choices.push(("This project", Some(here)));
+    }
+    if scope == Scope::User {
+        choices.push(("All projects", Some(history::Scope::All)));
+    }
+    if choices.is_empty() {
+        return Ok(());
+    }
+    choices.push(("Not now", None));
+    eprintln!("\nLearn from your past Claude Code sessions? It reads them on this machine and shows what it found first.");
+    for (at, (name, _)) in choices.iter().enumerate() {
+        eprintln!("  {}  {name}", at + 1);
+    }
+    eprint!("Choose a number [{}] ", choices.len());
+    let mut answer = String::new();
+    if std::io::stdin()
+        .read_line(&mut answer)
+        .context("reading the answer")?
+        == 0
+    {
+        return Ok(());
+    }
+    let chosen = match answer.trim() {
+        "" => choices.pop(),
+        answer => answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| choices.into_iter().nth(n.checked_sub(1)?)),
+    };
+    match chosen {
+        Some((_, Some(scope))) => {
+            learn_history(inputs, &scope, history::DEFAULT_SINCE, false, false)
+        }
+        Some((_, None)) => {
+            open_store(inputs)?.set_history_answered(now_millis()?)?;
+            println!("past sessions: not read; to learn from them later: {command}");
+            Ok(())
+        }
+        None => {
+            println!("past sessions: not read, that was none of the choices; to learn from them: {command}");
+            Ok(())
+        }
+    }
+}
+
+fn run_learn_history(since: &str, all: bool, dry_run: bool, yes: bool) -> Result<()> {
+    let inputs = Inputs::from_process()?;
+    if let (true, Some(why)) = (yes, approval::no_person(&inputs, true)) {
+        anyhow::bail!(
+            "{why}. Drafting runs on a person's agent account, so only they can say yes. Ask them to run this in their own terminal: {} learn --history",
+            hooks::command_name()
+        );
+    }
+    let scope = match (all, history::Scope::here(&inputs.cwd)) {
+        (true, _) => history::Scope::All,
+        (false, Some(here)) => here,
+        (false, None) => anyhow::bail!(
+            "not inside a git repository; run it inside one, or read every project's sessions with --all"
+        ),
+    };
+    learn_history(&inputs, &scope, since, dry_run, yes)
+}
+
+/// Shows what past sessions hold, asks, then stores it and starts the first drafts.
+fn learn_history(
+    inputs: &Inputs,
+    scope: &history::Scope,
+    since: &str,
+    dry_run: bool,
+    yes: bool,
+) -> Result<()> {
+    use std::io::IsTerminal;
+
+    let config = config::load(inputs)?.config;
+    let now = now_millis()?;
+    let days = i64::from(config.evidence.ttl_days);
+    let asked = harvest::parse_since(since, now)?;
+    let since = asked.max(now - days * capture::DAY_MS);
+    if since > asked {
+        println!(
+            "reading {days} days only: oncebitten deletes older evidence, see evidence.ttl_days"
+        );
+    }
+    let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
+    let known = match path.is_file() {
+        true => Store::open(&path)?,
+        false => Store::open_in_memory()?,
+    };
+    let person = approval::no_person(inputs, std::io::stdin().is_terminal()).is_none();
+    eprintln!("reading past sessions...");
+    let found = history::scan(inputs, &known, scope, since, now)?;
+    println!("{}", history::preview(&found, person)?);
+    if dry_run {
+        println!("dry run: nothing stored, nothing sent");
+        return Ok(());
+    }
+    let count = found.candidates.len();
+    if count == 0 {
+        return Ok(());
+    }
+    if let Some(program) = learning::missing_program(&config) {
+        println!("nothing stored: {program} is not on PATH, so nothing can draft a rule");
+        return Ok(());
+    }
+    if config.triage.max_per_day == 0 {
+        println!("nothing stored: triage.max_per_day is 0 in the config, so nothing drafts a rule");
+        return Ok(());
+    }
+    let command = format!(
+        "{} learn --history{}",
+        hooks::command_name(),
+        if *scope == history::Scope::All {
+            " --all"
+        } else {
+            ""
+        }
+    );
+    if !yes {
+        if !person {
+            println!(
+                "nothing stored, nothing sent; to go on, run this in your own terminal: {command}"
+            );
+            return Ok(());
+        }
+        let yes = confirm(&learning::history_question(&config, count))?;
+        open_store(inputs)?.set_history_answered(now)?;
+        if !yes {
+            println!("nothing stored, nothing sent");
+            return Ok(());
+        }
+    }
+    let store = open_store(inputs)?;
+    history::keep(&store, &found)?;
+    let launched = capture::draft_history(&store, inputs, &found.candidates, now)?;
+    match launched.started {
+        0 => println!("stored; no draft started now"),
+        started => println!(
+            "stored; drafting from {started} now, in the background; see them in a few minutes: {} proposals list",
+            hooks::command_name()
+        ),
+    }
+    let next = match learning::allowed_at(inputs, &config::load(inputs)?)? {
+        true => "they start as you work with your agent".to_owned(),
+        false => format!("run {command} again then"),
+    };
+    if launched.waiting > 0 {
+        println!(
+            "{} more wait for the next day, at most {} runs a day; {next}",
+            launched.waiting, config.triage.max_per_day
+        );
+    }
+    if launched.limited > 0 {
+        println!(
+            "{} wait until the usage limit of your agent account ends; {next}",
+            launched.limited
+        );
+    }
+    if launched.off > 0 {
+        println!(
+            "{} not drafted: the project's config says triage.background = false",
+            launched.off
+        );
+    }
     Ok(())
 }
 

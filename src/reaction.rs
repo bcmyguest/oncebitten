@@ -144,6 +144,11 @@ pub fn answers_the_agent(prompt: &str, phrases: &[String], history: &[StoredEven
     })
 }
 
+/// Whether `prompt` shares a word with a command, file or tool of the last turn.
+pub fn names_a_call(prompt: &str, history: &[StoredEvent]) -> bool {
+    !words(&typed_words(prompt)).is_disjoint(&last_calls(history))
+}
+
 /// The words of the commands and paths in the last turn that made a tool call.
 fn last_calls(history: &[StoredEvent]) -> BTreeSet<String> {
     history
