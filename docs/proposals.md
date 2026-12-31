@@ -75,9 +75,9 @@ not active yet; to turn it on (an agent shows it to the user first):
 A rule against `pip install` that lets `pip3 install` through stops little, so from 0.11.0 `draft command` also blocks the forms it knows to do the same. It prints each form it tried, so you see what the rule stops before you say yes:
 
 ```text
+blocks `pip install` however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path
 tested: blocks your bad example, lets your fixed example through
 also tried, blocked:
-  the same after sudo, env, cd … &&, bash -c, a path
   pip3 install requests
   python -m pip install requests
   python3 -m pip install requests
@@ -86,6 +86,7 @@ also tried, NOT blocked:
 to block only the form you typed, draft it again with --exact
 ```
 
+- The first sentence appears in the draft, in `proposals show` and in the question that asks for your yes, and only when oncebitten ran the rule on each way it names. With `--remind` it says "finds". A rule about a pipe or about text inside the command has no such sentence.
 - The rule never blocks the fixed example, a `--clean` example or another tool. When one of those is itself such a form, the rule keeps to what you typed and lists the rest as NOT blocked.
 - A form that does more or less than `--bad` is listed and not blocked, such as `git push --mirror` for `git push --force`, or `git clean -fd` for `git clean -fdx`.
 - A `--regex` is used as written. The output then lists the forms it misses and prints the `--wider` command that adds them.

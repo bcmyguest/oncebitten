@@ -2431,6 +2431,11 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     }
     if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
     {
+        let plain = rule::load_rule(dir).ok();
+        let plain = plain.and_then(|rule| drafting::plainly_in(dir, &rule, rule.effect()));
+        if let Some(plain) = plain {
+            println!("{plain}");
+        }
         if row.proven {
             println!("{}", drafting::tested_in(dir));
         }

@@ -24,7 +24,7 @@ use crate::proof::Replayed;
 use crate::proposals::{self, ProposalRow, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
 use crate::replay::{host, CheckKind, Verdict, CORPUS_DIR};
-use crate::rule::{self, Check, Mode, Rule, Trigger};
+use crate::rule::{self, Check, Effect, Mode, Rule, Trigger};
 use crate::rules::Home;
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
 use crate::spellings::{self, Drafted, Tried};
@@ -229,6 +229,39 @@ pub fn tested_in(dir: &Path) -> String {
     )
 }
 
+/// One sentence on how far the command rule `rule` reaches, when the forms behind it were
+/// found. A rule that does not block finds.
+pub fn plainly(rule: &Rule, bad: &str, effect: Effect) -> Option<String> {
+    let regex = command_regex(rule)?;
+    if contains_of(rule).is_some() || pipe_of(rule).is_some() {
+        return None;
+    }
+    let bad = named::without_sudo(&rule.description, after_cd(bad.trim()), &[]);
+    let subject = named::subject(bad, regex)?;
+    let however = spellings::however(regex, &subject, bad)?;
+    let verb = match effect {
+        Effect::Blocks => "blocks",
+        _ => "finds",
+    };
+    Some(format!("{verb} {however}"))
+}
+
+/// `plainly` for the rule in `dir`, from its bad example.
+pub fn plainly_in(dir: &Path, rule: &Rule, effect: Effect) -> Option<String> {
+    plainly(rule, &example_command(dir, "bad")?, effect)
+}
+
+fn example_command(dir: &Path, stem: &str) -> Option<String> {
+    command_in(&rule::fixture(dir, stem).ok()?)
+}
+
+fn command_in(path: &Path) -> Option<String> {
+    match steer::read_event(path).ok()? {
+        SteerEvent::Tool { command, .. } => command,
+        SteerEvent::Prompt { .. } => None,
+    }
+}
+
 /// What a drafted command rule does with other spellings of its bad example,
 /// and the command that drafts the rule with other ones.
 pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
@@ -254,6 +287,9 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
         .filter(|text| !forms.blocked.contains(text) && !forms.missed.contains(text));
     let (blocked, spared): (Vec<_>, Vec<_>) = nearby.partition(|text| spellings::hits(regex, text));
     forms.blocked.extend(blocked);
+    if plainly(rule, &request.bad, rule.effect()).is_some() {
+        forms.blocked_after.clear();
+    }
     let mut lines = report(&forms, &spared, request);
     if !asked.written {
         lines.extend(unsure(asked.bad));
@@ -282,11 +318,7 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
 /// `tried` for the waiting command rule in `dir`, whoever drafted it. The draft it
 /// offers covers the same place and replaces the same rule.
 pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<String> {
-    let command = |path: &Path| match steer::read_event(path).ok()? {
-        SteerEvent::Tool { command, .. } => command,
-        SteerEvent::Prompt { .. } => None,
-    };
-    let example = |stem: &str| command(&rule::fixture(dir, stem).ok()?);
+    let example = |stem: &str| example_command(dir, stem);
     let Ok(rule) = rule::load_rule(dir) else {
         return Vec::new();
     };
@@ -296,7 +328,7 @@ pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<S
         return Vec::new();
     };
     let clean = steer::corpus(&dir.join(CORPUS_DIR)).unwrap_or_default();
-    let clean: Vec<String> = clean.iter().filter_map(|path| command(path)).collect();
+    let clean: Vec<String> = clean.iter().filter_map(|path| command_in(path)).collect();
     let allowed: Vec<&str> = std::iter::once(&fixed)
         .chain(&clean)
         .map(String::as_str)

@@ -275,6 +275,17 @@ pub fn shown(bad: &str) -> String {
     flag.map_or(said.clone(), |flag| format!("{said} {flag}"))
 }
 
+/// The shortest form of `bad` that `regex` finds: the subcommand, that with its flag, or all of it.
+/// `None` when `bad` is more than one command.
+pub fn subject(bad: &str, regex: &str) -> Option<String> {
+    let head = command_head(bad)?;
+    let said = head.said();
+    let flagged = head.flag.map(|flag| format!("{said} {flag}"));
+    let forms = [Some(said), flagged, Some(one_line(bad))];
+    let found = forms.into_iter().flatten().find(|form| hits(regex, form))?;
+    (!found.contains(['|', ';', '&', '<', '>', '`', '$'])).then_some(found)
+}
+
 /// What a person should know about a rule drafted from `bad` alone: how much
 /// more, or how little, it blocks.
 pub fn reach(bad: &str, regex: &str) -> Option<String> {

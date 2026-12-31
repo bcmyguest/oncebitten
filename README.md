@@ -51,9 +51,9 @@ oncebitten draft command "Never use git push --force, use git push --force-with-
 The draft shows which forms it stops (shortened):
 
 ```text
+blocks `git push --force` however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path
 tested: blocks your bad example, lets your fixed example through
 also tried, blocked:
-  the same after sudo, env, cd … &&, bash -c, a path
   git push -f origin main
   git push origin +main
 also tried, NOT blocked:
