@@ -50,7 +50,7 @@ Done when it prints the rule and `oncebitten proposals accept <id>`.
 
 Show the user what the command printed: the sentence, both examples, the other forms it blocks, what is NOT blocked, and what it already finds in the repository. Ask whether to turn it on.
 
-- On yes, run the `accept` command it printed. Claude Code asks the user to confirm; on another host, or when `accept` is refused, give the user the command for their own terminal.
+- On yes, run the `accept` command it printed, alone: no `cd`, pipe or second command. Claude Code asks the user to confirm; on another host, or when `accept` is refused, give the user the command for their own terminal.
 - On no, run `oncebitten proposals reject <id> --reason "<their reason>"`.
 
 Never set `status = "active"` yourself or answer for the user.

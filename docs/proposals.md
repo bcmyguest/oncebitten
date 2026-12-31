@@ -359,9 +359,22 @@ Exit 0 on success, 2 on any error.
 An agent cannot turn on a rule by itself, turn one off with `rules retire` or `rules rollback`, add an exception ([lifecycle.md](lifecycle.md#what-an-agent-can-still-turn-off)), or write a linter setting with `proposals linter`. `accept` exits 2 unless one of these holds:
 
 - You run it in your own terminal. A shell with `CLAUDECODE`, `AI_AGENT` or `CURSOR_AGENT` set counts as an agent's, terminal or not.
-- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, its bad and fixed examples, its existing hits and whether it blocks. The hook also adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, and the effect shown: a yes to a reminder does not turn on a block, nor the reverse. It expires after an hour.
+- Claude Code asked you. When its agent runs `proposals accept` with the `Bash` tool, the steer hook answers `ask`, and the permission prompt shows the rule, what it matches, where it applies, whether it blocks, its bad and fixed examples and its existing hits. From 0.16.0 it also shows the hash of the rule's contents, which `proposals show` prints too. Claude Code cuts a long question; `proposals show <id>` in your own terminal prints the whole rule. The hook adds a one-use secret to that command (`export ONCEBITTEN_APPROVAL=...`), so only the command you said yes to can accept; a no releases nothing. The approval covers the rule's files as shown, and the effect shown: a yes to a reminder does not turn on a block, nor the reverse. An edited rule asks again. The approval expires after an hour.
 
-The hook asks only in the permission modes `default`, `plan`, `acceptEdits` and `auto`. In `bypassPermissions` and `dontAsk`, and on every other host, it refuses the command and tells the agent to give you the command for your own terminal. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
+The hook asks only where you are there to answer:
+
+| Claude Code session | `accept`, `rules promote` | `accept` of a draft made with `--replaces`, `rules retire`, `rules rollback`, `exception add`, `baseline update`, `proposals linter` |
+| --- | --- | --- |
+| `default`, `plan`, `acceptEdits`, `auto` | asks | asks |
+| `bypassPermissions` | asks, from 0.16.0 | refuses |
+| `dontAsk` | refuses | refuses |
+| `claude -p` and the Agent SDK, in any mode | refuses | refuses |
+
+`bypassPermissions` skips Claude Code's own prompts, but not one that a hook asks for. There the hook asks only when Claude Code says that a person attends the session (`CLAUDE_CODE_SESSION_ATTENDED=1`, seen in 2.1.353); an older version that does not say so gets the refusal. Everywhere else, and on every other host, the hook refuses the command and tells the agent to give you the command for your own terminal: Codex and Cursor accept an `ask` from a hook but do not ask you.
+
+One command accepts one proposal. From 0.16.0 the hook refuses an `accept` or a `rules promote` that shares its command with anything else, such as `cd`, a pipe, a redirect, `bash -c`, `env` or an option like `--yes`, and tells the agent to run it alone. When another hook also rewrites the command, the secret can get lost; `accept` then refuses, and your own terminal still works.
+
+The hook does not see an `accept` inside a script or behind an alias. `accept` itself refuses that one, because it carries no secret. The hook also cannot see a `PermissionRequest` hook, a mod or another program that you set up to answer Claude Code's prompts for you: a yes from it counts as yours.
 
 This stops an agent from turning a rule on in passing. It does not stop an agent set on getting around it: an agent that runs a script in a terminal of its own with those variables unset passes for a person, and a process with your account can still edit files under `.oncebitten/` or call the hook itself. Review `.oncebitten/` changes as you review code.
 

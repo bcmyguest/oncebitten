@@ -4,6 +4,7 @@ mod codex_trust;
 mod support;
 
 mod approval;
+mod approval_prompt;
 mod baseline_cli;
 mod baseline_counts;
 mod capture;

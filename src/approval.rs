@@ -1,8 +1,8 @@
 //! Who may turn a rule on or off: a person, never the agent on its own. A
 //! person does it in their own terminal, or answers the host's permission
 //! prompt that the steer hook raises when an agent runs `proposals accept`,
-//! `rules retire`, `rules rollback`, `exception add`, `proposals linter` or a
-//! `baseline update` that lets more through.
+//! `rules promote`, `rules retire`, `rules rollback`, `exception add`,
+//! `proposals linter` or a `baseline update` that lets more through.
 //! The hook puts a one-use secret into the very command it asks about, so a
 //! "no" releases nothing and no other process can use the question.
 
@@ -39,6 +39,13 @@ use crate::store::{self, Store};
 const AGENT_VARS: [&str; 3] = ["CLAUDECODE", "AI_AGENT", "CURSOR_AGENT"];
 /// Claude Code permission modes in which a hook's `ask` reaches a person.
 const ASKING_MODES: [&str; 4] = ["default", "plan", "acceptEdits", "auto"];
+/// It prompts for a hook's `ask` too, but only a change that makes a rule stricter is asked about here.
+const BYPASS_MODE: &str = "bypassPermissions";
+/// Claude Code sets it to `1` where a person can answer a prompt and to `0` under `-p`.
+const ATTENDED_VAR: &str = "CLAUDE_CODE_SESSION_ATTENDED";
+/// How Claude Code was started; `sdk-cli` under `-p`.
+const ENTRYPOINT_VAR: &str = "CLAUDE_CODE_ENTRYPOINT";
+const UNATTENDED_ENTRYPOINT: &str = "sdk";
 /// Carries the secret to the approved command.
 const APPROVAL_VAR: &str = "ONCEBITTEN_APPROVAL";
 /// The one tool whose command the hook can rewrite in a shell syntax it knows.
@@ -46,6 +53,8 @@ const ASKING_TOOL: &str = "Bash";
 const GRANTS_DIR: &str = "approvals";
 /// How long a person may take to answer the prompt.
 const GRANT_TTL_MS: i64 = 60 * 60 * 1000;
+const EVERYWHERE_HINT: &str = "; to have it everywhere, draft it again with --everywhere";
+const EVERYWHERE_LINE: &str = "applies: everywhere, in every directory you work in";
 const PREVIEW_LINES: usize = 6;
 /// A check is shown longer than an example, since two of them are compared.
 const CHECK_LINES: usize = 20;
@@ -61,7 +70,9 @@ const HIDDEN: [std::ops::RangeInclusive<char>; 7] = [
 ];
 const ACCEPT_PATTERN: &str =
     r"(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+proposals\s+accept(\s.*)?$";
-const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+retire|rules\s+rollback|exception\s+add|baseline\s+update|proposals\s+linter)(\s.*)?$";
+const CHANGE_PATTERN: &str = r"(?s)(?:^|[\s/\\])oncebitten(?:\.exe)?['\x22]?\s+(rules\s+promote|rules\s+retire|rules\s+rollback|exception\s+add|baseline\s+update|proposals\s+linter)(\s.*)?$";
+/// One accept or promote and nothing else: a yes to it covers no other command.
+const ALONE_PATTERN: &str = r"^(?:'(?:[^']*[/\\])?oncebitten(?:\.exe)?'|(?:[\w./:~+@-]*/)?oncebitten(?:\.exe)?)[ \t]+(?:proposals[ \t]+accept(?:[ \t]+--(?:deny|remind))?[ \t]+\w[\w-]*(?:[ \t]+--(?:deny|remind))?|rules[ \t]+promote[ \t]+\w[\w./-]*)$";
 const REASON_FLAG: &str = "--reason";
 const PATHS_FLAG: &str = "--paths";
 const EXPIRES_FLAG: &str = "--expires";
@@ -106,7 +117,7 @@ struct Grant {
     replaces: Option<String>,
 }
 
-/// A change that lets something through that a rule stops today, for a person to judge.
+/// A change to a rule that is on, or to what it lets through, for a person to judge.
 #[derive(Debug)]
 pub struct Change {
     /// What a yes to it is recorded under.
@@ -116,6 +127,8 @@ pub struct Change {
     /// The question, with what the person needs to answer it.
     pub shown: String,
     refusal: String,
+    /// Its own command, of a change that only makes a rule stricter.
+    stricter: Option<String>,
 }
 
 /// The two commands that turn an active rule off; `retire` with the reason given.
@@ -177,12 +190,14 @@ pub fn review(
         return Ok(None);
     }
     let store = Store::open(&path)?;
-    let asks = host == Host::Claude
-        && tool == ASKING_TOOL
-        && input
-            .mode
-            .as_deref()
-            .is_some_and(|mode| ASKING_MODES.contains(&mode));
+    let asked_in = |stricter: bool| {
+        host == Host::Claude
+            && tool == ASKING_TOOL
+            && person_answers(input.mode.as_deref(), inputs, stricter)
+    };
+    let alone = Regex::new(ALONE_PATTERN)
+        .expect("the pattern is a constant")
+        .is_match(command.trim());
     let secret = store.random_hex()?;
     let mut asked = false;
     for (id, wish) in wanted {
@@ -192,17 +207,26 @@ pub fn review(
         if row.kind != Kind::Proposal || row.state != State::Waiting {
             continue;
         }
-        if !asks {
+        if !asked_in(store.replaces(&row.cluster)?.is_none()) {
             decision.deny.push(refusal(&id, wish));
+            continue;
+        }
+        if !alone {
+            let name = hooks::command_name();
+            let flag = wish.flag();
+            let accept = format!("{name} proposals accept {id}{flag}");
+            decision.deny.push(run_alone(&accept));
             continue;
         }
         let Some(dir) = row.dir.as_deref() else {
             continue;
         };
+        // Before the text is read, so that a later edit fails the yes.
+        let contents = proof::dir_hash(dir)?;
         let replaces = replaced(&store, inputs, &row, wish)?;
         let shown = preview(inputs, &row, wish, replaces.as_deref())?;
         let grant = Grant {
-            dir_sha256: proof::dir_hash(dir)?,
+            dir_sha256: contents.clone(),
             wish,
             ts: now,
             secret_sha256: proof::text_sha256(&secret),
@@ -210,11 +234,21 @@ pub fn review(
         };
         write_grant(&path, &id, &grant)?;
         asked = true;
-        decision.ask.push(format!("Turn this rule on?\n{shown}"));
+        // Claude Code cuts a question after about 11 lines, so the hash comes first.
+        decision.ask.push(format!(
+            "Turn this rule on? All of it: {} proposals show {id}\n{}\n{}",
+            hooks::command_name(),
+            contents_line(&contents),
+            shown.replace(EVERYWHERE_HINT, "")
+        ));
     }
     for change in changes {
-        if !asks {
+        if !asked_in(change.stricter.is_some()) {
             decision.deny.push(change.refusal);
+            continue;
+        }
+        if let Some(own) = change.stricter.as_ref().filter(|_| !alone) {
+            decision.deny.push(run_alone(own));
             continue;
         }
         let grant = Grant {
@@ -234,6 +268,34 @@ pub fn review(
     let mut approved = input.input.clone();
     approved["command"] = json!(format!("export {APPROVAL_VAR}={secret}; {command}"));
     Ok(Some(approved))
+}
+
+/// Whether a person is sure to see the prompt that a hook's `ask` raises.
+fn person_answers(mode: Option<&str>, inputs: &Inputs, stricter: bool) -> bool {
+    let var = |name: &str| inputs.vars.get(name).map(String::as_str);
+    let attended = var(ATTENDED_VAR);
+    if attended == Some("0")
+        || var(ENTRYPOINT_VAR).is_some_and(|how| how.starts_with(UNATTENDED_ENTRYPOINT))
+    {
+        return false;
+    }
+    match mode {
+        Some(BYPASS_MODE) => stricter && attended == Some("1"),
+        Some(mode) => ASKING_MODES.contains(&mode),
+        None => false,
+    }
+}
+
+fn run_alone(command: &str) -> String {
+    format!(
+        "The user approves one rule at a time, so this command may hold nothing else: no `cd`, \
+         pipe, redirect, wrapper or other option. Run it alone and the user is asked: {command}"
+    )
+}
+
+/// The hash a yes covers, as the question and `proposals show` print it.
+pub fn contents_line(sha256: &str) -> String {
+    format!("contents: sha256 {sha256}")
 }
 
 /// Fails unless a person stands behind this `accept`: they typed it in a
@@ -306,6 +368,34 @@ fn bytes_of(dir: Option<&Path>) -> Result<String> {
 }
 
 impl Change {
+    /// Making the active `rule`, which warns or reminds, block; `id` as the command names it.
+    pub fn promote(rule: &Resolved, id: &str) -> Result<Change> {
+        let dir = dir_of(&rule.rule)?;
+        let contents = contents_line(&proof::dir_hash(dir)?);
+        let mut lines = vec![
+            "Make this rule block?".to_owned(),
+            contents,
+            format!("{}: {}", rule.id, one_line(&rule.rule.description)),
+            format!("it now {}", effect_text(&rule.rule, Wish::AsDrafted)),
+            format!("on your yes it {}", effect_text(&rule.rule, Wish::Block)),
+            match rule.layer {
+                Layer::Everywhere => EVERYWHERE_LINE.to_owned(),
+                _ => format!("applies: with the rules in {}", dir.display()),
+            },
+            looks_for(&rule.rule)?,
+        ];
+        if let Ok(bad) = example(dir, "bad") {
+            lines.push(format!("bad:\n{bad}"));
+        }
+        Ok(Change {
+            key: format!("promote {}", canonical(dir)?.display()),
+            dir: Some(dir.to_owned()),
+            shown: visible(&lines.join("\n")),
+            refusal: promote_refusal(id),
+            stricter: Some(format!("{} rules promote {id}", hooks::command_name())),
+        })
+    }
+
     /// Turning the active `rule` off; shows what it stops today.
     pub fn off(off: Off<'_>, rule: &Resolved) -> Result<Change> {
         let mut lines = vec![
@@ -333,6 +423,7 @@ impl Change {
                  to run this in their own terminal: {}",
                 visible(&off.command(&rule.id)?)
             ),
+            stricter: None,
         })
     }
 
@@ -347,6 +438,7 @@ impl Change {
                  setting and ask them to run this in their own terminal: {} proposals linter {id}",
                 hooks::command_name()
             ),
+            stricter: None,
         })
     }
 
@@ -398,6 +490,7 @@ impl Change {
                 hooks::command_name(),
                 visible(&command)
             ),
+            stricter: None,
         })
     }
 
@@ -430,6 +523,7 @@ impl Change {
                 hooks::command_name()
             ),
             shown,
+            stricter: None,
         }))
     }
 }
@@ -449,7 +543,7 @@ fn dir_of(rule: &Rule) -> Result<&Path> {
     rule.file.parent().context("a rule file has a directory")
 }
 
-/// What `command` turns off or excepts. An argument that does not resolve here
+/// What `command` promotes, turns off or excepts. An argument that does not resolve here
 /// is left to the command, which refuses without a yes.
 fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
     let pattern = Regex::new(CHANGE_PATTERN).expect("the pattern is a constant");
@@ -468,6 +562,10 @@ fn changes(command: &str, inputs: &Inputs) -> Result<Vec<Change>> {
         let change = match matched[1].split_whitespace().last() {
             Some("retire") => off(Off::Retire(given_reason(args).as_deref())),
             Some("rollback") => off(Off::Rollback),
+            Some("promote") => first_name(args).and_then(|id| {
+                let rule = lifecycle::promotable(inputs, &id)?;
+                Some(Change::promote(&rule, &id))
+            }),
             Some("update") => allowed(args, inputs),
             Some("linter") => first_name(args).and_then(|id| configured(inputs, &id)),
             _ => excepted(args, inputs),
@@ -622,21 +720,11 @@ pub fn preview(
     let mut lines = vec![
         format!("{}: {}", rule.id, one_line(&rule.description)),
         format!("effect: {effect}"),
+        reach(inputs, row, &rule).unwrap_or_else(|| format!("applies: in {}", row.repo)),
+        looks_for(&rule)?,
         format!("bad:\n{}", example(dir, "bad")?),
         format!("fixed:\n{}", example(dir, "fixed")?),
     ];
-    if let Check::Steer(steer) = &rule.check {
-        if let Trigger::Tool {
-            command: Some(_), ..
-        } = &steer.trigger
-        {
-            lines.insert(2, looks_for(&rule)?);
-        }
-    }
-    if let Check::Diff { .. } = &rule.check {
-        lines.insert(2, looks_for(&rule)?);
-    }
-    lines.splice(2..2, reach(inputs, row, &rule));
     if let Some(old) = replaces {
         lines.insert(2, old.to_owned());
     }
@@ -656,7 +744,7 @@ pub fn preview(
 /// Where a drafted rule about commands applies; nothing for another rule.
 pub fn reach(inputs: &Inputs, row: &ProposalRow, rule: &Rule) -> Option<String> {
     if proposals::is_everywhere(row, inputs) {
-        return Some("applies: everywhere, in every directory you work in".to_owned());
+        return Some(EVERYWHERE_LINE.to_owned());
     }
     let Check::Steer(steer) = &rule.check else {
         return None;
@@ -668,12 +756,7 @@ pub fn reach(inputs: &Inputs, row: &ProposalRow, rule: &Rule) -> Option<String> 
             ..
         }
     )
-    .then(|| {
-        format!(
-            "applies: in {} only; to have it everywhere, draft it again with --everywhere",
-            row.repo
-        )
-    })
+    .then(|| format!("applies: in {} only{EVERYWHERE_HINT}", row.repo))
 }
 
 /// `text` with every character replaced that could hide or reorder another line of a question.
@@ -839,6 +922,15 @@ fn accepts(command: &str) -> Vec<(String, Wish)> {
         }
     }
     found
+}
+
+/// Why an agent's `rules promote` is refused.
+pub fn promote_refusal(id: &str) -> String {
+    format!(
+        "Only a person can make a rule block. Ask the user to run this in their own terminal: \
+         {} rules promote {id}",
+        hooks::command_name()
+    )
 }
 
 fn refusal(id: &str, wish: Wish) -> String {
