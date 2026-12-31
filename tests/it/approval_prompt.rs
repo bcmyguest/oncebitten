@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oncebitten::proof;
 use oncebitten::proposals::State;
@@ -72,9 +72,20 @@ fn is_active(repo: &Repo) -> bool {
 }
 
 fn hook(repo: &Repo, host: &str, mode: &str, env: &[(&str, &str)], command: &str) -> Value {
+    hook_in(repo, &repo.project(), host, mode, env, command)
+}
+
+fn hook_in(
+    repo: &Repo,
+    cwd: &Path,
+    host: &str,
+    mode: &str,
+    env: &[(&str, &str)],
+    command: &str,
+) -> Value {
     let payload = json!({
         "session_id": "s",
-        "cwd": repo.project(),
+        "cwd": cwd,
         "permission_mode": mode,
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -274,6 +285,20 @@ fn a_yes_makes_a_reminder_block_and_covers_only_that_rule() {
         assert_eq!(code(&promoted), 0, "{}", both(&promoted));
         assert!(rule_text(&repo).contains("action = \"deny\""));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_yes_holds_when_the_session_reached_the_project_through_a_link() {
+    let repo = reminding();
+    let link = repo.root.path().join("link");
+    std::os::unix::fs::symlink(repo.project(), &link).unwrap();
+    let answer = hook_in(&repo, &link, "claude", "default", &[ATTENDED], PROMOTE);
+    assert_eq!(decision(&answer), "ask", "{answer}");
+    let secret = approval_secret(&answer);
+    let yes = [("CLAUDECODE", "1"), ("ONCEBITTEN_APPROVAL", &*secret)];
+    let promoted = repo.run(&["rules", "promote", "local/no-sudo"], &yes);
+    assert_eq!(code(&promoted), 0, "{}", both(&promoted));
 }
 
 #[test]

@@ -380,7 +380,7 @@ impl Change {
             format!("on your yes it {}", effect_text(&rule.rule, Wish::Block)),
             match rule.layer {
                 Layer::Everywhere => EVERYWHERE_LINE.to_owned(),
-                _ => format!("applies: with the rules in {}", dir.display()),
+                _ => format!("applies: with the rules in {}", canonical(dir)?.display()),
             },
             looks_for(&rule.rule)?,
         ];
