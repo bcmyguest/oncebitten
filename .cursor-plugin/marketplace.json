@@ -1,6 +1,6 @@
 {
   "name": "oncebitten",
-  "description": "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push",
+  "description": "Stop your coding agent from repeating the same mistakes: corrections, reverts and repeated failures become rules you approve",
   "owner": {
     "name": "bcmyguest"
   },

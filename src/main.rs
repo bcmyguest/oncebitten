@@ -71,7 +71,7 @@ const ANY_SENTENCE: &str = "\"Never use X, use Y\"";
 #[command(
     name = "oncebitten",
     version,
-    about = "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push"
+    about = "Stop your coding agent from repeating the same mistakes: corrections, reverts and repeated failures become rules you approve"
 )]
 struct Cli {
     #[command(subcommand)]

@@ -1,7 +1,7 @@
 {
   "name": "oncebitten",
   "version": "0.14.0",
-  "description": "Turns a correction to your coding agent into a tested rule that acts in the agent and at git push",
+  "description": "Stop your coding agent from repeating the same mistakes: corrections, reverts and repeated failures become rules you approve",
   "license": "Apache-2.0",
   "keywords": [
     "claude-code",
