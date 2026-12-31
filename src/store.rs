@@ -16,6 +16,7 @@ use crate::config::{home_dir, windows_app_dir, Platform};
 use crate::redact::redact;
 use crate::signal::{self, Signal, DEFAULT_CORRECTION_LEXICON, KIND_PROMPT, USER_CORRECTION};
 use crate::triage::host::CLAUDE_ERROR;
+use crate::triage::prompt::ends;
 
 /// In every store created since `setup` asks before learning in the background.
 /// A store without it is from a version that learned unasked, and keeps doing so.
@@ -30,6 +31,8 @@ pub const TEXT_LIMIT: usize = 2000;
 /// The end of a failed call's error output that is kept.
 pub const ERROR_OUTPUT_LINES: usize = 20;
 pub const ERROR_OUTPUT_BYTES: usize = 2048;
+/// The start and end of the agent's message before a correction that are kept, together.
+pub const AGENT_MESSAGE_BYTES: usize = 2000;
 const SCHEMA_VERSION: i64 = 4;
 pub const PROMPT_DIGEST_PREFIX: &str = "sha256:";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -194,6 +197,8 @@ const HITS_COLUMNS: [(&str, &str); 3] = [
     ("hits_files", "INTEGER"),
     ("hits_samples", "TEXT"),
 ];
+/// Columns of `events` that hold what an event carried besides its summary.
+const TEXT_COLUMNS: [&str; 2] = ["error_output", "agent_message"];
 /// Duplicate marks on `proposals`: the verdict's class, the record-time
 /// possible-duplicate note, and the link a user confirmed with `reject`.
 /// `add_mark_columns` adds each missing one on open.
@@ -228,6 +233,8 @@ pub struct PastEvent {
     pub signals: Vec<Signal>,
     pub tool_use_id: Option<String>,
     pub error_output: Option<String>,
+    /// What the agent last said before a prompt; stored for a correction only.
+    pub agent_message: Option<String>,
 }
 
 /// Where `learn --history` filed a cluster.
@@ -595,7 +602,7 @@ impl Store {
         conn.execute_batch(RULE_FIRES)?;
         conn.execute_batch(REFUSED_CALLS)?;
         conn.execute_batch(HISTORY)?;
-        add_error_output_column(&conn)?;
+        add_text_columns(&conn)?;
         add_delivery_columns(&conn)?;
         add_hits_columns(&conn)?;
         add_mark_columns(&conn)?;
@@ -617,7 +624,7 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         if event.kind == KIND_PROMPT
             && capture.tool_use_id.is_none()
-            && holds_prompt(&tx, event, PROMPT_REDELIVERY_WINDOW_MS)?
+            && held_prompt(&tx, event, PROMPT_REDELIVERY_WINDOW_MS)?.is_some()
         {
             return Ok(None);
         }
@@ -626,24 +633,28 @@ impl Store {
         Ok(id)
     }
 
-    /// Whether the store holds `past` already, from a hook or an earlier read.
-    pub fn holds(&self, past: &PastEvent) -> Result<bool> {
+    /// The stored event `past` is, when the store holds it already: from a hook or an earlier read.
+    pub fn held(&self, past: &PastEvent) -> Result<Option<i64>> {
         if past.event.kind == KIND_PROMPT {
-            return holds_prompt(&self.conn, &past.event, PROMPT_HISTORY_WINDOW_MS);
+            return held_prompt(&self.conn, &past.event, PROMPT_HISTORY_WINDOW_MS);
         }
         let key = dedupe_key(&past.event, past.tool_use_id.as_deref());
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE payload_hash = ?1)",
-            [key],
-            |row| row.get(0),
-        )?)
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM events WHERE payload_hash = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Stores one past session, all of it or nothing, without what the store holds.
     pub fn record_past(&self, session: &[PastEvent]) -> Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let mut said = Vec::new();
         for past in session {
-            if self.holds(past)? {
+            if self.held(past)?.is_some() {
                 continue;
             }
             let capture = Capture {
@@ -654,7 +665,9 @@ impl Store {
             if let (Some(id), Some(output)) = (id, &past.error_output) {
                 self.set_error_output(id, output)?;
             }
+            said.extend(id.zip(past.agent_message.clone()));
         }
+        self.fill_agent_messages(&tx, &said)?;
         tx.commit()?;
         Ok(())
     }
@@ -758,6 +771,53 @@ impl Store {
             .conn
             .query_row(
                 "SELECT error_output FROM events WHERE id = ?1",
+                [event_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Keeps what the agent last said before the correction `event_id`, without
+    /// known secrets. It leaves the store when the event expires.
+    pub fn set_agent_message(&self, event_id: i64, message: &str) -> Result<()> {
+        // Redacted before the cut, which could take away the text that marks a secret.
+        let kept = ends(&redact(message), AGENT_MESSAGE_BYTES);
+        self.conn.execute(
+            "UPDATE events SET agent_message = ?1 WHERE id = ?2",
+            params![kept, event_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_agent_messages(&self, said: &[(i64, String)]) -> Result<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        self.fill_agent_messages(&tx, said)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `set_agent_message` for each event stored as a correction that has none.
+    fn fill_agent_messages(&self, tx: &Transaction, said: &[(i64, String)]) -> Result<()> {
+        for (event_id, message) in said {
+            let wanted: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events JOIN signals ON signals.event_id = events.id \
+                 WHERE events.id = ?1 AND signals.kind = ?2 AND agent_message IS NULL)",
+                params![event_id, USER_CORRECTION],
+                |row| row.get(0),
+            )?;
+            if wanted {
+                self.set_agent_message(*event_id, message)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn agent_message(&self, event_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT agent_message FROM events WHERE id = ?1",
                 [event_id],
                 |row| row.get(0),
             )
@@ -2324,15 +2384,17 @@ fn add_git_head_column(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Adds `events.error_output` to databases made before it existed. The schema
+/// Adds each of `TEXT_COLUMNS` to databases made before it existed. The schema
 /// version stays, so an older oncebitten still opens the store.
-fn add_error_output_column(conn: &Connection) -> Result<()> {
+fn add_text_columns(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(events)")?;
     let columns: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|name| name == "error_output") {
-        conn.execute_batch("ALTER TABLE events ADD COLUMN error_output TEXT")?;
+    for name in TEXT_COLUMNS {
+        if !columns.iter().any(|column| column == name) {
+            conn.execute_batch(&format!("ALTER TABLE events ADD COLUMN {name} TEXT"))?;
+        }
     }
     Ok(())
 }
@@ -2523,22 +2585,24 @@ fn dedupe_key(event: &NewEvent, tool_use_id: Option<&str>) -> String {
 
 /// Matches both forms `stored_summary` writes: the first delivery of a session's
 /// first prompt is no correction, but its redelivery follows a stored prompt.
-fn holds_prompt(conn: &Connection, event: &NewEvent, window_ms: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM events \
-         WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary IN (?4, ?5) \
-         AND ts BETWEEN ?6 AND ?7)",
-        params![
-            event.host,
-            event.session_id,
-            event.kind,
-            prompt_digest(&event.summary),
-            truncate_chars(&redact(&event.summary), TEXT_LIMIT),
-            event.ts - window_ms,
-            event.ts + window_ms
-        ],
-        |row| row.get(0),
-    )?)
+fn held_prompt(conn: &Connection, event: &NewEvent, window_ms: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM events \
+             WHERE host = ?1 AND session_id = ?2 AND kind = ?3 AND summary IN (?4, ?5) \
+             AND ts BETWEEN ?6 - ?7 AND ?6 + ?7 ORDER BY abs(ts - ?6) LIMIT 1",
+            params![
+                event.host,
+                event.session_id,
+                event.kind,
+                prompt_digest(&event.summary),
+                truncate_chars(&redact(&event.summary), TEXT_LIMIT),
+                event.ts,
+                window_ms
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Inserts `event` and its signals; `None` for one the store holds under the same key.

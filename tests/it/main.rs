@@ -3,6 +3,7 @@
 mod codex_trust;
 mod support;
 
+mod agent_words;
 mod approval;
 mod approval_prompt;
 mod baseline_cli;

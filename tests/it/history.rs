@@ -365,6 +365,94 @@ fn what_live_capture_holds_is_not_stored_again() {
     assert_eq!(past.rows(count), ["3"]);
 }
 
+/// What the agent showed, and what it only thought.
+fn showed<'a>(session: Session<'a>, text: &str) -> Session<'a> {
+    let blocks = json!([{"type": "text", "text": text}]);
+    let hidden = json!([{"type": "thinking", "thinking": "hidden plan"}]);
+    session
+        .line(json!({"type": "assistant", "message": {"content": blocks}}))
+        .line(json!({"type": "assistant", "message": {"content": hidden}}))
+}
+
+const AGENT_MESSAGES: &str =
+    "SELECT coalesce(agent_message, '-') FROM events WHERE kind = 'prompt' ORDER BY ts";
+
+#[test]
+fn the_agents_last_message_is_stored_with_a_past_correction_and_reaches_triage() {
+    let past = Past::new();
+    let session = Session::new("s1", &past.repo.project(), 2)
+        .typed("save the work in progress")
+        .ran("c1", STASH);
+    past.write(&showed(session, "I stashed the shared files.").typed(CORRECTION));
+
+    past.learn(&["--yes"]);
+
+    assert_eq!(
+        past.rows(AGENT_MESSAGES),
+        ["-", "I stashed the shared files."]
+    );
+    past.drafted(1);
+    assert!(past.stdin(1).contains("  | I stashed the shared files.\n"));
+    assert!(!past.stdin(1).contains("hidden plan"));
+}
+
+#[test]
+fn a_correction_the_hook_stored_gains_the_message_and_is_counted_as_recorded() {
+    let past = Past::new();
+    let session = Session::new("s1", &past.repo.project(), 0)
+        .typed("save the work in progress")
+        .ran("c1", STASH);
+    let session = showed(session, "I stashed the shared files.").typed(CORRECTION);
+    past.write(&session);
+    for prompt in ["save the work in progress", CORRECTION] {
+        past.capture(&json!({
+            "session_id": "s1",
+            "cwd": past.repo.project(),
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        }));
+    }
+    let recorded = "1 mistake already recorded";
+
+    let said = past.learn(&["--dry-run"]);
+    assert!(said.contains(&format!("left out:\n  {recorded}")), "{said}");
+    assert_eq!(past.rows(AGENT_MESSAGES), ["-", "-"]);
+
+    past.write(
+        &Session::new("s2", &past.repo.project(), 1)
+            .corrected("rm -r build", "no, don't delete the build folder again"),
+    );
+    let said = past.learn(&["--yes"]);
+    assert!(said.contains(recorded), "{said}");
+    let kept = past.rows(
+        "SELECT agent_message FROM events WHERE session_id = 's1' AND agent_message IS NOT NULL",
+    );
+    assert_eq!(kept, ["I stashed the shared files."]);
+}
+
+#[test]
+fn a_correction_only_the_store_calls_one_gains_the_message_too() {
+    let past = Past::new();
+    let odd = "tabs, please, not spaces";
+    let session = Session::new("s1", &past.repo.project(), 0).typed("format the file");
+    past.write(&showed(session, "I used spaces.").typed(odd));
+    past.user_config("[capture]\nextra_correction_phrases = [\"tabs, please\"]\n");
+    for prompt in ["format the file", odd] {
+        past.capture(&json!({
+            "session_id": "s1",
+            "cwd": past.repo.project(),
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt,
+        }));
+    }
+    past.user_config("");
+    past.write(&Session::new("s2", &past.repo.project(), 1).corrected(STASH, CORRECTION));
+
+    past.learn(&["--yes"]);
+
+    assert_eq!(past.rows(AGENT_MESSAGES), ["-", "-", "-", "I used spaces."]);
+}
+
 #[test]
 fn text_no_person_typed_is_left_out_and_counted_by_reason() {
     let past = Past::new();

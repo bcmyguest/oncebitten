@@ -25,6 +25,7 @@ use crate::host::{self, Host};
 use crate::proposals;
 use crate::reaction;
 use crate::redact::redact;
+use crate::said::{self, NO_MODEL};
 use crate::setup;
 use crate::signal::{KIND_PROMPT, USER_CORRECTION};
 use crate::store::{self, Filed, PastEvent, SignalRow, Store, StoredEvent};
@@ -159,6 +160,7 @@ struct Origin {
 #[derive(Deserialize)]
 struct Message {
     content: Value,
+    model: Option<String>,
 }
 
 /// The one key of a transcript line that says whose it is.
@@ -189,6 +191,15 @@ struct Settings {
     triggers: Triggers,
 }
 
+/// What a transcript said so far that a later line refers to.
+#[derive(Default)]
+struct Earlier {
+    /// Name and input of each tool call still without a result, by id.
+    calls: HashMap<String, (String, Value)>,
+    /// The agent's last visible message.
+    said: Option<String>,
+}
+
 #[derive(Default)]
 struct Session {
     /// Its latest events, as the store would return them.
@@ -217,6 +228,10 @@ pub struct Found {
     skipped: BTreeMap<Skip, usize>,
     /// Mistakes too old to count before they happen again.
     old: usize,
+    /// Mistakes of these sessions the store holds already, with nothing new to draft.
+    recorded: usize,
+    /// Prompts the store holds, with what the agent said before each.
+    said: Vec<(i64, String)>,
     /// Strongest first.
     pub candidates: Vec<Candidate>,
     events: Vec<Vec<PastEvent>>,
@@ -429,13 +444,13 @@ impl Reader<'_> {
     fn read_session(&mut self, path: &Path) -> Result<()> {
         let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         let mut file = BufReader::new(file);
-        let mut calls = HashMap::new();
+        let mut earlier = Earlier::default();
         let mut buffer = Vec::new();
         let mut unreadable = 0;
         let mut here = *self.scope == Scope::All;
         while file.read_until(b'\n', &mut buffer)? > 0 {
             if !buffer.trim_ascii().is_empty() {
-                match self.read_line(&buffer, &mut calls) {
+                match self.read_line(&buffer, &mut earlier) {
                     Ok(counts) => here |= counts,
                     Err(_) => unreadable += 1,
                 }
@@ -449,11 +464,7 @@ impl Reader<'_> {
     }
 
     /// Reads one line; whether it belongs to a project in scope.
-    fn read_line(
-        &mut self,
-        bytes: &[u8],
-        calls: &mut HashMap<String, (String, Value)>,
-    ) -> Result<bool> {
+    fn read_line(&mut self, bytes: &[u8], earlier: &mut Earlier) -> Result<bool> {
         let head: Head = serde_json::from_slice(bytes)?;
         if !matches!(head.kind.as_str(), "user" | "assistant") {
             return Ok(false);
@@ -464,8 +475,11 @@ impl Reader<'_> {
             for block in blocks.into_iter().flatten() {
                 if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
                     let call = (name.to_owned(), block["input"].clone());
-                    calls.insert(id.to_owned(), call);
+                    earlier.calls.insert(id.to_owned(), call);
                 }
+            }
+            if line.is_sidechain != Some(true) && line.message.model.as_deref() != Some(NO_MODEL) {
+                earlier.said = said::text(&line.message.content).or(earlier.said.take());
             }
             return Ok(false);
         }
@@ -538,12 +552,13 @@ impl Reader<'_> {
                 "hook_event_name": "UserPromptSubmit",
                 "prompt": text,
             });
-            self.take(&payload, ts, None, tree.as_deref(), &settings, counts)?;
+            let said = earlier.said.as_deref();
+            self.take(&payload, ts, None, said, tree.as_deref(), &settings, counts)?;
             return Ok(wanted);
         }
         for answer in answers {
             let id = answer["tool_use_id"].as_str().unwrap_or_default();
-            let Some((tool, input)) = calls.remove(id) else {
+            let Some((tool, input)) = earlier.calls.remove(id) else {
                 self.skip_if(counts, Skip::Unknown);
                 continue;
             };
@@ -565,7 +580,8 @@ impl Reader<'_> {
             if failed {
                 payload["error"] = json!(text);
             }
-            self.take(&payload, ts, Some(id), tree.as_deref(), &settings, counts)?;
+            let tree = tree.as_deref();
+            self.take(&payload, ts, Some(id), None, tree, &settings, counts)?;
         }
         Ok(wanted)
     }
@@ -585,13 +601,14 @@ impl Reader<'_> {
     }
 
     /// Runs one hook payload through live capture's code and keeps what it would
-    /// store. `tree` is the deleted worktree it ran in.
+    /// store. `said` is the agent's last message before it, `tree` the deleted worktree it ran in.
     #[allow(clippy::too_many_arguments)]
     fn take(
         &mut self,
         payload: &Value,
         ts: i64,
         call: Option<&str>,
+        said: Option<&str>,
         tree: Option<&Path>,
         settings: &Settings,
         counts: bool,
@@ -619,9 +636,7 @@ impl Reader<'_> {
             &settings.provenance,
         );
         let summary = store::stored_summary(&event, &signals);
-        if signals.iter().any(|signal| signal.kind == USER_CORRECTION)
-            && reaction::names_a_call(&event.summary, past.calls)
-        {
+        if capture::corrects(&signals) && reaction::names_a_call(&event.summary, past.calls) {
             self.named.insert(summary.clone());
         }
         let prompt = event.kind == KIND_PROMPT;
@@ -651,6 +666,7 @@ impl Reader<'_> {
                 true => host::error_output(Host::Claude, &payload)?,
                 false => None,
             },
+            agent_message: said.map(str::to_owned),
         });
         Ok(())
     }
@@ -688,9 +704,19 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         .collect();
     let mut rows = store.signals()?;
     let mut new = Vec::new();
+    let mut held = HashSet::new();
+    let mut said = Vec::new();
     for (session, past) in events.iter().enumerate() {
         for (at, past) in past.iter().enumerate() {
-            if past.signals.is_empty() || store.holds(past)? {
+            if past.signals.is_empty() && past.agent_message.is_none() {
+                continue;
+            }
+            if let Some(id) = store.held(past)? {
+                held.insert(id);
+                said.extend(past.agent_message.clone().map(|message| (id, message)));
+                continue;
+            }
+            if past.signals.is_empty() {
                 continue;
             }
             let id = FIRST_NEW_ID + new.len() as i64;
@@ -737,6 +763,7 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         worktrees.insert(checkout.to_string_lossy().into_owned(), main);
     }
     let mut old = 0;
+    let mut recorded = 0;
     let mut kept = HashSet::new();
     let mut candidates = Vec::new();
     for cluster in clusters {
@@ -746,10 +773,14 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
             .filter(|occurrence| occurrence.event.id >= FIRST_NEW_ID)
             .collect();
         let newest = cluster.occurrences.iter().map(|o| o.event.ts).max();
+        let seen =
+            |o: &evidence::Occurrence| o.event.id >= FIRST_NEW_ID || held.contains(&o.event.id);
+        let known = cluster.is_candidate() && cluster.occurrences.iter().any(seen);
         let decided = cluster.rejection.is_some() || cluster.decision.is_some();
         let lone = cluster.sessions() < 2 && newest < Some(now - RECENT_DAYS * DAY_MS);
         if decided || lone {
             old += usize::from(!decided && !fresh.is_empty() && cluster.is_candidate());
+            recorded += usize::from(!decided && fresh.is_empty() && known);
             for occurrence in fresh {
                 let (session, at) = new[(occurrence.event.id - FIRST_NEW_ID) as usize];
                 events[session][at]
@@ -784,11 +815,11 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         let on = |settings: Rc<Settings>| {
             proposals::session_trigger_on(cluster.class, &settings.triggers)
         };
-        if (fresh.is_empty() && !waits)
-            || !cluster.is_candidate()
-            || store.proposal(&cluster.id)?.is_some()
-            || !reader.settings(&home).is_some_and(on)
-        {
+        if (fresh.is_empty() && !waits) || store.proposal(&cluster.id)?.is_some() {
+            recorded += usize::from(known);
+            continue;
+        }
+        if !cluster.is_candidate() || !reader.settings(&home).is_some_and(on) {
             continue;
         }
         candidates.push(Candidate {
@@ -821,6 +852,8 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         deleted: reader.deleted,
         skipped: reader.skipped,
         old,
+        recorded,
+        said,
         candidates,
         events,
         worktrees: checkouts,
@@ -835,6 +868,7 @@ pub fn keep(store: &Store, found: &Found) -> Result<()> {
     for session in &found.events {
         store.record_past(session)?;
     }
+    store.add_agent_messages(&found.said)?;
     let filed: Vec<(String, Filed)> = found
         .candidates
         .iter()
@@ -934,7 +968,7 @@ pub fn preview(found: &Found, excerpts: bool) -> Result<String> {
             lines.extend(texts);
         }
     }
-    if !found.skipped.is_empty() || found.old > 0 {
+    if !found.skipped.is_empty() || found.old + found.recorded > 0 {
         lines.push("left out:".to_owned());
         let skipped = found.skipped.iter();
         lines.extend(skipped.map(|(why, n)| format!("  {}", why.text(*n))));
@@ -942,6 +976,12 @@ pub fn preview(found: &Found, excerpts: bool) -> Result<String> {
             lines.push(format!(
                 "  {} older than {RECENT_DAYS} days and seen in one session, until it happens again",
                 counted(found.old, "mistake", "mistakes")
+            ));
+        }
+        if found.recorded > 0 {
+            lines.push(format!(
+                "  {} already recorded: `evidence list` shows them",
+                counted(found.recorded, "mistake", "mistakes")
             ));
         }
     }

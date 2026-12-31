@@ -48,11 +48,11 @@ oncebitten evidence show <id>     # one cluster with each occurrence's provenanc
 oncebitten evidence reject <id> --reason "one-off"
 ```
 
-Status is `candidate`, `below-threshold`, `accepted` or `rejected`. A decided cluster stays listed after its events are gone; `evidence show` then prints the decision and its counts. Clusters print most sessions first, then by id.
+Status is `candidate`, `below-threshold`, `accepted` or `rejected`. A decided cluster stays listed after its events are gone; `evidence show` then prints the decision and its counts. Under a correction it also prints what the agent said before it, when [capture stored that](capture.md#agent-messages); the text counts as no occurrence. Clusters print most sessions first, then by id.
 
 ## Storage
 
-Clusters are computed on read from `events` and `signals`; rejections and decisions are stored. The `decisions` table, created with `IF NOT EXISTS`, holds per cluster the outcome, rule, reject reason, occurrence and session counts, first and last seen timestamps and the decision time. `history_clusters` holds the project and rank of each mistake that `learn --history` found, and `history_answered` that a person answered its question (both from 0.15.0). Schema 3 (`PRAGMA user_version = 3`) adds the `rejections` table. Schema 4 (`PRAGMA user_version = 4`) adds `events.git_head`; opening a schema 0 to 3 database migrates it.
+Clusters are computed on read from `events` and `signals`; rejections and decisions are stored. The `decisions` table, created with `IF NOT EXISTS`, holds per cluster the outcome, rule, reject reason, occurrence and session counts, first and last seen timestamps and the decision time. `history_clusters` holds the project and rank of each mistake that `learn --history` found, and `history_answered` that a person answered its question (both from 0.15.0). Schema 3 (`PRAGMA user_version = 3`) adds the `rejections` table. Schema 4 (`PRAGMA user_version = 4`) adds `events.git_head`; opening a schema 0 to 3 database migrates it. `events.error_output` and `events.agent_message` are added to an older database when it is opened, without a new schema version, so an older oncebitten still opens it.
 
 ## Provenance and dedupe
 

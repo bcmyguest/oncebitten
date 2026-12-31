@@ -17,6 +17,7 @@ use crate::learning;
 use crate::proposals::{self, Due};
 use crate::reaction::answers_the_agent;
 use crate::redact::redact;
+use crate::said;
 use crate::signal;
 use crate::store::{self, Store};
 
@@ -222,7 +223,17 @@ fn record<P: AsRef<str>>(
         git_head: event.repo.as_deref().and_then(git_head),
         tool_use_id: tool_use_id(payload),
     };
-    store.record_captured(&event, &signals, &capture)
+    let recorded = store.record_captured(&event, &signals, &capture)?;
+    if let Some(event_id) = recorded.filter(|_| corrects(&signals)) {
+        if let Some(message) = said::before(payload) {
+            store.set_agent_message(event_id, &message)?;
+        }
+    }
+    Ok(recorded)
+}
+
+pub(crate) fn corrects(signals: &[signal::Signal]) -> bool {
+    signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
 }
 
 /// What came before an event in its session.
@@ -266,7 +277,7 @@ pub(crate) fn signals_of<P: AsRef<str>>(
 ) -> Vec<signal::Signal> {
     let mut signals = signal::derive_configured(event, past.calls, lexicon, test_commands);
     if event.kind == signal::KIND_PROMPT
-        && signals.iter().any(|s| s.kind == signal::USER_CORRECTION)
+        && corrects(&signals)
         && (relayed_only
             || !provenance.can_correct(&event.summary, !past.prompted)
             || !answers_the_agent(
