@@ -3,6 +3,7 @@
 //! message to the agent's context or refuses the tool call. A prompt rule with
 //! `at = "stop"` holds its message until the agent tries to finish the turn.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,20 +16,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::approval;
+use crate::check;
 use crate::config::{self, Inputs, Platform};
 use crate::drafting;
 use crate::fires::{self, Refusal};
 use crate::hooks;
 use crate::host::{self, Boundary, Host};
+use crate::ignores::{self, Comments, Note};
 use crate::post_edit;
 use crate::proposals::{self, ProposalRow};
+use crate::redact::redact;
 use crate::registry::Resolved;
 use crate::replay::{Verdict, CORPUS_DIR, FIXTURES_DIR};
 use crate::rule::{
     example_name, stored_file, Action, At, Check, Checkout, OnOpaque, Status, Steer, Trigger,
 };
 use crate::rules::{self, Failure};
-use crate::shell::{self, Act};
+use crate::scripts;
+use crate::shell::{self, Act, Line, Origin};
 use crate::shell_edits;
 use crate::store::{self, Store};
 use crate::workdir::Here;
@@ -37,6 +42,8 @@ const BAD_FIXTURE: &str = "bad.json";
 const FIXED_FIXTURE: &str = "fixed.json";
 const FIXTURE_EXTENSION: &str = "json";
 const TRIAGE_ENV: &str = "ONCEBITTEN_TRIAGE";
+/// How much of a script's command a message quotes.
+const QUOTE_LIMIT: usize = 120;
 
 /// A hook event as steer rules see it. Fixtures hold this shape as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +77,29 @@ pub enum Hit {
     /// The command pattern matched only text behind a program that hides
     /// what it runs; the rule's `on_opaque` decides.
     Opaque,
+}
+
+/// The command line of an event with the scripts it runs.
+struct Scripted {
+    line: Line,
+    /// The ignore comments in the scripts.
+    comments: Comments,
+}
+
+/// A hit and the command of a script that made it.
+struct Match {
+    hit: Hit,
+    origin: Option<(Origin, String)>,
+}
+
+impl Match {
+    fn new(hit: Hit, act: &Act) -> Match {
+        let origin = act.origin.clone();
+        Match {
+            hit,
+            origin: origin.map(|origin| (origin, act.text.clone())),
+        }
+    }
 }
 
 enum Kind {
@@ -162,6 +192,20 @@ impl Matcher {
         tool_input: &Value,
         main: Option<&Here>,
     ) -> Option<Hit> {
+        self.find(event, tool_input, main, None, &[])
+            .map(|found| found.hit)
+    }
+
+    /// [`Matcher::hit_at`] on `read`, the event's command line when it is parsed
+    /// already, without what is at the places in `ignored`.
+    fn find(
+        &self,
+        event: &SteerEvent,
+        tool_input: &Value,
+        main: Option<&Here>,
+        read: Option<&Line>,
+        ignored: &[Origin],
+    ) -> Option<Match> {
         let plain = match (&self.kind, event) {
             (
                 Kind::Tool {
@@ -185,12 +229,24 @@ impl Matcher {
                     && match command {
                         None => true,
                         Some(pattern) => {
-                            return given.as_deref().and_then(|text| match piped_into {
-                                None => command_hit(pattern, contains.as_ref(), text, main),
-                                Some(into) => {
-                                    pipe_hit(pattern, contains.as_ref(), into, text, main)
+                            let text = given.as_deref()?;
+                            let line =
+                                read.map_or_else(|| Cow::Owned(shell::parse(text)), Cow::Borrowed);
+                            let counts = |act: &Act| {
+                                act.origin.as_ref().is_none_or(|at| !ignored.contains(at))
+                                    && holds(contains.as_ref(), act)
+                                    && main.is_none_or(|main| {
+                                        act.places.iter().any(|at| main.is_main(at))
+                                    })
+                            };
+                            return match piped_into {
+                                None => {
+                                    let moved = main.is_some() || contains.is_some();
+                                    let counts = |act: &Act| (moved || !act.moved) && counts(act);
+                                    command_hit(pattern, &line, counts)
                                 }
-                            });
+                                Some(into) => pipe_hit(pattern, into, &line, counts),
+                            };
                         }
                     }
             }
@@ -200,7 +256,10 @@ impl Matcher {
             (Kind::Prompt(pattern), SteerEvent::Prompt { prompt }) => pattern.is_match(prompt),
             _ => false,
         };
-        plain.then_some(Hit::Plain)
+        plain.then_some(Match {
+            hit: Hit::Plain,
+            origin: None,
+        })
     }
 }
 
@@ -213,33 +272,34 @@ fn holds(contains: Option<&Regex>, act: &Act) -> bool {
     contains.is_none_or(|contains| contains.is_match(act.whole()))
 }
 
-/// How a command that matches `pattern` is piped into one that matches `into`.
+/// How a command that matches `pattern` and `counts` is piped into one that matches `into`.
 fn pipe_hit(
     pattern: &Regex,
-    contains: Option<&Regex>,
     into: &Regex,
-    command: &str,
-    main: Option<&Here>,
-) -> Option<Hit> {
-    let line = shell::parse(command);
-    let here = |act: &Act| main.is_none_or(|main| act.places.iter().any(|at| main.is_main(at)));
-    if line.piped(
-        |act| !act.opaque && pattern.is_match(&act.text) && holds(contains, act) && here(act),
+    line: &Line,
+    counts: impl Fn(&Act) -> bool,
+) -> Option<Match> {
+    let plain = line.first_piped(
+        |act| !act.opaque && pattern.is_match(&act.text) && counts(act),
         |act| !act.opaque && into.is_match(&act.text),
-    ) {
-        return Some(Hit::Plain);
+    );
+    if let Some(act) = plain {
+        return Some(Match::new(Hit::Plain, act));
     }
     let found = |pattern: &Regex, act: &Act| match act.opaque {
         true => in_opaque(pattern, &act.text),
         false => pattern.is_match(&act.text),
     };
-    let hidden = line.piped(
-        |act| found(pattern, act) && holds(contains, act) && here(act),
+    line.first_piped(
+        |act| found(pattern, act) && counts(act),
         |act| found(into, act),
-    ) || line.acts.iter().any(|act| {
-        act.opaque && here(act) && holds(contains, act) && pipes_in_opaque(pattern, into, &act.text)
-    });
-    hidden.then_some(Hit::Opaque)
+    )
+    .or_else(|| {
+        line.acts
+            .iter()
+            .find(|act| act.opaque && counts(act) && pipes_in_opaque(pattern, into, &act.text))
+    })
+    .map(|act| Match::new(Hit::Opaque, act))
 }
 
 /// Whether text oncebitten cannot parse names such a pipe between two `;`, `&&` or `||`.
@@ -255,41 +315,15 @@ fn pipes_in_opaque(pattern: &Regex, into: &Regex, text: &str) -> bool {
     })
 }
 
-fn command_hit(
-    pattern: &Regex,
-    contains: Option<&Regex>,
-    command: &str,
-    main: Option<&Here>,
-) -> Option<Hit> {
-    let line = shell::parse(command);
-    let in_opaque = |text: &str| in_opaque(pattern, text);
-    let (plain, opaque) = match (main, contains) {
-        (None, None) => (
-            line.commands.iter().any(|simple| pattern.is_match(simple)),
-            line.opaque.iter().any(|text| in_opaque(text)),
-        ),
-        _ => {
-            let hit = |opaque: bool| {
-                line.acts
-                    .iter()
-                    .filter(|act| act.opaque == opaque)
-                    .filter(|act| match opaque {
-                        true => in_opaque(&act.text),
-                        false => pattern.is_match(&act.text),
-                    })
-                    .filter(|act| holds(contains, act))
-                    .any(|act| {
-                        main.is_none_or(|here| act.places.iter().any(|place| here.is_main(place)))
-                    })
-            };
-            (hit(false), hit(true))
-        }
-    };
-    match (plain, opaque) {
-        (true, _) => Some(Hit::Plain),
-        (false, true) => Some(Hit::Opaque),
-        (false, false) => None,
+fn command_hit(pattern: &Regex, line: &Line, counts: impl Fn(&Act) -> bool) -> Option<Match> {
+    let mut acts = line.acts.iter();
+    let plain = acts.find(|act| !act.opaque && pattern.is_match(&act.text) && counts(act));
+    if let Some(act) = plain {
+        return Some(Match::new(Hit::Plain, act));
     }
+    let mut acts = line.acts.iter();
+    acts.find(|act| act.opaque && in_opaque(pattern, &act.text) && counts(act))
+        .map(|act| Match::new(Hit::Opaque, act))
 }
 
 /// Replays a steer rule against its fixtures: `fixtures/bad.json` must match,
@@ -429,45 +463,93 @@ pub fn decide_input<'a>(
         event,
         tool_input,
         rules.into_iter().map(|(id, steer)| (id, steer, None)),
+        None,
     )
 }
 
-/// [`decide_input`], with the main checkout for each rule limited to it.
+/// [`decide_input`], with the main checkout for each rule limited to it, and
+/// the scripts that the command line runs.
 fn decide_at<'a>(
     event: &SteerEvent,
     tool_input: &Value,
     rules: impl IntoIterator<Item = (&'a str, &'a Steer, Option<&'a Here>)>,
+    scripted: Option<&Scripted>,
 ) -> Decision {
     let mut decision = Decision::default();
+    let mut notes = Vec::new();
     for (id, steer, main) in rules {
-        let list = match effect(event, tool_input, steer, main) {
-            None => continue,
-            Some(Effect::Deny) => &mut decision.deny,
-            Some(Effect::Ask) => &mut decision.ask,
-            Some(Effect::Inform) => &mut decision.inform,
+        let Some((effect, origin)) =
+            effect(event, tool_input, (id, steer, main), scripted, &mut notes)
+        else {
+            continue;
         };
-        list.push(line(id, steer));
+        let (list, blocked) = match effect {
+            Effect::Deny => (&mut decision.deny, "blocked: "),
+            Effect::Ask => (&mut decision.ask, ""),
+            Effect::Inform => (&mut decision.inform, ""),
+        };
+        list.push(match origin {
+            None => line(id, steer),
+            Some((at, text)) => format!(
+                "oncebitten {id}: {blocked}{} runs `{}`. {}",
+                check::terminal_safe(&format!("{}:{}", at.file, at.line)),
+                quoted(&text),
+                steer.message.trim()
+            ),
+        });
     }
+    let warnings = ignores::describe(&notes);
+    decision
+        .inform
+        .extend(warnings.iter().map(|text| format!("oncebitten: {text}")));
     decision
 }
 
-/// What a rule does about `event` now; `None` for no match and for a rule
-/// that waits for the stop.
+/// A script's command as a message quotes it: on one line, cut, without secrets.
+fn quoted(text: &str) -> String {
+    let text = redact(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut short: String = text.chars().take(QUOTE_LIMIT).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    check::terminal_safe(&short)
+}
+
+/// What a rule does about `event` now, and the command of a script that made it;
+/// `None` for no match and for a rule that waits for the stop. Adds to `notes`
+/// what the ignore comments at the matching commands do.
 fn effect(
     event: &SteerEvent,
     tool_input: &Value,
-    steer: &Steer,
-    main: Option<&Here>,
-) -> Option<Effect> {
+    (id, steer, main): (&str, &Steer, Option<&Here>),
+    scripted: Option<&Scripted>,
+    notes: &mut Vec<Note>,
+) -> Option<(Effect, Option<(Origin, String)>)> {
     if steer.at == At::Stop {
         return None;
     }
-    let hit = Matcher::new(steer).ok()?.hit_at(event, tool_input, main)?;
-    match (hit, steer.on_opaque, steer.action) {
-        (Hit::Opaque, OnOpaque::Allow, _) => None,
-        (Hit::Opaque, OnOpaque::Ask, _) => Some(Effect::Ask),
-        (Hit::Opaque, OnOpaque::Deny, _) | (Hit::Plain, _, Action::Deny) => Some(Effect::Deny),
-        (Hit::Plain, _, Action::Inform) => Some(Effect::Inform),
+    let matcher = Matcher::new(steer).ok()?;
+    let line = scripted.map(|scripted| &scripted.line);
+    let mut ignored = Vec::new();
+    loop {
+        let found = matcher.find(event, tool_input, main, line, &ignored)?;
+        let effect = match (found.hit, steer.on_opaque, steer.action) {
+            (Hit::Opaque, OnOpaque::Allow, _) => return None,
+            (Hit::Opaque, OnOpaque::Ask, _) => Effect::Ask,
+            (Hit::Opaque, OnOpaque::Deny, _) | (Hit::Plain, _, Action::Deny) => Effect::Deny,
+            (Hit::Plain, _, Action::Inform) => Effect::Inform,
+        };
+        if let (Some((at, _)), Some(scripted)) = (&found.origin, scripted) {
+            let comments = scripted.comments.get(&*at.file);
+            if ignores::at(comments.map_or(&[], Vec::as_slice), id, at, notes) {
+                ignored.push(at.clone());
+                continue;
+            }
+        }
+        return Some((effect, found.origin));
     }
 }
 
@@ -650,7 +732,13 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
             eprintln!("oncebitten steer: stop reminder not held: {error:#}");
         }
     }
-    let mut decision = decide_at(&input.event, &input.input, active.iter().copied());
+    let scripted = scripted(&input.event, &active, &inputs);
+    let mut decision = decide_at(
+        &input.event,
+        &input.input,
+        active.iter().copied(),
+        scripted.as_ref(),
+    );
     // `accept` itself refuses what this review missed, so the other rules still speak.
     let approved = approval::review(host, &input, &inputs, now_millis()?, &mut decision)
         .unwrap_or_else(|error| {
@@ -666,8 +754,10 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
     if output.is_some() {
         let effects: Vec<(&str, Effect)> = active
             .iter()
-            .filter_map(|(id, steer, main)| {
-                Some((*id, effect(&input.event, &input.input, steer, *main)?))
+            .filter_map(|rule| {
+                let notes = &mut Vec::new();
+                let found = effect(&input.event, &input.input, *rule, scripted.as_ref(), notes)?;
+                Some((rule.0, found.0))
             })
             .collect();
         let fired: Vec<&str> = effects.iter().map(|(id, _)| *id).collect();
@@ -694,6 +784,35 @@ pub fn run(host: Host, payload: &str, inputs: &Inputs) -> Result<Option<String>>
         }
     }
     Ok(output)
+}
+
+/// The event's command line with the scripts it runs, when a rule judges commands.
+fn scripted(
+    event: &SteerEvent,
+    rules: &[(&str, &Steer, Option<&Here>)],
+    inputs: &Inputs,
+) -> Option<Scripted> {
+    let SteerEvent::Tool {
+        command: Some(command),
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let judged = |(_, steer, _): &(&str, &Steer, Option<&Here>)| {
+        matches!(
+            &steer.trigger,
+            Trigger::Tool {
+                command: Some(_),
+                ..
+            }
+        )
+    };
+    if !rules.iter().any(judged) {
+        return None;
+    }
+    let (line, comments) = scripts::read(command, &inputs.cwd, &inputs.vars);
+    Some(Scripted { line, comments })
 }
 
 fn hold(inputs: &Inputs, session: Option<&str>, rules: &[&str]) -> Result<()> {

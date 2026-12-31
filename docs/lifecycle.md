@@ -47,6 +47,8 @@ warning: py-utcnow is ignored in code at 2 places, so what it finds there does n
 
 **Where to write it.** Use the language's own comment: `#` in Python, `//` or `/* */` in Rust, JavaScript and TypeScript, `{/* */}` in JSX. Oncebitten reads it in the files code rules can match: Python, Rust, JavaScript, TypeScript and TSX.
 
+In a shell script, `#` ignores a steer rule at one command when the agent [runs the script](steer.md#scripts). The agent reads the warning at every such run. Above a command of several lines, put it above the first. `check` and `gate` do not read shell scripts.
+
 - After code on the same line, it covers findings that start on that line.
 - Alone on its line, it covers findings that start on the next line. Comments may stand between, so two rules take two comments, one above the other. A blank line ends it.
 - It must open the comment. After other text, such as `# noqa`, it is not read; put it on the line above. In a string, a docstring or a doc comment (`///`, `/** */`) it is only text.
@@ -58,7 +60,7 @@ warning: py-utcnow is ignored in code at 2 places, so what it finds there does n
 | gives no reason, or does not name exactly one rule | write `oncebitten-ignore <rule>: <reason>` |
 | names a rule that does not exist here | correct the name. A local rule exists on one machine only, so CI does not know it |
 | names a proposed or retired rule | remove the comment |
-| names a steer rule or a rule for every directory | remove the comment: the rule judges what the agent does. [Change the rule](#change-a-rule) |
+| names a steer rule, outside a shell script, or a rule for every directory | remove the comment: the rule judges what the agent does. [Change the rule](#change-a-rule) |
 | names a `native` rule | use that tool's own ignore comment, such as `# noqa` |
 | names a `diff` rule | [add an exception](#exceptions): the rule judges which files change together |
 

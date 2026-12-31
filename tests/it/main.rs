@@ -105,6 +105,7 @@ mod steer_checkout;
 mod steer_gate;
 mod steer_hook;
 mod steer_input;
+mod steer_scripts;
 mod steer_shell;
 mod store;
 mod store_commands;

@@ -16,6 +16,7 @@ use crate::engine::{astgrep, Finding, Outcome};
 use crate::registry::{Resolved, EVERYWHERE_PREFIX};
 use crate::rule::{is_kebab_case, Check, Status};
 use crate::rules;
+use crate::shell::Origin;
 
 pub const MARKER: &str = "oncebitten-ignore";
 const FORM: &str = "write `oncebitten-ignore <rule>: <reason>`";
@@ -220,7 +221,7 @@ pub fn read(rel: &str, source: &str) -> Vec<Comment> {
         return Vec::new();
     };
     let grep = lang.ast_grep(source);
-    let spans: Vec<Range<usize>> = grep
+    let spans = grep
         .root()
         .dfs()
         .filter(|node| COMMENT_KINDS.contains(&node.kind().as_ref()))
@@ -229,6 +230,11 @@ pub fn read(rel: &str, source: &str) -> Vec<Comment> {
             span.start..span.start + source[span].trim_end().len()
         })
         .collect();
+    among(source, spans)
+}
+
+/// The ignore comments among the comments of `source`, given as byte ranges.
+pub(crate) fn among(source: &str, spans: Vec<Range<usize>>) -> Vec<Comment> {
     let line_of = |offset: usize| source[..offset].matches('\n').count() + 1;
     let mut code = source.as_bytes().to_vec();
     let mut commented = BTreeSet::new();
@@ -295,10 +301,44 @@ pub fn read_files(repo: &Path, paths: &[String]) -> Comments {
 pub fn covered(comments: &[Comment], id: &str, line: usize) -> bool {
     comments.iter().any(|comment| {
         comment.covers.contains(&line)
-            && comment.written.as_ref().is_ok_and(|(name, _)| {
-                name == id || id.strip_prefix(LOCAL_PREFIX) == Some(name.as_str())
-            })
+            && comment
+                .written
+                .as_ref()
+                .is_ok_and(|(name, _)| names(name, id))
     })
+}
+
+fn names(name: &str, id: &str) -> bool {
+    name == id || id.strip_prefix(LOCAL_PREFIX) == Some(name)
+}
+
+/// Whether one of `comments`, those of the script at `at`, ignores the rule `id`
+/// for the command there. Adds what it says, or why one there does not count.
+pub(crate) fn at(comments: &[Comment], id: &str, at: &Origin, notes: &mut Vec<Note>) -> bool {
+    let mut held = false;
+    for comment in comments.iter().filter(|c| c.covers.contains(&at.line)) {
+        let about = match &comment.written {
+            Ok((name, reason)) if names(name, id) => {
+                held = true;
+                About::Ignored {
+                    rule: id.to_owned(),
+                    reason: reason.clone(),
+                    findings: 1,
+                }
+            }
+            Ok(_) => continue,
+            Err(why) => About::Refused(why.clone()),
+        };
+        let note = Note {
+            path: at.file.to_string(),
+            line: comment.line,
+            about,
+        };
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    held
 }
 
 /// What a comment that starts with the marker says; `None` for any other, doc comments included.
