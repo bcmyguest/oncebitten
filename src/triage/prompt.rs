@@ -118,6 +118,10 @@ bad {\"event\": \"tool\", \"tool\": \"Bash\", \"command\": \"git push --force or
 fixed {\"event\": \"tool\", \"tool\": \"Bash\", \"command\": \"git push origin main\"}. \
 oncebitten replaces bad with the cluster's latest recorded command and the corpus with the repo's \
 other successful commands. \
+Leave trigger null when the program with its subcommand is the mistake, however it is run: oncebitten then builds \
+the trigger from the parsed command, and flags, arguments and paths after it are covered; \
+never write a regex that lists the forms of one subcommand, such as ^git\\s+stash(\\s+push)?$. \
+Write a trigger only for a mistake that null cannot say. \
 trigger, on a command steer: {command, contains, piped_into}, Rust regexes. oncebitten splits a command line \
 into simple commands and strips a leading cd, sudo and env, so command is a regex on one simple command: \
 anchor it with ^ on the program and its subcommand, such as ^git\\s+commit\\b. \

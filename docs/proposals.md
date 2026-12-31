@@ -75,9 +75,9 @@ not active yet; to turn it on (an agent shows it to the user first):
 A rule against `pip install` that lets `pip3 install` through stops little, so from 0.11.0 `draft command` also blocks the forms it knows to do the same. It prints each form it tried, so you see what the rule stops before you say yes:
 
 ```text
+blocks `pip install` however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path
 tested: blocks your bad example, lets your fixed example through
 also tried, blocked:
-  the same after sudo, env, cd … &&, bash -c, a path
   pip3 install requests
   python -m pip install requests
   python3 -m pip install requests
@@ -86,12 +86,13 @@ also tried, NOT blocked:
 to block only the form you typed, draft it again with --exact
 ```
 
+- The first sentence appears in the draft, in `proposals show` and in the question that asks for your yes, and only when oncebitten ran the rule on each way it names. With `--remind` it says "finds". A rule about a pipe or about text inside the command has no such sentence.
 - The rule never blocks the fixed example, a `--clean` example or another tool. When one of those is itself such a form, the rule keeps to what you typed and lists the rest as NOT blocked.
 - A form that does more or less than `--bad` is listed and not blocked, such as `git push --mirror` for `git push --force`, or `git clean -fd` for `git clean -fdx`.
 - A `--regex` is used as written. The output then lists the forms it misses and prints the `--wider` command that adds them.
 - Rules drafted [in the background](#steer-drafts) follow the same table, and `oncebitten proposals show <id>` lists the forms of a waiting one. Rules you already have do not change.
 
-A table holds the commands whose forms oncebitten knows. It is no general reader of shell flags:
+A table holds the commands with a true alias: another name or flag for the same action. A command outside it is tried in its [general shapes](#commands-outside-the-table) instead:
 
 | Command | Forms it tries |
 |---|---|
@@ -111,11 +112,23 @@ A table holds the commands whose forms oncebitten knows. It is no general reader
 
 `git push --force-with-lease` stays allowed on purpose, because it refuses to overwrite commits you have not fetched; the output says so. The table does not know abbreviated long flags (`git push --forc`), git aliases, or every other way to the same end; it lists the ones it knows, such as `find build -delete`, under NOT blocked. When the rule also blocks a look-alike, such as `git checkout main` for a rule against `git checkout .`, the output names it. Only `--exact` and a `--regex` of your own do that.
 
-For a command that is not in the table, the examples and the sentence say how much the rule blocks. Behind a runner (`uv run`, `poetry run`, `pnpm exec`, `bundle exec`, `npm run`, `npx`, `python -m`, `make`) the rule holds the program or script it starts, so a rule about `uv run pytest` lets `uv run mypy` through. The value of a runner's option is not the program: `bundle exec --gemfile x rake` is about `rake`, and `mise exec node@20 -- node` about the word after `--`. When oncebitten does not know whether an option takes a value, the draft says which word it took and how to say another. "Never run bare pytest" forbids the program as such, so the rule for `pytest -q` also blocks `pytest`. "Never use `systemctl --user restart X`" blocks `systemctl --user restart` of any unit and lets `systemctl --user show` through. A word the sentence names must be there: "Never delete the prod namespace" with `kubectl delete ns prod` lets `kubectl delete ns dev` through. The output lists nearby commands it tried (`other` stands for any word), says that it tried no other spelling, and says how far the rule reaches:
+### Commands outside the table
+
+For a command that is not in the table, the examples and the sentence say how much the rule blocks. Behind a runner (`uv run`, `poetry run`, `pnpm exec`, `bundle exec`, `npm run`, `npx`, `python -m`, `make`) the rule holds the program or script it starts, so a rule about `uv run pytest` lets `uv run mypy` through. The value of a runner's option is not the program: `bundle exec --gemfile x rake` is about `rake`, and `mise exec node@20 -- node` about the word after `--`. When oncebitten does not know whether an option takes a value, the draft says which word it took and how to say another. "Never run bare pytest" forbids the program as such, so the rule for `pytest -q` also blocks `pytest`. "Never use `systemctl --user restart X`" blocks `systemctl --user restart` of any unit and lets `systemctl --user show` through. A word the sentence names must be there: "Never delete the prod namespace" with `kubectl delete ns prod` lets `kubectl delete ns dev` through. The output lists nearby commands it tried (`other` stands for any word) and the shapes a line can give any command: a short flag, a long flag, a quoted argument and a path after `--`. These come from the parsed command, so no command needs a row in the table. They are syntax: `git stash -x` shows that the rule does not mind a flag, not what the flag does. For `git stash` the output says:
 
 ```text
-it blocks every `kubectl delete`, whatever follows; if one of them must stay allowed, draft it again with that command: --clean 'kubectl delete ...'
+blocks `git stash` however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path
+tested: blocks your bad example, lets your fixed example through
+also tried, blocked:
+  git stash other
+  git stash, followed by `-x`, `--long`, `'two words'` or `-- a/path`
+also tried, NOT blocked:
+  git other
+not tried: other spellings of `git stash`, because oncebitten knows its syntax, not its meaning; one that must be blocked too needs a rule of its own
+it blocks every `git stash`, whatever follows; if one of them must stay allowed, draft it again with that command: --clean 'git stash ...'
 ```
+
+So this rule stops `git stash list` too. With `--clean 'git stash list'` it keeps to the bare `git stash`, and the shapes move under NOT blocked. A regex of your own that lists some forms shows there which shapes it misses.
 
 When nothing tells the bad example from an allowed one, `draft` asks for another example.
 
@@ -147,7 +160,7 @@ also tried, NOT blocked:
   npm test > out.txt
   npm test > >(tail -5)
   npm other | tail -5
-not tried: other spellings of `npm test`, short and long flags included, because oncebitten does not know this command; one that must be blocked too needs a rule of its own
+not tried: other spellings of `npm test`, because oncebitten knows its syntax, not its meaning; one that must be blocked too needs a rule of its own
 to block only the form you typed, draft it again with --exact
 not active yet; to turn it on (an agent shows it to the user first):
   oncebitten proposals accept a5213d2b44df --deny

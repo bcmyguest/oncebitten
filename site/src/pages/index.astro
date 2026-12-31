@@ -1,5 +1,5 @@
 ---
-// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of a build for oncebitten 0.11.0, the code rule from 0.12.1; … marks a cut.
+// Product page. The docs live under /docs/ (Starlight). Every quoted line comes from recorded runs of a build for oncebitten 0.11.0, the code rule from 0.12.1, the draft of the command rule from the build after 0.15.0; … marks a cut.
 import '@fontsource/dm-sans/latin-400.css';
 import '@fontsource/dm-sans/latin-600.css';
 import '@fontsource/dm-sans/latin-700.css';
@@ -111,15 +111,16 @@ const sources = [
             <pre><code><b>never-use-git-push-force</b>: …
 effect: blocks the agent's command
 …
+blocks `git push --force` however the line runs it: behind `&amp;&amp;`, `sudo`, `env`, `bash -c` or a path
+…
 also tried, blocked:
-  the same after sudo, env, cd … &amp;&amp;, bash -c, a path
   git push -f origin main
 …
   git push origin +main
 …
 
 $ oncebitten proposals accept \
-    9c1c833b039b</code></pre>
+    0e93f022553c</code></pre>
           </li>
           <li>
             <h2>The agent tries it again</h2>

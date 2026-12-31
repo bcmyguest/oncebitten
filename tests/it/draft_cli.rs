@@ -76,8 +76,8 @@ fn a_sentence_becomes_a_command_rule_that_blocks_after_a_yes() {
         "npm install left-pad",
         "pnpm add left-pad",
         "tested: blocks your bad example, lets your fixed example through",
-        "the same after sudo, env, cd … &&, bash -c, a path",
-        "a path\n  npm i left-pad\n  npm add left-pad\n",
+        "however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path",
+        "also tried, blocked:\n  npm i left-pad\n  npm add left-pad\n",
         "NOT blocked:\n  yarn add left-pad  (another tool",
         "to block only the form you typed, draft it again with --exact",
         "not active yet",
@@ -1014,7 +1014,7 @@ fn a_waiting_proposal_shows_which_forms_it_blocks() {
     let id = proposal(&repo.run(&COMMAND, &[]));
     let shown = stdout(&repo.run(&["proposals", "show", &id], &[]));
     for part in [
-        "a path\n  npm i left-pad\n",
+        "also tried, blocked:\n  npm i left-pad\n",
         "NOT blocked:\n  yarn add left-pad",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");
@@ -1682,4 +1682,127 @@ fn a_draft_can_name_the_text_that_makes_a_command_a_mistake() {
         &["git commit -F - <<'EOF'\nx\nCo-Authored-By: B\nEOF"],
         &["git commit -m x", "git log --grep Co-Authored-By:"],
     );
+}
+
+/// The sentence that says how far a rule about `command` reaches.
+fn however(command: &str) -> String {
+    format!(
+        "blocks `{command}` however the line runs it: behind `&&`, `sudo`, `env`, `bash -c` or a path"
+    )
+}
+
+#[test]
+fn a_draft_the_proposal_and_the_question_lead_with_one_plain_sentence() {
+    for (bad, fixed, command) in [
+        ("git stash", "git worktree add ../x", "git stash"),
+        (
+            "git push --force origin main",
+            "git push origin main",
+            "git push --force",
+        ),
+        ("npm install left-pad", "pnpm add left-pad", "npm install"),
+        ("npm run deploy prod", "npm run build", "npm run deploy"),
+    ] {
+        let repo = Repo::new();
+        let drafted = repo.run(&pipe("Never do that", bad, fixed), &[]);
+        assert_eq!(code(&drafted), 0, "{}", both(&drafted));
+        let id = proposal(&drafted);
+        let shown = stdout(&repo.run(&["proposals", "show", &id], &[]));
+        let accept = format!("oncebitten proposals accept {id} --deny");
+        let input = json!({"tool_name": "Bash", "tool_input": {"command": accept}});
+        let question = hook(&repo, "PreToolUse", input);
+        let question = &question["hookSpecificOutput"]["permissionDecisionReason"];
+        let question = question.as_str().unwrap();
+        for text in [&stdout(&drafted), &shown, question] {
+            assert_eq!(text.matches(&however(command)).count(), 1, "{bad}: {text}");
+        }
+        for text in [&stdout(&drafted), &shown] {
+            assert!(!text.contains("the same after"), "{text}");
+            let (before, _) = text.split_once("also tried").unwrap();
+            assert!(before.contains(&however(command)), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_draft_whose_plain_form_gets_through_says_no_however() {
+    let repo = Repo::new();
+    let mut args = pipe("Never do that", "sudo git stash", "git stash list");
+    args.extend(["--regex", r"^sudo\s+git\s+stash"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    assert!(!shown.contains("however the line runs it"), "{shown}");
+    assert!(shown.contains("  the same after sudo, env, "), "{shown}");
+}
+
+#[test]
+fn a_rule_that_only_reminds_is_not_said_to_block() {
+    let repo = Repo::new();
+    let id = proposal(&repo.run(&COMMAND, &[]));
+    let accept = format!("oncebitten proposals accept {id} --remind");
+    let input = json!({"tool_name": "Bash", "tool_input": {"command": accept}});
+    let question = hook(&repo, "PreToolUse", input).to_string();
+    assert!(
+        question.contains("finds `npm install` however the line runs it"),
+        "{question}"
+    );
+    assert!(!question.contains("blocks `npm install`"), "{question}");
+}
+
+#[test]
+fn a_draft_that_stops_the_bare_command_says_so() {
+    let repo = Repo::new();
+    let mut args = pipe("Never stash", "git stash", "git worktree add ../x");
+    args.extend(["--clean", "git stash list"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    let sentence = "blocks `git stash` with nothing after it, however the line runs it: behind";
+    assert!(shown.contains(sentence), "{shown}");
+}
+
+const SHAPES: [&str; 4] = ["-x", "--long", "'two words'", "-- a/path"];
+
+#[test]
+fn a_command_without_a_table_is_tried_in_every_shape() {
+    for (bad, subject) in [
+        ("git stash", "git stash"),
+        ("frobnicate widget one", "frobnicate widget"),
+        (
+            "terraform apply -auto-approve",
+            "terraform apply -auto-approve",
+        ),
+        ("make", "make"),
+    ] {
+        let drafted = shown("Never do that", bad, "echo hi");
+        let (blocked, _) = nearby(&drafted);
+        let line = format!("{subject}, followed by `-x`, `--long`, `'two words'` or `-- a/path`");
+        assert!(blocked.contains(&line.as_str()), "{bad}: {drafted}");
+        let limit = "because oncebitten knows its syntax, not its meaning";
+        assert!(drafted.contains(limit), "{drafted}");
+    }
+}
+
+#[test]
+fn a_regex_that_lists_the_forms_of_a_command_shows_the_shapes_it_misses() {
+    let repo = Repo::new();
+    let mut args = pipe("Never stash", "git stash", "git worktree add ../x");
+    args.extend(["--regex", r"^git\s+stash(\s+(push|save|-\S+))*$"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    let (blocked, missed) = nearby(&shown);
+    for (shape, found) in SHAPES.iter().zip([true, true, false, false]) {
+        let form = format!("git stash {shape}");
+        assert_eq!(blocked.contains(&form.as_str()), found, "{form}: {shown}");
+        assert_eq!(missed.contains(&form.as_str()), !found, "{form}: {shown}");
+    }
+}
+
+#[test]
+fn a_rule_for_a_bare_command_says_that_it_blocks_what_follows_too() {
+    let drafted = shown("Never stash", "git stash", "git worktree add ../x");
+    let line = "it blocks every `git stash`, whatever follows; if one of them must stay allowed";
+    assert!(drafted.contains(line), "{drafted}");
+}
+
+#[test]
+fn a_command_with_a_table_is_tried_on_its_table_alone() {
+    let drafted = shown("Never do that", "npm install left-pad", "pnpm add left-pad");
+    assert!(!drafted.contains("two words"), "{drafted}");
 }

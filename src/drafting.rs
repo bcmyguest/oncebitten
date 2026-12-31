@@ -24,7 +24,7 @@ use crate::proof::Replayed;
 use crate::proposals::{self, ProposalRow, Recorded, State};
 use crate::replay::openshell::CORPUS_IN_SANDBOX;
 use crate::replay::{host, CheckKind, Verdict, CORPUS_DIR};
-use crate::rule::{self, Check, Mode, Rule, Trigger};
+use crate::rule::{self, Check, Effect, Mode, Rule, Trigger};
 use crate::rules::Home;
 use crate::signal::{is_relayed, typed_words, SUGGESTION};
 use crate::spellings::{self, Drafted, Tried};
@@ -229,6 +229,39 @@ pub fn tested_in(dir: &Path) -> String {
     )
 }
 
+/// One sentence on how far the command rule `rule` reaches, when the forms behind it were
+/// found. A rule that does not block finds.
+pub fn plainly(rule: &Rule, bad: &str, effect: Effect) -> Option<String> {
+    let regex = command_regex(rule)?;
+    if contains_of(rule).is_some() || pipe_of(rule).is_some() {
+        return None;
+    }
+    let bad = named::without_sudo(&rule.description, after_cd(bad.trim()), &[]);
+    let subject = named::subject(bad, regex)?;
+    let however = spellings::however(regex, &subject, bad)?;
+    let verb = match effect {
+        Effect::Blocks => "blocks",
+        _ => "finds",
+    };
+    Some(format!("{verb} {however}"))
+}
+
+/// `plainly` for the rule in `dir`, from its bad example.
+pub fn plainly_in(dir: &Path, rule: &Rule, effect: Effect) -> Option<String> {
+    plainly(rule, &example_command(dir, "bad")?, effect)
+}
+
+fn example_command(dir: &Path, stem: &str) -> Option<String> {
+    command_in(&rule::fixture(dir, stem).ok()?)
+}
+
+fn command_in(path: &Path) -> Option<String> {
+    match steer::read_event(path).ok()? {
+        SteerEvent::Tool { command, .. } => command,
+        SteerEvent::Prompt { .. } => None,
+    }
+}
+
 /// What a drafted command rule does with other spellings of its bad example,
 /// and the command that drafts the rule with other ones.
 pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
@@ -252,8 +285,18 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     let nearby = nearby
         .into_iter()
         .filter(|text| !forms.blocked.contains(text) && !forms.missed.contains(text));
-    let (blocked, spared): (Vec<_>, Vec<_>) = nearby.partition(|text| spellings::hits(regex, text));
+    let (blocked, mut spared): (Vec<_>, Vec<_>) =
+        nearby.partition(|text| spellings::hits(regex, text));
     forms.blocked.extend(blocked);
+    let subject = named::subject(asked.bad, regex).filter(|_| !forms.known);
+    if let Some(subject) = subject {
+        let (blocked, missed) = shapes(&subject, regex);
+        forms.blocked.extend(blocked);
+        spared.extend(missed);
+    }
+    if plainly(rule, &request.bad, rule.effect()).is_some() {
+        forms.blocked_after.clear();
+    }
     let mut lines = report(&forms, &spared, request);
     if !asked.written {
         lines.extend(unsure(asked.bad));
@@ -282,11 +325,7 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
 /// `tried` for the waiting command rule in `dir`, whoever drafted it. The draft it
 /// offers covers the same place and replaces the same rule.
 pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<String> {
-    let command = |path: &Path| match steer::read_event(path).ok()? {
-        SteerEvent::Tool { command, .. } => command,
-        SteerEvent::Prompt { .. } => None,
-    };
-    let example = |stem: &str| command(&rule::fixture(dir, stem).ok()?);
+    let example = |stem: &str| example_command(dir, stem);
     let Ok(rule) = rule::load_rule(dir) else {
         return Vec::new();
     };
@@ -296,7 +335,7 @@ pub fn tried_in(dir: &Path, everywhere: bool, replaces: Option<String>) -> Vec<S
         return Vec::new();
     };
     let clean = steer::corpus(&dir.join(CORPUS_DIR)).unwrap_or_default();
-    let clean: Vec<String> = clean.iter().filter_map(|path| command(path)).collect();
+    let clean: Vec<String> = clean.iter().filter_map(|path| command_in(path)).collect();
     let allowed: Vec<&str> = std::iter::once(&fixed)
         .chain(&clean)
         .map(String::as_str)
@@ -460,10 +499,31 @@ fn pipe_for(request: &Request, exact: bool) -> Option<Pipe> {
     })
 }
 
+/// The shapes of `subject` that `regex` finds, in one line when it finds them all, and the others.
+fn shapes(subject: &str, regex: &str) -> (Vec<String>, Vec<String>) {
+    let shapes = named::shapes(subject);
+    let added: Vec<String> = shapes
+        .iter()
+        .map(|(added, _)| format!("`{added}`"))
+        .collect();
+    let lines = shapes.into_iter().map(|(_, line)| line);
+    let (blocked, missed): (Vec<_>, Vec<_>) = lines.partition(|line| spellings::hits(regex, line));
+    match (&added[..], missed.is_empty()) {
+        ([start @ .., last], true) => (
+            vec![format!(
+                "{subject}, followed by {} or {last}",
+                start.join(", ")
+            )],
+            missed,
+        ),
+        _ => (blocked, missed),
+    }
+}
+
 fn unknown(command: &str) -> String {
     format!(
-        "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
-         does not know this command; one that must be blocked too needs a rule of its own",
+        "not tried: other spellings of `{}`, because oncebitten knows its syntax, not \
+         its meaning; one that must be blocked too needs a rule of its own",
         named::shown(command)
     )
 }

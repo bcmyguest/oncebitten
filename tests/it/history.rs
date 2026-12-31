@@ -9,6 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use oncebitten::steer::SteerEvent;
+use oncebitten::store::Store;
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::support::{both, code, stdout, Repo};
@@ -266,6 +268,29 @@ fn a_dry_run_counts_what_it_found_and_stores_nothing() {
     }
     assert!(!said.contains("git stash"), "only counts: {said}");
     assert!(!past.store().exists());
+}
+
+#[test]
+fn a_dry_run_reads_an_older_store_and_leaves_it_as_it_is() {
+    let past = Past::new();
+    let project = past.repo.project();
+    past.write(&Session::new("s1", &project, 3).corrected(STASH, CORRECTION));
+    drop(Store::open(&past.store()).unwrap());
+    let old = Connection::open(past.store()).unwrap();
+    old.execute_batch(
+        "DROP TABLE worktrees; PRAGMA journal_mode = DELETE; PRAGMA user_version = 3;",
+    )
+    .unwrap();
+    drop(old);
+    let before = fs::read(past.store()).unwrap();
+
+    let said = past.learn(&["--dry-run"]);
+    assert!(said.contains("1 correction"), "{said}");
+    assert!(said.contains("dry run: nothing stored"), "{said}");
+    assert!(
+        before == fs::read(past.store()).unwrap(),
+        "the store changed"
+    );
 }
 
 #[test]
@@ -717,5 +742,231 @@ mod asked {
         past.learn(&["--yes", "--all"]);
         past.drafted(1);
         assert!(!past.stdin(1).contains("several projects"));
+    }
+}
+
+mod deleted {
+    use super::*;
+
+    const HEAD: &str = "Preparing worktree (new branch 'wip')\nHEAD is now at 1a2b3c4 first";
+    const COUNTED: &str = "1 of them ran in a git worktree since deleted";
+    const LEFT_OUT: &str = "1 session whose folder no longer exists";
+
+    fn with_a_commit() -> Past {
+        let past = Past::new();
+        past.repo.write("a.txt", "a");
+        past.repo.write("sub/b.txt", "b");
+        past.repo.commit_all("first");
+        past
+    }
+
+    fn tree(past: &Past) -> PathBuf {
+        past.repo.root.path().join("tree")
+    }
+
+    /// A session in `cwd` that ran `command` four days ago and got `output`.
+    fn asked(past: &Past, id: &str, cwd: &Path, command: &str, output: &str) {
+        let call = format!("add-{id}");
+        let session = Session::new(id, cwd, 4)
+            .typed("start a branch")
+            .called(&call, command)
+            .answered(&call, false, output, json!({}));
+        past.write(&session);
+    }
+
+    /// A session with a correction in a folder that is gone, on `branch`.
+    fn worked(past: &Past, cwd: &Path, branch: &str, days_ago: i64) {
+        let mut session = Session::new("gone", cwd, days_ago).corrected(STASH, CORRECTION);
+        for line in &mut session.lines {
+            line["gitBranch"] = json!(branch);
+        }
+        past.write(&session);
+    }
+
+    fn add(path: &Path) -> String {
+        format!("git worktree add -b wip '{}' | tail -1", path.display())
+    }
+
+    fn all(past: &Past) -> String {
+        past.learn(&["--dry-run", "--all"])
+    }
+
+    fn read_with_its_repository(past: &Past) {
+        for said in [all(past), past.learn(&["--dry-run"])] {
+            assert!(said.contains(COUNTED), "{said}");
+            assert!(said.contains("project: 1 correction"), "{said}");
+            assert!(!said.contains("no longer exist"), "{said}");
+        }
+    }
+
+    fn left_out(past: &Past) {
+        let said = all(past);
+        assert!(said.contains(LEFT_OUT), "{said}");
+        assert!(!said.contains("since deleted"), "{said}");
+        assert!(!said.contains("1 correction"), "{said}");
+        let said = past.learn(&["--dry-run"]);
+        assert!(!said.contains("1 correction"), "{said}");
+    }
+
+    #[test]
+    fn the_command_that_made_the_worktree_proves_its_repository() {
+        let past = with_a_commit();
+        asked(&past, "s1", &past.repo.project(), &add(&tree(&past)), HEAD);
+        worked(&past, &tree(&past), "other", 3);
+        read_with_its_repository(&past);
+    }
+
+    #[test]
+    fn a_relative_path_and_a_subfolder_count_too() {
+        let past = with_a_commit();
+        let command = "cd sub && git -C .. worktree add -b wip ../tree";
+        asked(&past, "s1", &past.repo.project(), command, HEAD);
+        worked(&past, &tree(&past).join("sub"), "other", 3);
+        read_with_its_repository(&past);
+    }
+
+    #[test]
+    fn a_subagent_may_have_made_the_worktree() {
+        let past = with_a_commit();
+        let agents = past.claude().join("projects/folder/s1/subagents");
+        fs::create_dir_all(&agents).unwrap();
+        let session = Session::new("s1", &past.repo.project(), 4)
+            .called("c", &add(&tree(&past)))
+            .answered("c", false, HEAD, json!({}));
+        fs::write(agents.join("agent-1.jsonl"), session.text()).unwrap();
+        worked(&past, &tree(&past), "other", 3);
+        read_with_its_repository(&past);
+    }
+
+    #[test]
+    fn a_hidden_answer_needs_the_branch_the_command_made() {
+        let past = with_a_commit();
+        asked(
+            &past,
+            "s1",
+            &past.repo.project(),
+            &add(&tree(&past)),
+            "done",
+        );
+        worked(&past, &tree(&past), "wip", 3);
+        read_with_its_repository(&past);
+        worked(&past, &tree(&past), "other", 3);
+        left_out(&past);
+    }
+
+    #[test]
+    fn a_worktree_git_still_lists_proves_its_repository() {
+        let past = with_a_commit();
+        let tree = tree(&past);
+        past.repo
+            .git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+        fs::remove_dir_all(&tree).unwrap();
+        past.write(&Session::new("s1", &past.repo.project(), 4).typed("hello"));
+        worked(&past, &tree, "tree", 3);
+        read_with_its_repository(&past);
+    }
+
+    #[test]
+    fn a_worktree_capture_saw_proves_its_repository() {
+        let past = with_a_commit();
+        let tree = tree(&past);
+        let path = tree.to_str().unwrap();
+        past.repo.git(&["worktree", "add", "-q", path]);
+        past.capture(&json!({
+            "session_id": "live", "cwd": tree,
+            "hook_event_name": "UserPromptSubmit", "prompt": "hello",
+        }));
+        past.repo.git(&["worktree", "remove", path]);
+        worked(&past, &tree, "tree", 3);
+        read_with_its_repository(&past);
+    }
+
+    #[test]
+    fn a_name_or_a_failed_or_later_command_proves_nothing() {
+        let past = with_a_commit();
+        let project = past.repo.project();
+        let tree = tree(&past);
+        worked(&past, &tree, "wip", 3);
+        left_out(&past);
+        let elsewhere = past.repo.root.path().join("else/tree");
+        asked(&past, "s1", &project, &add(&elsewhere), HEAD);
+        left_out(&past);
+        let fatal = "Preparing worktree (new branch 'wip')\nfatal: it already exists";
+        asked(&past, "s1", &project, &add(&tree), fatal);
+        left_out(&past);
+        let reset = format!("{}; git reset --hard", add(&tree));
+        asked(
+            &past,
+            "s1",
+            &project,
+            &reset,
+            "HEAD is now at 1a2b3c4 first",
+        );
+        worked(&past, &tree, "other", 3);
+        left_out(&past);
+        asked(&past, "s1", &project, &add(&tree), HEAD);
+        worked(&past, &tree, "wip", 9);
+        left_out(&past);
+    }
+
+    #[test]
+    fn a_folder_two_repositories_fit_is_left_out() {
+        let past = with_a_commit();
+        let tree = tree(&past);
+        worked(&past, &tree, "wip", 3);
+        asked(&past, "s1", &past.repo.project(), &add(&tree), HEAD);
+        read_with_its_repository(&past);
+        asked(&past, "s2", &past.other("second"), &add(&tree), HEAD);
+        left_out(&past);
+        let clone = format!(
+            "git clone -q https://example.com/x.git '{}'",
+            tree.display()
+        );
+        asked(&past, "s2", &past.repo.project(), &clone, "");
+        left_out(&past);
+    }
+
+    #[test]
+    fn a_repository_inside_the_worktree_is_not_its_repository() {
+        let past = with_a_commit();
+        past.other("project/nested");
+        asked(&past, "s1", &past.repo.project(), &add(&tree(&past)), HEAD);
+        for inside in ["nested", "unknown"] {
+            worked(&past, &tree(&past).join(inside), "wip", 3);
+            left_out(&past);
+        }
+    }
+
+    #[test]
+    fn a_shell_that_moved_before_the_command_proves_nothing() {
+        let past = with_a_commit();
+        let second = past.other("second");
+        let mut session = Session::new("s1", &past.repo.project(), 4)
+            .called("c1", "cd ../second")
+            .called("c2", "git worktree add -b wip ../tree")
+            .answered("c1", false, "", json!({}))
+            .answered("c2", false, HEAD, json!({}));
+        for line in &mut session.lines[2..] {
+            line["cwd"] = json!(second);
+        }
+        past.write(&session);
+        worked(&past, &tree(&past), "wip", 3);
+        left_out(&past);
+    }
+
+    #[test]
+    fn a_yes_drafts_in_the_repository_and_keeps_which_one_it_was() {
+        let past = with_a_commit();
+        let tree = tree(&past);
+        asked(&past, "s1", &past.repo.project(), &add(&tree), HEAD);
+        worked(&past, &tree, "wip", 3);
+        past.learn(&["--yes"]);
+        past.drafted(1);
+        assert!(past.stdin(1).contains(CORRECTION), "{}", past.stdin(1));
+        let repos = past.rows("SELECT DISTINCT repo FROM events WHERE session_id = 'gone'");
+        assert_eq!(repos, [tree.display().to_string()]);
+        let known = past.rows("SELECT main FROM worktrees");
+        let project = fs::canonicalize(past.repo.project()).unwrap();
+        assert_eq!(known, [project.to_string_lossy()]);
     }
 }

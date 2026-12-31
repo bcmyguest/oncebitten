@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use rusqlite::backup::Backup;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -558,6 +559,16 @@ impl Store {
             .with_context(|| format!("cannot open {}", path.display()))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Store { conn })
+    }
+
+    /// A copy in memory of the store at `path`, migrated there: the file keeps its schema.
+    pub fn open_copy(path: &Path) -> Result<Self> {
+        let source = Self::open_read_only(path)?.conn;
+        let mut conn = Connection::open_in_memory()?;
+        Backup::new(&source, &mut conn)?
+            .run_to_completion(i32::MAX, Duration::from_millis(10), None)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        Self::setup(conn, BUSY_TIMEOUT)
     }
 
     /// Whether this store is from a version that learned without asking.

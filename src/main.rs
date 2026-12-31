@@ -2431,6 +2431,11 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
     }
     if let (State::Waiting, Some(dir)) = (row.state, row.dir.as_deref().filter(|dir| dir.is_dir()))
     {
+        let plain = rule::load_rule(dir).ok();
+        let plain = plain.and_then(|rule| drafting::plainly_in(dir, &rule, rule.effect()));
+        if let Some(plain) = plain {
+            println!("{plain}");
+        }
         if row.proven {
             println!("{}", drafting::tested_in(dir));
         }
@@ -4080,9 +4085,10 @@ fn learn_history(
         );
     }
     let path = store::events_db_path_for(&inputs.vars, Platform::current())?;
-    let known = match path.is_file() {
-        true => Store::open(&path)?,
-        false => Store::open_in_memory()?,
+    let known = match (path.is_file(), dry_run) {
+        (false, _) => Store::open_in_memory()?,
+        (true, true) => Store::open_copy(&path)?,
+        (true, false) => Store::open(&path)?,
     };
     let person = approval::no_person(inputs, std::io::stdin().is_terminal()).is_none();
     eprintln!("reading past sessions...");

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::baseline::{self, Baseline};
 use crate::checker;
 use crate::config::{self, Inputs, Platform};
+use crate::drafting;
 use crate::engine::astgrep::Scanner;
 use crate::exceptions::{self, Exception};
 use crate::gate;
@@ -685,16 +686,19 @@ pub fn no_person(inputs: &Inputs, terminal: bool) -> Option<String> {
     }
 }
 
-/// What `rule` does once a person accepts it with `wish`; it starts with the `Effect` word.
-pub fn effect_text(rule: &Rule, wish: Wish) -> &'static str {
+fn effect_of(rule: &Rule, wish: Wish) -> Effect {
     let steer = matches!(rule.check, Check::Steer(_));
-    let effect = match wish {
+    match wish {
         Wish::AsDrafted => rule.effect(),
         Wish::Block => Effect::Blocks,
         Wish::Remind if steer => Effect::Reminds,
         Wish::Remind => Effect::Warns,
-    };
-    match (&rule.check, effect) {
+    }
+}
+
+/// What `rule` does once a person accepts it with `wish`; it starts with the `Effect` word.
+pub fn effect_text(rule: &Rule, wish: Wish) -> &'static str {
+    match (&rule.check, effect_of(rule, wish)) {
         (Check::Steer(_), Effect::Blocks) => "blocks the agent's command",
         (Check::Steer(_), _) => "reminds the agent, blocks nothing",
         (_, Effect::Warns) => "warns about new hits in the agent and at git push, blocks nothing",
@@ -717,11 +721,15 @@ pub fn preview(
         .context("the proposal names no rule directory")?;
     let rule = rule::load_rule(dir)?;
     let effect = effect_text(&rule, wish);
+    let mut looks = looks_for(&rule)?;
+    if let Some(plain) = drafting::plainly_in(dir, &rule, effect_of(&rule, wish)) {
+        looks = format!("{plain}\n{looks}");
+    }
     let mut lines = vec![
         format!("{}: {}", rule.id, one_line(&rule.description)),
         format!("effect: {effect}"),
         reach(inputs, row, &rule).unwrap_or_else(|| format!("applies: in {}", row.repo)),
-        looks_for(&rule)?,
+        looks,
         format!("bad:\n{}", example(dir, "bad")?),
         format!("fixed:\n{}", example(dir, "fixed")?),
     ];

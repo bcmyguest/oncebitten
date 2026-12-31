@@ -7,6 +7,8 @@ use crate::named;
 use crate::shell;
 use crate::triage::draft::{before_tool, command_head};
 
+/// The label of a command run by its whole path.
+const A_PATH: &str = "a path";
 /// Program options that take the next word as their value, per program.
 const VALUE_OPTIONS: &[(&str, &str)] = &[
     ("aws", "--profile|--region|--output|--endpoint-url"),
@@ -1072,9 +1074,31 @@ fn wrapped(command: &str) -> Vec<(&'static str, String)> {
     }
     let program = command.split_whitespace().next().unwrap_or_default();
     if !program.contains(['/', '=']) {
-        all.push(("a path", format!("/usr/bin/{command}")));
+        all.push((A_PATH, format!("/usr/bin/{command}")));
     }
     all
+}
+
+/// `subject` with the ways a line can run it, when `regex` finds both it and `bad` behind
+/// every one of them.
+pub fn however(regex: &str, subject: &str, bad: &str) -> Option<String> {
+    let ways = wrapped(subject);
+    let mut lines = ways.iter().map(|(_, line)| line.clone());
+    let found = |line: String| hits(regex, &line);
+    if !(lines.all(found) && wrapped(bad).into_iter().all(|(_, line)| found(line))) {
+        return None;
+    }
+    let alone = match hits(regex, &format!("{subject} oncebitten")) {
+        true => "",
+        false => " with nothing after it,",
+    };
+    let behind = match ways.iter().any(|(label, _)| *label == A_PATH) {
+        true => "`&&`, `sudo`, `env`, `bash -c` or a path",
+        false => "`&&`, `sudo`, `env` or `bash -c`",
+    };
+    Some(format!(
+        "`{subject}`{alone} however the line runs it: behind {behind}"
+    ))
 }
 
 /// Whether `regex` matches a simple command of `line`, as a steer rule reads it.
