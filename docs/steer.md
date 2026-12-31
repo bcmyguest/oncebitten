@@ -88,6 +88,7 @@ A `command` regex never sees the raw command line. oncebitten splits the line in
 | a shell with no script file or with `-s`, fed by `<<EOF` or `<<< 'script'` | the here-document body or here-string, parsed again |
 | an interpreter fed by `<<EOF` (`python3 - <<'EOF'`) | the command, its redirections and the body as written; the body is also opaque |
 | `fish`, `nu`, `elvish`, `xonsh`, `csh`, `tcsh` with `-c` | the script, parsed as POSIX; also opaque |
+| `./x.sh`, `bash x.sh`, `source x.sh`, `. x.sh`, `npm run x` | in the steer hook also the commands in the file: see [Scripts](#scripts) |
 | `eval 'script'`, `su -c 'script'`, `script -c 'script'`, `flock file -c 'script'`, `watch 'script'` | the script, parsed again |
 | `find ... -exec cmd {} \;` (`-execdir`, `-ok`, `-okdir`) | `cmd {}` |
 | `git -C dir push`, `git -c k=v --no-pager push` | also matched as `git push` |
@@ -152,9 +153,52 @@ The rule matches when a command that matches `command` sends its output down a p
 - A rule without `piped_into` matches as it did before: `^npm test` finds `npm test` with and without a pipe.
 - oncebitten 0.11.0 and older do not know the key. They do not load a rule file that has it (``unknown field `piped_into` ``). In the agent the rule then stops nothing and the others still run; `rules validate` fails, and `gate` refuses each push until oncebitten is upgraded. Upgrade everyone who shares the rules, and CI, before you commit such a rule.
 
+### Scripts
+
+When a command line runs a script, the steer hook reads the file at that moment and matches its commands like those of the line. The message names the place:
+
+```text
+oncebitten no-stash: blocked: scripts/clean.sh:12 runs `git stash`. Commit instead.
+```
+
+| Form | Read |
+|---|---|
+| `bash x.sh`, `sh`, `zsh`, `dash` and their kind, with options | the file |
+| `source x.sh`, `. x.sh` | the file; a `cd` in it moves the rest of the line |
+| `./x.sh`, `scripts/x.sh`, `/srv/x.sh` | the file, when its `#!` line names such a shell or it has none |
+| `npm run x`, `npm run-script x`, the same with `pnpm` and `yarn` | `prex`, `x` and `postx` in the nearest `package.json`, from the command's directory upwards |
+
+A script that runs another is followed, within the same 8 levels. Each file is read from disk once per line. For each script a line starts, a file that runs again from the same directory is not judged again; its commands are listed already. A path starts at the session's directory or where a `cd` earlier on the line leads.
+
+Oncebitten cannot read a script that is missing, over 256 KiB, not a regular file, binary or in another language, whose path holds an expansion (`"$DIR/x.sh"`), or that an earlier command of the line writes (`curl -o x.sh ... && bash x.sh`). The command's text then counts as [opaque](#opaque-commands). A compiled program run by its path is not a script and is matched as typed.
+
+The scripts of one line share these limits:
+
+| Limit | Value |
+|---|---|
+| scripts run | 256 |
+| text parsed | 1 MiB |
+| memory for the commands found | 32 MiB |
+| time, for a slow disk or machine | 1 second |
+
+At a limit, oncebitten judges the commands found so far, counts each script it did not finish as opaque and prints the limit to stderr. Text that nests more than 100 parentheses or substitutions deep is opaque, on the line and in a script.
+
+Every command in the file counts, also one in a branch that would not run or in a function that nothing calls, as on the line itself. To let one through, write an [ignore comment](lifecycle.md#ignore-a-rule-at-one-place) at it:
+
+```sh
+# oncebitten-ignore no-stash: this checkout is thrown away afterwards
+git stash
+```
+
+Nothing in the file is stored or sent to a model: the store keeps the command line as typed, as before. The message, which the agent reads, quotes the one command that matched, up to 120 characters and without the secrets oncebitten recognizes.
+
+Only the live hook reads scripts. Fixtures, `replay`, `learn` and `at = "stop"` rules see the line as typed, because the file may have changed since.
+
+Not followed: a script found on `PATH` (`clean.sh`), one fed to a shell (`bash < x.sh`, `cat x.sh | sh`), shorthands (`npm test`, `yarn build`), a script of another package (`npm --prefix web run x`, which is opaque), and the arguments a script gets (`$1`). The file is read before the line runs, so `git pull && ./x.sh` is judged by the file before the pull.
+
 ### Opaque commands
 
-Some commands hide the program they run: `ssh host 'npm ci'`, `docker exec web npm i`, `podman`, `nerdctl`, `kubectl`, `oc`, an interpreter (`python`, `python3`, `node`, `deno`, `bun`, `perl`, `ruby`, `php`, `lua`, `osascript`, `pwsh`, `powershell`, `cmd`), a program that is an expansion (`$PM install`, `eval "$PREFIX npm ci"`) and a script beyond the depth limit. The regex then runs against the text after the program, starting at each word (after whitespace or one of `` ' " ` ( ; & | = ``), so `^npm\s+i` finds `npm i` in `python3 -c "os.system('npm i')"`. `on_opaque`, set in the rule's `[steer]` table next to `action`, decides what such a hit does:
+Some commands hide the program they run: `ssh host 'npm ci'`, `docker exec web npm i`, `podman`, `nerdctl`, `kubectl`, `oc`, an interpreter (`python`, `python3`, `node`, `deno`, `bun`, `perl`, `ruby`, `php`, `lua`, `osascript`, `pwsh`, `powershell`, `cmd`), a program that is an expansion (`$PM install`, `eval "$PREFIX npm ci"`), a [script file](#scripts) that cannot be read and a script beyond the depth limit. The regex then runs against the text after the program, starting at each word (after whitespace or one of `` ' " ` ( ; & | = ``), so `^npm\s+i` finds `npm i` in `python3 -c "os.system('npm i')"`. `on_opaque`, set in the rule's `[steer]` table next to `action`, decides what such a hit does:
 
 | `on_opaque` | A hit behind an opaque program |
 |---|---|
@@ -193,10 +237,11 @@ oncebitten reads the directory from the text, starting at the session's:
 
 - `cd`, `pushd`, and the options `env -C`, `sudo -D`, `run0 -D`, `systemd-run --working-directory`, `unshare --wd`, `nsenter --wd` and `wsl --cd`. A `cd` in a subshell, a pipe or a background job ends with it. After a `cd` that may not have run (`git fetch && cd <worktree>; git merge x`), both directories count; join the commands with `&&`.
 - For `git`: `-C`, repeated ones added up, then `--git-dir`, `--work-tree`, `GIT_DIR=` and `GIT_WORK_TREE=`. The command acts on its work tree and on the checkout its git directory belongs to; either one in the main checkout is enough.
+- When more than 16 directories are possible, or a path is longer than 4096 characters, the directory is unknown.
 - `~`, `$HOME` and `${HOME}` are your home directory. Any other expansion, `cd -` and `popd` leave the directory unknown, and the rule applies.
 - A path that `git worktree add` creates earlier on the line is a worktree.
 
-A pattern may name the checkout by its path: a `git` command that runs in another directory than the session's is also matched as `git -C <that directory> <subcommand>`, so `^git\s+-C\s+~/app\s+merge\b` matches `cd ~/app && git merge x`. Text behind an opaque program acts where that program starts. A `cd` inside a sourced file (`. ./env.sh`) is not read.
+A pattern may name the checkout by its path: a `git` command that runs in another directory than the session's is also matched as `git -C <that directory> <subcommand>`, so `^git\s+-C\s+~/app\s+merge\b` matches `cd ~/app && git merge x`. Text behind an opaque program acts where that program starts. A `cd` inside a sourced file (`. ./env.sh`) counts in the hook, which [reads the file](#scripts); `replay` does not read it.
 
 Refs are shared by all worktrees. A rule against `git branch -f main` or `git push --force origin main` must not carry the key: from a worktree those commands move the same `main`.
 

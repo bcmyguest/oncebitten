@@ -1,19 +1,25 @@
 //! Shell command lines as steer rules see them: every simple command of a
 //! line, with each wrapper layer peeled off, and the text of commands whose
-//! program oncebitten cannot see. Pure: nothing runs.
+//! program oncebitten cannot see. Nothing runs, and only [`parse_with`] reads files.
 
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
+use std::rc::Rc;
+use std::sync::Arc;
 
+use crate::ignores::{self, MARKER};
+use crate::scripts::{Files, Found};
 use crate::workdir::{add, End, Made, Place, Walk};
 
 const MAX_DEPTH: usize = 8;
+/// How deep parentheses and substitutions may nest in one text.
+const MAX_NEST: usize = 100;
 const PLACEHOLDER: &str = "$()";
 /// Joins a here-document's delimiter to the index of its body in a word.
 const BODY_MARK: char = '\0';
 /// Wrap the index of a command substitution's source text in a word.
 const SUB_START: char = '\u{1}';
 const SUB_END: char = '\u{2}';
-const SHELLS: &[&str] = &[
+pub(crate) const SHELLS: &[&str] = &[
     "ash", "bash", "dash", "hush", "ksh", "ksh93", "loksh", "mksh", "oksh", "pdksh", "posh",
     "rbash", "rksh", "sh", "yash", "zsh",
 ];
@@ -51,6 +57,24 @@ const OPAQUE_PROGRAMS: &[&str] = &[
     "powershell",
     "cmd",
 ];
+const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn"];
+const RUN_SCRIPT: &[&str] = &["run", "run-script"];
+/// Options that run the script of another package; these take a value.
+const PACKAGE_VALUE_OPTIONS: &[&str] = &[
+    "-C",
+    "-F",
+    "--cwd",
+    "--dir",
+    "--filter",
+    "--prefix",
+    "--workspace",
+];
+const PACKAGE_OPTIONS: &[&str] = &["-r", "-w", "-ws", "--recursive", "--workspaces"];
+/// Programs that write the files they are given.
+const WRITERS: &[&str] = &["patch", "tee", "truncate"];
+/// Programs that write their last argument, or a file of the same name in it.
+const COPIERS: &[&str] = &["cp", "install", "ln", "mv", "rsync"];
+const DOWNLOADERS: &[&str] = &["curl", "wget"];
 /// `git` global options that take the next word as their value.
 pub(crate) const GIT_VALUE_OPTIONS: &[&str] = &[
     "-C",
@@ -257,7 +281,7 @@ pub(crate) fn is_launcher(program: &str) -> bool {
 /// What a steer trigger reads in one command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Line {
-    /// Each simple command, once as written and once per wrapper peeled off
+    /// Each simple command of the line itself, once as written and once per wrapper peeled off
     /// (`sudo env X=1 npm i`, `env X=1 npm i`, `npm i`), words re-quoted.
     /// A command with redirections is listed once without them and once
     /// with them at the end (`npm i`, `npm i > log`). A command with a
@@ -278,6 +302,15 @@ pub struct Line {
     pipelines: Vec<Pipeline>,
     /// How many substitutions the text being read is in.
     captured: usize,
+    /// The place in a script that is being read.
+    at: Option<Origin>,
+}
+
+/// Where a script that the line runs holds a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub file: Arc<str>,
+    pub line: usize,
 }
 
 /// One text of a [`Line`] and the places it acts on.
@@ -286,6 +319,10 @@ pub struct Act {
     pub text: String,
     pub opaque: bool,
     pub places: Vec<Place>,
+    /// `None` for a command of the line itself.
+    pub origin: Option<Origin>,
+    /// Whether this is the `git -C <directory>` form, which `commands` lacks.
+    pub moved: bool,
     /// How many substitutions capture the command's output.
     captured: usize,
     /// The command with its here-document bodies, its substitutions' too, when it has any.
@@ -293,6 +330,13 @@ pub struct Act {
 }
 
 impl Act {
+    fn size(&self) -> usize {
+        size_of::<Act>()
+            + self.text.len()
+            + self.whole.as_ref().map_or(0, String::len)
+            + self.places.iter().map(Place::size).sum::<usize>()
+    }
+
     /// The command with the here-document bodies `text` leaves out.
     pub fn whole(&self) -> &str {
         self.whole.as_deref().unwrap_or(&self.text)
@@ -312,23 +356,33 @@ impl Line {
     /// Whether a command that is `from` sends its output down a pipe to one
     /// that is `into`, in the next stage or a later one.
     pub fn piped(&self, from: impl Fn(&Act) -> bool, into: impl Fn(&Act) -> bool) -> bool {
+        self.first_piped(from, into).is_some()
+    }
+
+    /// The first command that [`Line::piped`] finds.
+    pub fn first_piped(
+        &self,
+        from: impl Fn(&Act) -> bool,
+        into: impl Fn(&Act) -> bool,
+    ) -> Option<&Act> {
         if self.pipelines.is_empty() {
-            return false;
+            return None;
         }
         let from: Vec<bool> = self.acts.iter().map(from).collect();
         let into: Vec<bool> = self.acts.iter().map(into).collect();
-        self.pipelines.iter().any(|pipeline| {
+        self.pipelines.iter().find_map(|pipeline| {
             let holds = |found: &[bool], stage: &Range<usize>| {
                 stage
                     .clone()
-                    .any(|at| found[at] && self.acts[at].captured == pipeline.captured)
+                    .find(|&at| found[at] && self.acts[at].captured == pipeline.captured)
             };
-            let first = pipeline.stages.iter().position(|stage| holds(&from, stage));
+            let mut stages = pipeline.stages.iter().enumerate();
+            let (first, act) = stages.find_map(|(at, stage)| Some((at, holds(&from, stage)?)))?;
             let last = pipeline
                 .stages
                 .iter()
-                .rposition(|stage| holds(&into, stage));
-            matches!((first, last), (Some(first), Some(last)) if first < last)
+                .rposition(|stage| holds(&into, stage).is_some())?;
+            (first < last).then(|| &self.acts[act])
         })
     }
 
@@ -354,12 +408,16 @@ impl Line {
 
     fn command(&mut self, text: String) {
         self.act(text.clone(), false);
-        push(&mut self.commands, text);
+        if self.at.is_none() {
+            push(&mut self.commands, text);
+        }
     }
 
     fn hidden(&mut self, text: String) {
         self.act(text.clone(), true);
-        push(&mut self.opaque, text);
+        if self.at.is_none() {
+            push(&mut self.opaque, text);
+        }
     }
 
     fn act(&mut self, text: String, opaque: bool) {
@@ -367,6 +425,8 @@ impl Line {
             text,
             opaque,
             places: Vec::new(),
+            origin: self.at.clone(),
+            moved: false,
             captured: self.captured,
             whole: None,
         });
@@ -392,7 +452,8 @@ impl Line {
 
 /// A piece of a line in the order the shell runs it.
 enum Token {
-    Command(String, End),
+    /// With where it starts, counted in characters.
+    Command(String, End, usize),
     /// A subshell or substitution starts and ends.
     Open(Paren),
     Close(Paren),
@@ -488,9 +549,77 @@ impl Pipes {
 /// global options. A here-document body is read only as a shell's script or
 /// an interpreter's input.
 pub fn parse(line: &str) -> Line {
-    let mut out = Line::default();
+    let mut out = Out {
+        line: Line::default(),
+        files: None,
+        tangled: false,
+        counted: 0,
+    };
     parse_into(line, 0, &mut Walk::default(), &mut out);
-    out
+    out.line
+}
+
+/// [`parse`], with the commands of the scripts that `line` runs among `acts`.
+pub(crate) fn parse_with(line: &str, files: &mut Files) -> Line {
+    let mut out = Out {
+        line: Line::default(),
+        files: Some(files),
+        tangled: false,
+        counted: 0,
+    };
+    parse_into(line, 0, &mut Walk::default(), &mut out);
+    out.line
+}
+
+/// The line being read and, when it may read scripts, what reads them.
+struct Out<'a> {
+    line: Line,
+    files: Option<&'a mut Files>,
+    /// Whether the script file just read nests too deep.
+    tangled: bool,
+    /// How many of the line's `acts` count towards the memory limit already.
+    counted: usize,
+}
+
+impl Deref for Out<'_> {
+    type Target = Line;
+
+    fn deref(&self) -> &Line {
+        &self.line
+    }
+}
+
+impl DerefMut for Out<'_> {
+    fn deref_mut(&mut self) -> &mut Line {
+        &mut self.line
+    }
+}
+
+impl Out<'_> {
+    fn spent(&mut self) -> bool {
+        let Some(files) = &mut self.files else {
+            return false;
+        };
+        let new = self.line.acts[self.counted..].iter().map(Act::size).sum();
+        self.counted = self.line.acts.len();
+        files.found(new);
+        files.spent()
+    }
+
+    /// Counts `text`, which starts a script that was not read, as opaque.
+    fn unread(&mut self, text: String) {
+        if self.files.is_some() {
+            self.hidden(text);
+        }
+    }
+
+    fn wrote(&mut self, walk: &Walk, words: &[String]) {
+        if let Some(files) = &mut self.files {
+            for word in words {
+                files.wrote(&walk.named(word));
+            }
+        }
+    }
 }
 
 /// The suffixes of `text` that start a word, so an anchored pattern finds a
@@ -509,12 +638,25 @@ pub fn word_starts(text: &str) -> impl Iterator<Item = &str> {
 
 /// Lists the commands of `script`, which starts where `walk` is, and returns
 /// every place they act on.
-fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Vec<Place> {
+fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Out) -> Vec<Place> {
+    parse_file(script, None, depth, walk, out)
+}
+
+/// [`parse_into`]; with `file`, each command has its line in that file as origin.
+fn parse_file(
+    script: &str,
+    file: Option<&Arc<str>>,
+    depth: usize,
+    walk: &mut Walk,
+    out: &mut Out,
+) -> Vec<Place> {
     let chars: Vec<char> = script.chars().collect();
     let mut tokens = Vec::new();
     let mut bodies = Vec::new();
     let mut subs = Vec::new();
     let mut full_subs = Vec::new();
+    let mut comments = Vec::new();
+    let mut tangled = false;
     Scanner {
         chars: &chars,
         tokens: &mut tokens,
@@ -522,13 +664,46 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
         subs: &mut subs,
         full_subs: &mut full_subs,
         skipped: Vec::new(),
+        base: 0,
+        comments: &mut comments,
+        arithmetic: false,
+        nest: 0,
+        tangled: &mut tangled,
     }
     .scan(0, false);
+    if tangled {
+        out.tangled = file.is_some();
+        if file.is_none() {
+            let from = out.acts.len();
+            out.hidden(script.to_owned());
+            out.place(from, &walk.here());
+        }
+        return walk.here();
+    }
+    if let (Some(file), Some(files)) = (file, &mut out.files) {
+        if script.contains(MARKER) {
+            let spans = byte_ranges(script, &comments);
+            files.keep_comments(file, ignores::among(script, spans));
+        }
+    }
+    let subs: Rc<[String]> = subs.into();
+    // One list when they are equal, so that comparing them is cheap.
+    let full_subs = match full_subs[..] == subs[..] {
+        true => subs.clone(),
+        false => full_subs.into(),
+    };
+    let breaks: Vec<usize> = match file {
+        Some(_) => (0..chars.len()).filter(|&at| chars[at] == '\n').collect(),
+        None => Vec::new(),
+    };
     let mut places = Vec::new();
     let mut outer = Vec::new();
     let mut pipes = Pipes(Vec::new());
     pipes.open(true, out);
     for token in tokens {
+        if out.at.is_some() && out.spent() {
+            break;
+        }
         let (segment, end) = match token {
             Token::Open(paren) => {
                 out.captured += usize::from(paren == Paren::Substitution);
@@ -546,7 +721,15 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
                 }
                 continue;
             }
-            Token::Command(segment, end) => (segment, end),
+            Token::Command(segment, end, at) => {
+                if let Some(file) = file {
+                    out.at = Some(Origin {
+                        file: file.clone(),
+                        line: breaks.partition_point(|&end| end < at) + 1,
+                    });
+                }
+                (segment, end)
+            }
         };
         if segment.trim().is_empty() {
             if end != End::Seq || !pipes.continues(out) {
@@ -562,9 +745,15 @@ fn parse_into(script: &str, depth: usize, walk: &mut Walk, out: &mut Line) -> Ve
                 let (words, mut io) = split_redirections(words, &bodies);
                 io.subs = subs.clone();
                 io.full_subs = full_subs.clone();
+                let written = io
+                    .redirections
+                    .iter()
+                    .filter(|to| to.operator.contains('>'));
+                let written: Vec<String> = written.map(|to| to.target.clone()).collect();
                 pipes.keywords(&words, out);
                 walk.begin(&words, end);
                 add(&mut places, &unwrap(words, &io, depth, walk, out));
+                out.wrote(walk, &written);
                 let text = segment.trim();
                 if text.ends_with('(') && !text.contains('=') {
                     // The scanner ends `name()` at its `)`.
@@ -602,6 +791,15 @@ struct Scanner<'a> {
     /// Ranges of `chars` left out of a substitution's source text: comments
     /// and here-document bodies.
     skipped: Vec<(usize, usize)>,
+    /// Where `chars` starts in the script.
+    base: usize,
+    /// The script's comments.
+    comments: &'a mut Vec<Range<usize>>,
+    /// Whether `<<` is a shift, not a here-document.
+    arithmetic: bool,
+    nest: usize,
+    /// Set when the text nests deeper than `MAX_NEST`; the scan ends then.
+    tangled: &'a mut bool,
 }
 
 /// A simple command's redirections and the input it reads.
@@ -614,15 +812,15 @@ struct Io {
     /// Here-document bodies and here-string words: the command's input.
     stdin: Vec<String>,
     /// The line's substitutions' source text.
-    subs: Vec<String>,
+    subs: Rc<[String]>,
     /// The same with comments and here-document bodies.
-    full_subs: Vec<String>,
+    full_subs: Rc<[String]>,
 }
 
 impl Io {
     /// The command with every here-document body, or `None` when it has none.
     fn whole(&self, words: &[String]) -> Option<String> {
-        let subs = (self.full_subs != self.subs).then_some(self.full_subs.as_slice());
+        let subs = (self.full_subs != self.subs).then_some(&self.full_subs[..]);
         if self.heredocs.is_empty() && subs.is_none() {
             return None;
         }
@@ -643,10 +841,24 @@ struct Redirection {
 impl Scanner<'_> {
     /// Scans from `at` to the end, or past the `)` that closes a
     /// substitution or subshell when `in_paren`; returns the next index.
-    fn scan(&mut self, mut at: usize, in_paren: bool) -> usize {
+    fn scan(&mut self, at: usize, in_paren: bool) -> usize {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            *self.tangled = true;
+        }
+        let end = match *self.tangled {
+            true => self.chars.len(),
+            false => self.scan_text(at, in_paren),
+        };
+        self.nest -= 1;
+        end
+    }
+
+    fn scan_text(&mut self, mut at: usize, in_paren: bool) -> usize {
         let chars = self.chars;
         let mut current = String::new();
         let mut heredocs: Vec<(String, bool, usize)> = Vec::new();
+        let mut start = at;
         while at < chars.len() {
             let ch = chars[at];
             let next = chars.get(at + 1).copied();
@@ -677,21 +889,27 @@ impl Scanner<'_> {
                         at += 1;
                     }
                     self.skipped.push((start, at));
+                    self.comments.push(self.base + start..self.base + at);
                 }
                 '(' if current.trim().is_empty() => {
+                    current.clear();
                     self.tokens.push(Token::Open(Paren::Subshell));
+                    let outer = self.arithmetic;
+                    self.arithmetic |= next == Some('(');
                     at = self.scan(at + 1, true);
+                    self.arithmetic = outer;
                     self.tokens.push(Token::Close(Paren::Subshell));
+                    start = at;
                 }
                 ')' if in_paren => {
-                    self.tokens.push(Token::Command(current, End::Seq));
+                    self.end(current, End::Seq, start);
                     return at + 1;
                 }
                 '<' if next == Some('<') && chars.get(at + 2) == Some(&'<') => {
                     current.push_str("<<<");
                     at += 3;
                 }
-                '<' if next == Some('<') => {
+                '<' if next == Some('<') && !self.arithmetic => {
                     at = heredoc(chars, at + 2, &mut current, &mut heredocs, self.bodies);
                 }
                 '&' if current.ends_with(['<', '>']) || next == Some('>') => {
@@ -710,8 +928,7 @@ impl Scanner<'_> {
                         ('&', _) => End::Background,
                         _ => End::Seq,
                     };
-                    self.tokens
-                        .push(Token::Command(std::mem::take(&mut current), end));
+                    self.end(std::mem::take(&mut current), end, start);
                     at += 1;
                     if ch != '\n' && matches!(chars.get(at), Some(';' | '&' | '|')) {
                         at += 1;
@@ -723,6 +940,7 @@ impl Scanner<'_> {
                             self.skipped.push((start, at));
                         }
                     }
+                    start = at;
                 }
                 _ => {
                     current.push(ch);
@@ -730,8 +948,17 @@ impl Scanner<'_> {
                 }
             }
         }
-        self.tokens.push(Token::Command(current, End::Seq));
+        self.end(current, End::Seq, start);
         at
+    }
+
+    /// Ends the command read since `start`.
+    fn end(&mut self, command: String, end: End, start: usize) {
+        let blank = self.chars[start.min(self.chars.len())..]
+            .iter()
+            .take_while(|ch| ch.is_whitespace());
+        let start = self.base + start + blank.count();
+        self.tokens.push(Token::Command(command, end, start));
     }
 
     fn double_quoted(&mut self, start: usize, current: &mut String) -> usize {
@@ -773,6 +1000,11 @@ impl Scanner<'_> {
             subs: self.subs,
             full_subs: self.full_subs,
             skipped: Vec::new(),
+            base: self.base + start + 1,
+            comments: self.comments,
+            arithmetic: false,
+            nest: self.nest,
+            tangled: self.tangled,
         };
         inner.tokens.push(Token::Open(Paren::Substitution));
         inner.scan(0, false);
@@ -787,7 +1019,10 @@ impl Scanner<'_> {
     /// `current` and returns the index past its `)`.
     fn substitution(&mut self, start: usize, current: &mut String) -> usize {
         self.tokens.push(Token::Open(Paren::Substitution));
+        let outer = self.arithmetic;
+        self.arithmetic = self.chars.get(start + 2) == Some(&'(');
         let end = self.scan(start + 2, true);
+        self.arithmetic = outer;
         self.tokens.push(Token::Close(Paren::Substitution));
         let source = self.source(start, end);
         let full = self.chars[start..end.min(self.chars.len())]
@@ -800,10 +1035,18 @@ impl Scanner<'_> {
     /// `chars[from..to]` without the skipped ranges inside it.
     fn source(&self, from: usize, to: usize) -> String {
         let to = to.min(self.chars.len());
-        (from..to)
-            .filter(|at| !self.skipped.iter().any(|(a, b)| a <= at && at < b))
-            .map(|at| self.chars[at])
-            .collect()
+        let first = self.skipped.partition_point(|&(_, end)| end <= from);
+        let mut text = String::new();
+        let mut at = from;
+        for &(start, end) in &self.skipped[first..] {
+            if start >= to {
+                break;
+            }
+            text.extend(&self.chars[at..start.max(at)]);
+            at = end.max(at);
+        }
+        text.extend(&self.chars[at.min(to)..to]);
+        text
     }
 
     fn mark(&mut self, source: String, full: String, current: &mut String) {
@@ -817,6 +1060,14 @@ impl Scanner<'_> {
 
 fn find(chars: &[char], from: usize, target: char) -> Option<usize> {
     (from..chars.len()).find(|&at| chars[at] == target)
+}
+
+/// `ranges` of characters of `text` as ranges of bytes.
+fn byte_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut offsets: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    offsets.push(text.len());
+    let range = |range: &Range<usize>| offsets[range.start]..offsets[range.end];
+    ranges.iter().map(range).collect()
 }
 
 fn word_start(current: &str) -> bool {
@@ -943,7 +1194,7 @@ fn unwrap(
     io: &Io,
     depth: usize,
     walk: &mut Walk,
-    out: &mut Line,
+    out: &mut Out,
 ) -> Vec<Place> {
     while words
         .first()
@@ -969,7 +1220,7 @@ fn peel(
     io: &Io,
     depth: usize,
     walk: &mut Walk,
-    out: &mut Line,
+    out: &mut Out,
 ) -> Vec<Place> {
     emit(out, &words, io);
     let assignments = words.iter().take_while(|word| is_assignment(word)).count();
@@ -983,8 +1234,9 @@ fn peel(
     if assignments > 0 {
         emit(out, &words, io);
     }
-    let program = basename(&words[0]).to_owned();
-    if program != words[0] {
+    let typed = words[0].clone();
+    let program = basename(&typed).to_owned();
+    if program != typed {
         words[0] = program.clone();
         emit(out, &words, io);
     }
@@ -1000,7 +1252,22 @@ fn peel(
         let scripts = match shell_script(args) {
             Some(script) => vec![script],
             None if reads_stdin(args) => io.stdin.clone(),
-            None => Vec::new(),
+            None => {
+                let Some(file) = shell_file(args) else {
+                    return Vec::new();
+                };
+                let text = resolve(&args.join(" "), None);
+                if FOREIGN_SHELLS.contains(&program) {
+                    out.unread(text);
+                    return Vec::new();
+                }
+                let run = Run {
+                    file,
+                    by: By::Shell,
+                    text,
+                };
+                return run_file(&run, &assigned, depth, walk, out);
+            }
         };
         let mut places = Vec::new();
         for script in scripts {
@@ -1027,10 +1294,23 @@ fn peel(
         }
         return Vec::new();
     }
-    let script = |text: &str, walk: &Walk, out: &mut Line| {
+    let script = |text: &str, walk: &Walk, out: &mut Out| {
         parse_into(&source(text), depth + 1, &mut walk.subshell(), out)
     };
+    out.wrote(walk, &written(program, args));
     match program {
+        "source" | "." => {
+            let Some(file) = args.first() else {
+                return Vec::new();
+            };
+            let run = Run {
+                file,
+                by: By::Source,
+                text: resolve(&args.join(" "), None),
+            };
+            run_file(&run, &assigned, depth, walk, out)
+        }
+        _ if PACKAGE_MANAGERS.contains(&program) => run_package(args, depth, walk, out),
         "eval" => {
             let mut inner = walk.subshell();
             let places = parse_into(&source(&args.join(" ")), depth + 1, &mut inner, out);
@@ -1082,6 +1362,7 @@ fn peel(
                 moved.extend_from_slice(rest);
                 let from = out.acts.len();
                 out.act(render(&moved, None), false);
+                out.acts[from].moved = true;
                 out.wholly(from, &moved, io);
             }
             places
@@ -1095,7 +1376,17 @@ fn peel(
         }
         _ => {
             let Some(launcher) = LAUNCHERS.iter().find(|launcher| launcher.name == program) else {
-                return Vec::new();
+                if typed == words[0] {
+                    return Vec::new();
+                }
+                let mut line = vec![typed.clone()];
+                line.extend_from_slice(args);
+                let run = Run {
+                    file: &typed,
+                    by: By::Path,
+                    text: resolve(&line.join(" "), None),
+                };
+                return run_file(&run, &assigned, depth, walk, out);
             };
             let rest = launched(launcher, args);
             if rest.is_empty() {
@@ -1117,9 +1408,171 @@ fn peel(
     }
 }
 
+/// What starts a script file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Shell,
+    /// `source` and `.`, which run it in this shell.
+    Source,
+    /// Its own path.
+    Path,
+}
+
+struct Run<'a> {
+    file: &'a str,
+    by: By,
+    /// What counts as opaque when the file cannot be read.
+    text: String,
+}
+
+/// Lists the commands of the script file that `run` starts, or its text as
+/// opaque. Without a file reader it does nothing.
+fn run_file(
+    run: &Run,
+    assigned: &[String],
+    depth: usize,
+    walk: &mut Walk,
+    out: &mut Out,
+) -> Vec<Place> {
+    let mut places = Vec::new();
+    let mut unread = false;
+    let named = walk.named(run.file);
+    for place in &named {
+        let Some(files) = &mut out.files else {
+            return Vec::new();
+        };
+        let from = (run.by != By::Source).then(|| walk.here());
+        let script = match files.script(place, run.by == By::Path, from) {
+            Found::Script(script) => script,
+            Found::Listed | Found::Program => continue,
+            Found::Unreadable => {
+                unread = true;
+                continue;
+            }
+        };
+        let (at, captured) = (out.at.take(), out.captured);
+        let mut inner = walk.subshell();
+        inner.assign(assigned);
+        let acted = parse_file(&script.text, Some(&script.file), depth + 1, &mut inner, out);
+        (out.at, out.captured) = (at, captured);
+        if let Some(files) = &mut out.files {
+            files.leave();
+        }
+        add(&mut places, &acted);
+        unread |= std::mem::take(&mut out.tangled) || out.spent();
+        if run.by == By::Source && named.len() == 1 {
+            walk.adopt(inner);
+        }
+    }
+    if unread {
+        out.unread(run.text.clone());
+    }
+    places
+}
+
+/// Lists the commands that `npm run <name>` and its kind start.
+fn run_package(args: &[String], depth: usize, walk: &mut Walk, out: &mut Out) -> Vec<Place> {
+    let Some((name, elsewhere)) = package_script(args) else {
+        return Vec::new();
+    };
+    let mut places = Vec::new();
+    let mut unread = elsewhere;
+    let dirs = if elsewhere { Vec::new() } else { walk.here() };
+    for dir in &dirs {
+        let Some(files) = &mut out.files else {
+            return Vec::new();
+        };
+        let Some(package) = files.package(dir, name) else {
+            unread = true;
+            continue;
+        };
+        if package.scripts.is_empty() {
+            continue;
+        }
+        let at = out.at.take();
+        for (line, script) in &package.scripts {
+            out.at = Some(Origin {
+                file: package.file.clone(),
+                line: *line,
+            });
+            let mut inner = walk.subshell();
+            inner.start_in(package.dir.clone().unwrap_or_else(|| dir.clone()));
+            add(&mut places, &parse_into(script, depth + 1, &mut inner, out));
+        }
+        out.at = at;
+        if let Some(files) = &mut out.files {
+            files.leave();
+        }
+        unread |= out.spent();
+    }
+    if unread {
+        out.unread(resolve(&args.join(" "), None));
+    }
+    places
+}
+
+/// The script that `run <name>` starts, and whether an option takes it from another package.
+fn package_script(args: &[String]) -> Option<(&str, bool)> {
+    let mut elsewhere = false;
+    let mut running = false;
+    let mut name = None;
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if word == "--" {
+            break;
+        }
+        if word.starts_with('-') {
+            let option = word.split_once('=').map_or(word, |(option, _)| option);
+            let valued = PACKAGE_VALUE_OPTIONS.contains(&option);
+            elsewhere |= valued || PACKAGE_OPTIONS.contains(&option);
+            if valued && option == word {
+                words.next();
+            }
+        } else if running {
+            name = name.or(Some(word));
+        } else if RUN_SCRIPT.contains(&word) {
+            running = true;
+        } else {
+            return None;
+        }
+    }
+    Some((name?, elsewhere))
+}
+
+/// The files that `program` writes, as far as its name and arguments tell.
+fn written(program: &str, args: &[String]) -> Vec<String> {
+    let operands = || args.iter().filter(|word| !word.starts_with('-'));
+    let name = |word: &String| basename(word.trim_end_matches('/')).to_owned();
+    if WRITERS.contains(&program)
+        || program == "sed"
+            && args
+                .iter()
+                .any(|word| word.starts_with("-i") || word.starts_with("--in-place"))
+    {
+        return operands().cloned().collect();
+    }
+    if COPIERS.contains(&program) {
+        let Some(target) = operands().next_back() else {
+            return Vec::new();
+        };
+        let inside = operands().map(|word| format!("{target}/{}", name(word)));
+        return inside.chain([target.clone()]).collect();
+    }
+    if DOWNLOADERS.contains(&program) {
+        return operands()
+            .flat_map(|word| [word.clone(), name(word)])
+            .collect();
+    }
+    if program == "dd" {
+        let target = args.iter().filter_map(|word| word.strip_prefix("of="));
+        return target.map(str::to_owned).collect();
+    }
+    Vec::new()
+}
+
 /// Lists `words` without and, when there are any, with the redirections,
 /// each with `$()` for a substitution and, when there is one, with its source.
-fn emit(out: &mut Line, words: &[String], io: &Io) {
+fn emit(out: &mut Out, words: &[String], io: &Io) {
     let from = out.acts.len();
     for subs in forms(words, io) {
         out.command(render(words, subs));
@@ -1143,7 +1596,7 @@ fn forms<'a>(words: &[String], io: &'a Io) -> Vec<Option<&'a [String]>> {
         .any(|word| word.contains(SUB_START));
     let mut forms = vec![None];
     if marked {
-        forms.push(Some(io.subs.as_slice()));
+        forms.push(Some(&io.subs[..]));
     }
     forms
 }
@@ -1211,7 +1664,7 @@ fn quote(word: &str) -> String {
     shlex::try_quote(word).map_or_else(|_| word.to_owned(), |quoted| quoted.into_owned())
 }
 
-fn basename(program: &str) -> &str {
+pub(crate) fn basename(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
@@ -1321,6 +1774,29 @@ fn shell_script(args: &[String]) -> Option<String> {
     None
 }
 
+/// The script file that a shell without `-c` runs; `None` for `-n`, which only checks it.
+fn shell_file(args: &[String]) -> Option<&str> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            return words.next().map(String::as_str);
+        }
+        if word.len() < 2 || !word.starts_with(['-', '+']) {
+            return Some(word);
+        }
+        let long = word.starts_with("--");
+        if !long && word.starts_with('-') && word.contains('n') {
+            return None;
+        }
+        if matches!(word.as_str(), "--rcfile" | "--init-file")
+            || !long && word.ends_with(['o', 'O'])
+        {
+            words.next();
+        }
+    }
+    None
+}
+
 /// The value of `-c value`, `-qc value`, `--command value` or `--command=value`.
 fn option_value(args: &[String], short: char, long: &str) -> Option<String> {
     let mut words = args.iter();
@@ -1392,7 +1868,7 @@ fn launched<'a>(launcher: &Launcher, args: &'a [String]) -> &'a [String] {
     &args[(at + launcher.positional).min(args.len())..]
 }
 
-fn find_exec(args: &[String], io: &Io, depth: usize, walk: &Walk, out: &mut Line) -> Vec<Place> {
+fn find_exec(args: &[String], io: &Io, depth: usize, walk: &Walk, out: &mut Out) -> Vec<Place> {
     let mut places = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {

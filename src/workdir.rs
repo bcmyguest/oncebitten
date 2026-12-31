@@ -11,6 +11,10 @@ use crate::config::{home_dir, main_repo, repo_root, Platform};
 use crate::shell::GIT_VALUE_OPTIONS;
 use crate::triage::code::native;
 
+/// More directories than this that a command may run in count as unknown.
+const MAX_DIRS: usize = 16;
+/// A longer path counts as unknown; Linux takes no longer one.
+const MAX_PATH: usize = 4096;
 const HOME: &str = "~";
 const HOME_VARIABLES: &[&str] = &["$HOME", "${HOME}"];
 const GIT_DIR: &str = "GIT_DIR";
@@ -55,7 +59,7 @@ pub struct Place {
 }
 
 impl Place {
-    fn at(path: impl Into<String>) -> Place {
+    pub(crate) fn at(path: impl Into<String>) -> Place {
         Place {
             path: Some(path.into()),
             git_dir: false,
@@ -96,10 +100,15 @@ impl Place {
             })
         });
         Place {
-            path,
+            path: path.filter(|path| path.len() <= MAX_PATH),
             git_dir: false,
             made: false,
         }
+    }
+
+    /// The memory it takes, in bytes.
+    pub fn size(&self) -> usize {
+        size_of::<Place>() + self.path.as_ref().map_or(0, String::len)
     }
 }
 
@@ -281,6 +290,20 @@ impl Walk {
         self.dirs.clone()
     }
 
+    /// The places that `word` may name for the next command.
+    pub fn named(&self, word: &str) -> Vec<Place> {
+        let mut places = Vec::new();
+        for dir in &self.dirs {
+            add(&mut places, &[dir.join(word)]);
+        }
+        places
+    }
+
+    /// The next command runs in `dir`.
+    pub fn start_in(&mut self, dir: Place) {
+        self.dirs = vec![dir];
+    }
+
     /// No later command's directory is known.
     pub fn lose(&mut self) {
         self.dirs = vec![Place::unknown()];
@@ -367,6 +390,10 @@ impl Walk {
             }
         }
         self.last = end;
+        if self.dirs.len() > MAX_DIRS {
+            self.elsewhere();
+            self.start = self.dirs.clone();
+        }
     }
 
     /// Adds the directory the list started in when its `cd` may have been skipped.
