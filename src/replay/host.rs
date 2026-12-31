@@ -20,6 +20,9 @@ use crate::rule::example_name;
 const POLL: Duration = Duration::from_millis(10);
 /// How long the checker may run while its memory use cannot be read.
 const MEMORY_UNREAD: Duration = Duration::from_secs(1);
+/// Reads over the limit in a row that stop the checker. On Linux the first read
+/// can show this process's memory, until the child's `exec` has replaced it.
+const READS_OVER: u32 = 2;
 /// The main thread's stack on Linux, so a deep tree fails no sooner in the gate.
 const STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -123,6 +126,7 @@ fn wait(child: &mut Child, limits: &Limits, end: Instant) -> Result<ExitStatus, 
     let pid = Pid::from_u32(child.id());
     let mut system = System::new().map_err(|error| format!("reading process memory: {error}"))?;
     let mut seen = started;
+    let mut over = 0;
     loop {
         let status = child
             .try_wait()
@@ -145,13 +149,16 @@ fn wait(child: &mut Child, limits: &Limits, end: Instant) -> Result<ExitStatus, 
             ProcessRefreshKind::nothing().with_memory(),
         );
         match system.process(pid) {
-            Some(process) if process.memory() > limits.memory_bytes => {
-                return Err(format!(
-                    "the checker used more than {} MiB of memory",
-                    mib(limits.memory_bytes)
-                ));
+            Some(process) => {
+                seen = Instant::now();
+                over = reads_over(over, process.memory(), limits.memory_bytes);
+                if over >= READS_OVER {
+                    return Err(format!(
+                        "the checker used more than {} MiB of memory",
+                        mib(limits.memory_bytes)
+                    ));
+                }
             }
-            Some(_) => seen = Instant::now(),
             None if seen.elapsed() >= MEMORY_UNREAD => {
                 return Err(
                     "cannot read the checker's memory use, so its limit cannot hold".into(),
@@ -160,6 +167,14 @@ fn wait(child: &mut Child, limits: &Limits, end: Instant) -> Result<ExitStatus, 
             None => {}
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// The reads over `limit` in a row, `before` of them before this one.
+fn reads_over(before: u32, bytes: u64, limit: u64) -> u32 {
+    match bytes > limit {
+        true => before + 1,
+        false => 0,
     }
 }
 
@@ -222,5 +237,30 @@ impl Backend for InProcess {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: u64 = 10;
+
+    fn stops(reads: &[u64]) -> bool {
+        let mut over = 0;
+        reads.iter().any(|bytes| {
+            over = reads_over(over, *bytes, LIMIT);
+            over >= READS_OVER
+        })
+    }
+
+    #[test]
+    fn one_read_over_the_limit_does_not_stop_the_checker() {
+        assert!(!stops(&[LIMIT + 1, 1, LIMIT, LIMIT + 1, 1]));
+    }
+
+    #[test]
+    fn two_reads_over_the_limit_in_a_row_stop_the_checker() {
+        assert!(stops(&[1, LIMIT + 1, LIMIT + 1]));
     }
 }
