@@ -13,9 +13,10 @@ use serde_json::json;
 use crate::config::{self, Inputs};
 use crate::fires;
 use crate::host::{self, EditInput, Host};
+use crate::ignores::{self, Note, MARKER};
 use crate::live::{self, Hit, Scanned};
 use crate::proof::text_sha256;
-use crate::rule::Mode;
+use crate::rule::{Check, Mode};
 use crate::shell_edits::{self, Changed, Told};
 
 /// How long the rules may run per hook call; rules not started by then are named as skipped.
@@ -230,6 +231,7 @@ fn hit_keys(written: &Written) -> Vec<String> {
             let hits = result.hits.iter().flatten();
             hits.map(move |hit| hit_key(id, hit, &written.text))
         })
+        .chain(written.scanned.ignores.iter().map(note_key))
         .collect()
 }
 
@@ -273,6 +275,13 @@ fn keep_new(scans: &mut [Written], told: &mut Told, left: &mut Left) {
                 }
             }
         }
+        written.scanned.ignores.retain(|note| {
+            let key = note_key(note);
+            let heard = before.get_mut(&key).filter(|count| **count > 0);
+            let new = heard.map(|count| *count -= 1).is_none();
+            now.push(key);
+            new
+        });
         if !complete {
             for (key, count) in before {
                 now.extend(std::iter::repeat_n(key, count));
@@ -315,16 +324,33 @@ fn hit_key(id: &str, hit: &Hit, text: &str) -> String {
     text_sha256(&format!("{id}\n{what}"))
 }
 
+/// Names what a comment does, whatever line it is on.
+fn note_key(note: &Note) -> String {
+    text_sha256(&format!("{MARKER}\n{:?}", note.about))
+}
+
 fn render(scans: &[Written], writer: Writer, left: &Left) -> Option<Report> {
     let mut findings = Vec::new();
     let mut warned = Vec::new();
     let mut failures = Vec::new();
     let mut skipped = Vec::new();
+    let notes: Vec<Note> = scans
+        .iter()
+        .flat_map(|written| written.scanned.ignores.clone())
+        .collect();
+    let listed = notes.len().min(MAX_HITS);
+    let mut ignored = ignores::describe(&notes[..listed]);
+    if notes.len() > listed {
+        ignored.push(format!("{} more are not listed", notes.len() - listed));
+    }
+    let mut can_ignore = false;
     for Written { scanned, .. } in scans {
         for result in &scanned.results {
             let resolved = &result.resolved;
             match &result.hits {
                 Ok(hits) => {
+                    can_ignore |=
+                        !hits.is_empty() && matches!(resolved.rule.check, Check::AstGrep { .. });
                     for hit in hits {
                         let at = match hit.finding.line {
                             Some(line) => format!("{}:{line}", scanned.rel),
@@ -361,7 +387,12 @@ fn render(scans: &[Written], writer: Writer, left: &Left) -> Option<Report> {
             skipped.push(format!("{} on {}", scanned.skipped.join(", "), scanned.rel));
         }
     }
-    if findings.is_empty() && warned.is_empty() && failures.is_empty() && skipped.is_empty() {
+    if findings.is_empty()
+        && warned.is_empty()
+        && failures.is_empty()
+        && skipped.is_empty()
+        && ignored.is_empty()
+    {
         return None;
     }
     if skipped.len() > MAX_SKIPPED {
@@ -390,6 +421,17 @@ fn render(scans: &[Written], writer: Writer, left: &Left) -> Option<Report> {
         parts.push(format!(
             "oncebitten: {matches}. They do not fail the push gate. Fix each finding that is right:\n{}",
             warned.join("\n")
+        ));
+    }
+    if can_ignore {
+        parts.push(format!(
+            "oncebitten: where a code rule is wrong at one place, a comment on that line or the line above ignores it: `{MARKER} <rule>: <reason>`. A check or push of this file then warns with your reason."
+        ));
+    }
+    if !ignored.is_empty() {
+        parts.push(format!(
+            "oncebitten: ignore comments, which a check or push of this file also shows:\n{}",
+            ignored.join("\n")
         ));
     }
     if !failures.is_empty() {

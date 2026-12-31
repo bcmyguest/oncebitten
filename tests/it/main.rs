@@ -50,6 +50,7 @@ mod hooks_scope;
 mod hooks_steer;
 mod host;
 mod hosts;
+mod ignores;
 mod init;
 #[cfg(feature = "intent")]
 mod intent_fixture;

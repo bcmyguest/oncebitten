@@ -17,6 +17,7 @@ use crate::check::{self, Checked};
 use crate::engine::astgrep::Scanner;
 use crate::engine::native::{self, GIT_LOCATION};
 use crate::engine::{Finding, Outcome};
+use crate::ignores::{self, Comments};
 use crate::registry::Resolved;
 use crate::rule::Check;
 use crate::sources::{self, git, git_bytes};
@@ -106,14 +107,18 @@ impl<'a> Snapshot<'a> {
         })
     }
 
-    /// Like `check::run_rules` without `[needs]`, on the commit's content.
-    pub fn run_rules(&self, rules: &[&Resolved], warnings: &mut Vec<String>) -> Vec<Checked> {
+    /// Like `check::run_rules` without `[needs]`, on the commit's content; also its ignore comments.
+    pub fn run_rules(
+        &self,
+        rules: &[&Resolved],
+        warnings: &mut Vec<String>,
+    ) -> (Vec<Checked>, Comments) {
         let rules: Vec<&Resolved> = rules
             .iter()
             .copied()
             .filter(|resolved| check::runs(resolved, false))
             .collect();
-        let mut scanned = self.scan(&rules, warnings);
+        let (mut scanned, comments) = self.scan(&rules, warnings);
         let checked = rules
             .iter()
             .enumerate()
@@ -128,11 +133,15 @@ impl<'a> Snapshot<'a> {
             })
             .collect();
         warnings.extend(self.checkout_note());
-        checked
+        (checked, comments)
     }
 
     /// The outcome of each ast-grep rule by its index, from one read of the files they select.
-    fn scan(&self, rules: &[&Resolved], warnings: &mut Vec<String>) -> BTreeMap<usize, Outcome> {
+    fn scan(
+        &self,
+        rules: &[&Resolved],
+        warnings: &mut Vec<String>,
+    ) -> (BTreeMap<usize, Outcome>, Comments) {
         let mut outcomes = BTreeMap::new();
         let mut scanners = Vec::new();
         for (index, resolved) in rules.iter().enumerate() {
@@ -153,9 +162,10 @@ impl<'a> Snapshot<'a> {
         let wanted: Vec<&File> = self
             .files
             .iter()
-            .filter(|file| scanners.iter().any(|(_, s)| s.applies(&file.path)))
+            .filter(|file| ignores::readable(&file.path))
             .collect();
         let mut found: BTreeMap<usize, Vec<Finding>> = BTreeMap::new();
+        let mut comments = Comments::new();
         let read = self.read(&wanted, |file, content| {
             let content = match content {
                 Object::Blob(content) => String::from_utf8(content)
@@ -163,9 +173,16 @@ impl<'a> Snapshot<'a> {
                 Object::Other => return,
                 Object::Missing(why) => Err(format!("{}: {why}", file.path)),
             };
-            if content
-                .as_ref()
-                .is_ok_and(|text| text.as_bytes().starts_with(LFS_POINTER))
+            if let Ok(text) = &content {
+                let ignores = ignores::read(&file.path, text);
+                if !ignores.is_empty() {
+                    comments.insert(file.path.clone(), ignores);
+                }
+            }
+            if scanners.iter().any(|(_, s)| s.applies(&file.path))
+                && content
+                    .as_ref()
+                    .is_ok_and(|text| text.as_bytes().starts_with(LFS_POINTER))
             {
                 warnings.push(format!(
                     "{} is stored in Git LFS and git lfs is not set up here, so code rules read only its pointer",
@@ -196,7 +213,7 @@ impl<'a> Snapshot<'a> {
                 outcomes.entry(index).or_insert(Outcome::Fired(findings));
             }
         }
-        outcomes
+        (outcomes, comments)
     }
 
     /// Hands over each file's content as a checkout would hold it, line endings aside.

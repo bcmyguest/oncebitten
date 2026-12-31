@@ -10,6 +10,7 @@ use crate::engine::Outcome;
 use crate::exceptions;
 use crate::gate::{self, Report, Stage};
 use crate::gate_json::{self, RangeView};
+use crate::ignores;
 
 pub const SCHEMA: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
@@ -129,6 +130,8 @@ struct Properties {
     known: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     excepted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ignored: Option<usize>,
 }
 
 pub fn report(report: &Report, stage: Stage) -> Log {
@@ -195,11 +198,18 @@ pub fn report(report: &Report, stage: Stage) -> Log {
             .iter()
             .map(|(id, reason)| notification("warning", &gate::skip_warning(id, reason), id)),
     );
-    execution.extend(report.warnings.iter().map(|warning| Notification {
-        level: "warning",
-        message: text(warning),
-        associated_rule: None,
-    }));
+    let ignored = ignores::describe(&report.ignores);
+    execution.extend(
+        report
+            .warnings
+            .iter()
+            .chain(&ignored)
+            .map(|warning| Notification {
+                level: "warning",
+                message: text(warning),
+                associated_rule: None,
+            }),
+    );
     execution.extend(report.changes.iter().map(|change| Notification {
         level: "note",
         message: text(&gate::change_note(stage, change)),
@@ -235,6 +245,7 @@ pub fn report(report: &Report, stage: Stage) -> Log {
             range: Some(gate_json::range(&report.range)),
             known: Some(report.known),
             excepted: Some(report.excepted),
+            ignored: Some(ignores::hidden(&report.ignores)),
         },
     )
 }
@@ -261,6 +272,7 @@ pub fn failure(stage: Stage, exit_code: i32, errors: &[String]) -> Log {
             range: None,
             known: None,
             excepted: None,
+            ignored: None,
         },
     )
 }

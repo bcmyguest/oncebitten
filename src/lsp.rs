@@ -27,6 +27,7 @@ use url::Url;
 
 use crate::config;
 use crate::engine::Finding;
+use crate::ignores;
 use crate::live;
 use crate::proof;
 use crate::registry::Resolved;
@@ -166,6 +167,21 @@ pub fn diagnostics(
                 ..base_diagnostic(resolved)
             }),
         }
+    }
+    for note in &scanned.ignores {
+        let line = u32::try_from(note.line - 1).unwrap_or(u32::MAX);
+        let start = Position::new(line, 0);
+        diagnostics.extend(
+            ignores::describe(std::slice::from_ref(note))
+                .into_iter()
+                .map(|message| Diagnostic {
+                    range: Range::new(start, start),
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    source: Some(SOURCE.to_owned()),
+                    message,
+                    ..Default::default()
+                }),
+        );
     }
     Ok(diagnostics)
 }

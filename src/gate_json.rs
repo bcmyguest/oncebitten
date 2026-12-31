@@ -7,6 +7,7 @@ use crate::check::Checked;
 use crate::engine::{Finding, Outcome};
 use crate::exceptions;
 use crate::gate::{self, Range, Report, Stage};
+use crate::ignores;
 use crate::proof::Validity;
 
 pub const VERSION: u32 = 1;
@@ -23,6 +24,7 @@ pub struct ReportView {
     proofs: Vec<ProofView>,
     known: usize,
     excepted: usize,
+    ignored: usize,
     expired_exceptions: Vec<String>,
     warnings: Vec<String>,
     hints: Vec<String>,
@@ -107,12 +109,14 @@ pub fn report(report: &Report, stage: Stage) -> ReportView {
             .collect(),
         known: report.known,
         excepted: report.excepted,
+        ignored: ignores::hidden(&report.ignores),
         expired_exceptions: report.expired.iter().map(exceptions::describe).collect(),
         warnings: report
             .skipped
             .iter()
             .map(|(id, reason)| gate::skip_warning(id, reason))
             .chain(report.warnings.iter().cloned())
+            .chain(ignores::describe(&report.ignores))
             .collect(),
         hints: report.hints.clone(),
     }
