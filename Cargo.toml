@@ -78,7 +78,7 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
-jsonschema = { version = "0.66.1", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
 
 # Full debug info made a fresh target/ 11 GB when each tests/*.rs file linked its own binary.
 [profile.dev]
