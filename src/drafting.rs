@@ -285,8 +285,15 @@ pub fn tried(rule: &Rule, request: &Request) -> Vec<String> {
     let nearby = nearby
         .into_iter()
         .filter(|text| !forms.blocked.contains(text) && !forms.missed.contains(text));
-    let (blocked, spared): (Vec<_>, Vec<_>) = nearby.partition(|text| spellings::hits(regex, text));
+    let (blocked, mut spared): (Vec<_>, Vec<_>) =
+        nearby.partition(|text| spellings::hits(regex, text));
     forms.blocked.extend(blocked);
+    let subject = named::subject(asked.bad, regex).filter(|_| !forms.known);
+    if let Some(subject) = subject {
+        let (blocked, missed) = shapes(&subject, regex);
+        forms.blocked.extend(blocked);
+        spared.extend(missed);
+    }
     if plainly(rule, &request.bad, rule.effect()).is_some() {
         forms.blocked_after.clear();
     }
@@ -492,10 +499,31 @@ fn pipe_for(request: &Request, exact: bool) -> Option<Pipe> {
     })
 }
 
+/// The shapes of `subject` that `regex` finds, in one line when it finds them all, and the others.
+fn shapes(subject: &str, regex: &str) -> (Vec<String>, Vec<String>) {
+    let shapes = named::shapes(subject);
+    let added: Vec<String> = shapes
+        .iter()
+        .map(|(added, _)| format!("`{added}`"))
+        .collect();
+    let lines = shapes.into_iter().map(|(_, line)| line);
+    let (blocked, missed): (Vec<_>, Vec<_>) = lines.partition(|line| spellings::hits(regex, line));
+    match (&added[..], missed.is_empty()) {
+        ([start @ .., last], true) => (
+            vec![format!(
+                "{subject}, followed by {} or {last}",
+                start.join(", ")
+            )],
+            missed,
+        ),
+        _ => (blocked, missed),
+    }
+}
+
 fn unknown(command: &str) -> String {
     format!(
-        "not tried: other spellings of `{}`, short and long flags included, because oncebitten \
-         does not know this command; one that must be blocked too needs a rule of its own",
+        "not tried: other spellings of `{}`, because oncebitten knows its syntax, not \
+         its meaning; one that must be blocked too needs a rule of its own",
         named::shown(command)
     )
 }

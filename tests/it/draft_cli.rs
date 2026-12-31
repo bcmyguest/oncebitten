@@ -1757,3 +1757,52 @@ fn a_draft_that_stops_the_bare_command_says_so() {
     let sentence = "blocks `git stash` with nothing after it, however the line runs it: behind";
     assert!(shown.contains(sentence), "{shown}");
 }
+
+const SHAPES: [&str; 4] = ["-x", "--long", "'two words'", "-- a/path"];
+
+#[test]
+fn a_command_without_a_table_is_tried_in_every_shape() {
+    for (bad, subject) in [
+        ("git stash", "git stash"),
+        ("frobnicate widget one", "frobnicate widget"),
+        (
+            "terraform apply -auto-approve",
+            "terraform apply -auto-approve",
+        ),
+        ("make", "make"),
+    ] {
+        let drafted = shown("Never do that", bad, "echo hi");
+        let (blocked, _) = nearby(&drafted);
+        let line = format!("{subject}, followed by `-x`, `--long`, `'two words'` or `-- a/path`");
+        assert!(blocked.contains(&line.as_str()), "{bad}: {drafted}");
+        let limit = "because oncebitten knows its syntax, not its meaning";
+        assert!(drafted.contains(limit), "{drafted}");
+    }
+}
+
+#[test]
+fn a_regex_that_lists_the_forms_of_a_command_shows_the_shapes_it_misses() {
+    let repo = Repo::new();
+    let mut args = pipe("Never stash", "git stash", "git worktree add ../x");
+    args.extend(["--regex", r"^git\s+stash(\s+(push|save|-\S+))*$"]);
+    let shown = stdout(&repo.run(&args, &[]));
+    let (blocked, missed) = nearby(&shown);
+    for (shape, found) in SHAPES.iter().zip([true, true, false, false]) {
+        let form = format!("git stash {shape}");
+        assert_eq!(blocked.contains(&form.as_str()), found, "{form}: {shown}");
+        assert_eq!(missed.contains(&form.as_str()), !found, "{form}: {shown}");
+    }
+}
+
+#[test]
+fn a_rule_for_a_bare_command_says_that_it_blocks_what_follows_too() {
+    let drafted = shown("Never stash", "git stash", "git worktree add ../x");
+    let line = "it blocks every `git stash`, whatever follows; if one of them must stay allowed";
+    assert!(drafted.contains(line), "{drafted}");
+}
+
+#[test]
+fn a_command_with_a_table_is_tried_on_its_table_alone() {
+    let drafted = shown("Never do that", "npm install left-pad", "pnpm add left-pad");
+    assert!(!drafted.contains("two words"), "{drafted}");
+}

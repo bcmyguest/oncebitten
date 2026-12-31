@@ -514,3 +514,12 @@ fn the_prompt_says_when_each_message_is_read() {
         "Its rationale is the message the agent reads when it tries to finish: one imperative sentence"
     ));
 }
+
+#[test]
+fn the_prompt_prefers_the_whole_subcommand_to_a_regex_that_lists_its_forms() {
+    let prompt = oncebitten::triage::prompt::INSTRUCTIONS;
+    assert!(
+        prompt.contains("Leave trigger null when the program with its subcommand is the mistake")
+    );
+    assert!(prompt.contains("never write a regex that lists the forms of one subcommand"));
+}

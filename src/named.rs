@@ -13,6 +13,8 @@ const REF_BEFORE: &str = r"'?\+?(?:[^\s:']*:)?(?:refs/heads/)?";
 const HEADS: &str = "refs/heads/";
 /// Shell words that end the command.
 const OPERATORS: [&str; 6] = ["|", "||", "&&", ";", "&", "|&"];
+/// A short flag, a long flag, a quoted argument and a path after `--`.
+const SHAPES: [&str; 4] = ["-x", "--long", "'two words'", "-- a/path"];
 const BRANCH_UNKNOWN: &str =
     "it pushes the branch you are on, and a rule reads the command, not the branch";
 
@@ -250,6 +252,13 @@ pub fn nearby(bad: &str) -> Vec<String> {
     unique
 }
 
+/// `subject` with each kind of word a shell line can add. This is syntax: it says nothing
+/// about what the command does with that word.
+pub fn shapes(subject: &str) -> Vec<(&'static str, String)> {
+    let shape = |added: &&'static str| (*added, format!("{subject} {added}"));
+    SHAPES.iter().map(shape).collect()
+}
+
 /// `bad` without a `sudo` that neither the sentence nor an allowed example is about.
 pub fn without_sudo<'a>(sentence: &str, bad: &'a str, allowed: &[&str]) -> &'a str {
     match bad.strip_prefix("sudo ").map(str::trim_start) {
@@ -300,12 +309,10 @@ pub fn reach(bad: &str, regex: &str) -> Option<String> {
         shown = program.to_owned();
     }
     if hits(regex, &format!("{shown} oncebitten")) {
-        return (!args.is_empty()).then(|| {
-            format!(
-                "it blocks every `{shown}`, whatever follows; if one of them must stay allowed, \
-                 draft it again with that command: --clean '{shown} ...'"
-            )
-        });
+        return Some(format!(
+            "it blocks every `{shown}`, whatever follows; if one of them must stay allowed, \
+             draft it again with that command: --clean '{shown} ...'"
+        ));
     }
     let without = |word: &String| {
         let rest = bad.split_whitespace().filter(|given| given != word);
