@@ -259,7 +259,7 @@ When a prompt has a sentence that starts with "never", "always", "from now on", 
 
 ## Accepting a proposal
 
-When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Claude Code, so its permission prompt shows you the rule, and refuses the command on the other hosts. See [Who can accept](proposals.md#who-can-accept).
+When an agent runs `oncebitten proposals accept`, the hook answers `ask` on Claude Code, so its permission prompt shows you the rule. It refuses the command on the other hosts, in a session nobody attends, and when the command does anything else too. See [Who can accept](proposals.md#who-can-accept).
 
 ## Session-start notice
 

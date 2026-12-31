@@ -42,7 +42,7 @@ oncebitten proposals show <id>
 
 For each proposal, show the user the theme, the draft rule and its fixtures, for a command rule the forms it blocks and does not block, the existing hits and any `possible duplicate` mark. Then ask: accept, reject, or leave it queued.
 
-- Never run `oncebitten proposals accept` until the user says to accept that proposal. Approval of one proposal covers that proposal only. Claude Code then asks the user to confirm; when `accept` is refused instead, give the user the command it prints for their own terminal.
+- Never run `oncebitten proposals accept` until the user says to accept that proposal. Approval of one proposal covers that proposal only, so run each `accept` alone: no `cd`, pipe or second command. Claude Code then asks the user to confirm; when `accept` is refused instead, give the user the command it prints for their own terminal.
 - On reject, pass the user's reason: `oncebitten proposals reject <id> --reason "<reason>"`, or `--duplicate-of <other-id>` when they confirm a duplicate.
 - A judge proposal cannot be accepted until `oncebitten judge eval` measures its precision; say so and leave it queued.
 - An unproven proposal is not accepted; `accept` exits 2 without a valid `proof.json`. Report the replay reason from `proposals show`.

@@ -188,7 +188,7 @@ fn wrapped_accepts_are_seen_and_other_commands_are_not() {
     ] {
         let answer = hook(&repo, "claude", Some("default"), command);
         assert_eq!(
-            answer["hookSpecificOutput"]["permissionDecision"], "ask",
+            answer["hookSpecificOutput"]["permissionDecision"], "deny",
             "{command}"
         );
     }

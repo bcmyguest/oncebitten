@@ -54,7 +54,7 @@ oncebitten proposals list         # rules that wait; then show, accept, reject o
 oncebitten check                  # run active rules on your uncommitted changes (a push is judged by its commits)
 oncebitten post-edit --host claude  # hook: rule findings back to the agent after each edit or shell command (hooks install adds it)
 oncebitten lsp                    # opt-in language server: rule violations as diagnostics
-oncebitten rules promote <id>     # make a rule that only warns or reminds block; a person runs it
+oncebitten rules promote <id>     # make a rule that only warns or reminds block; needs a person's yes
 oncebitten replay <rule-id>       # prove a rule on its fixtures; writes proof.json
 oncebitten gate pr --base origin/main   # CI gate: new violations of the base branch's active block rules
 oncebitten baseline update        # accept today's violations in .oncebitten/baseline.json; asks you first

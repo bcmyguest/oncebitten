@@ -2384,6 +2384,7 @@ fn show_proposal(store: &Store, inputs: &Inputs, id: &str) -> Result<()> {
             }
             let effect = approval::effect_text(&rule, Wish::AsDrafted);
             println!("effect once accepted: {effect}");
+            println!("{}", approval::contents_line(&proof::dir_hash(dir)?));
         }
         if let Some(text) = approval::replaced(store, inputs, &row, Wish::AsDrafted)? {
             println!("{text}");
@@ -2654,13 +2655,9 @@ fn run_rules(action: RulesAction) -> Result<()> {
         }
         RulesAction::Promote { id } => {
             use std::io::IsTerminal;
-            if let Some(why) = approval::no_person(&inputs, std::io::stdin().is_terminal()) {
-                eprintln!(
-                    "error: {why}. Only a person can make a rule block. Ask the user to run \
-                     this in their own terminal: {} rules promote {id}",
-                    hooks::command_name()
-                );
-                std::process::exit(2)
+            let terminal = std::io::stdin().is_terminal();
+            if let Err(error) = person_promotes(&inputs, &id, terminal) {
+                exit_could_not_run(Failure::CouldNotRun(error));
             }
             match lifecycle::promote(&inputs, &id) {
                 Ok(file) => println!("{id} now blocks, in {}", file.display()),
@@ -2731,6 +2728,17 @@ fn print_rule(entry: &Resolved) {
 fn ask_before_off(inputs: &Inputs, off: Off<'_>, id: &str) {
     if let Err(error) = person_turns_off(inputs, off, id) {
         exit_could_not_run(Failure::CouldNotRun(error));
+    }
+}
+
+fn person_promotes(inputs: &Inputs, id: &str, terminal: bool) -> Result<()> {
+    if let Some(rule) = lifecycle::promotable(inputs, id) {
+        let change = Change::promote(&rule, id)?;
+        return approval::require_change(inputs, &change, terminal, now_millis()?);
+    }
+    match approval::no_person(inputs, terminal) {
+        Some(why) => anyhow::bail!("{why}. {}", approval::promote_refusal(id)),
+        None => Ok(()),
     }
 }
 

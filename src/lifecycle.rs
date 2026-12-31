@@ -82,6 +82,11 @@ pub fn turns_off(inputs: &Inputs, id: &str) -> Option<Resolved> {
         .filter(|found| found.rule.status == Status::Active)
 }
 
+/// The rule that promoting `id` would make block; `None` when it would refuse.
+pub fn promotable(inputs: &Inputs, id: &str) -> Option<Resolved> {
+    turns_off(inputs, id).filter(|found| found.rule.may_block() || found.rule.mode == Mode::Warn)
+}
+
 /// Retires `old` because `new` took its place; `None` when it is not on any more.
 pub fn replace(inputs: &Inputs, old: &str, new: &str) -> Result<Option<PathBuf>, Failure> {
     let on = rules::beside(inputs, old)?
