@@ -282,11 +282,13 @@ From 0.15.0 a drafted command rule looks for the program and its subcommand: `gi
 | The allowed command has the same program and subcommand | the one word it lacks |
 | The verdict says a wildcard is the mistake, as in `rtk ls -d a/* b/*` | the command with a wildcard; a quoted `*` counts too |
 | The wider rule would block a command that succeeded in this repository, outside the corrected turns | the first flag |
+| The program takes no subcommand, as in `grep -rn x`, or only runs another one, as in `rtk grep -rn x` | the first flag |
 
-In the last case `proposals show` says so directly above `effect once accepted`:
+In the last two cases `proposals show` says so directly above `effect once accepted`:
 
 ```
 it blocks `git stash push` only with `-q`: without `-q` it would also block `git stash push -m keep`, which succeeded here
+it blocks `grep` only with `-rn`: without `-rn` it would block every `grep`
 ```
 
 It prints the same line when the allowed command differs in more than one word and the verdict names none of them: the rule then needs the first flag, and may miss the mistake.

@@ -11,6 +11,7 @@ use crate::rule::{
     self, example_name, is_fixture_named, is_kebab_case, stored_name, Action, At, Check, Mode,
     OnOpaque, Status, Steer, Trigger,
 };
+use crate::shell;
 use crate::spellings::{self, Drafted, Valued};
 use crate::steer::{self, Matcher, SteerEvent};
 
@@ -36,6 +37,8 @@ const STARTERS: [(&str, &str); 12] = [
     ("uv", "run"),
     ("yarn", "exec"),
 ];
+/// Programs, beside the shell launchers, that run another program.
+const PROGRAM_RUNNERS: [&str; 5] = ["bunx", "npx", "pipx", "rtk", "uvx"];
 /// Subcommands that take one more: `docker volume prune`; `*` is every one.
 const NESTED: [(&str, &str); 17] = [
     ("aws", "*"),
@@ -472,6 +475,19 @@ impl Head<'_> {
             said.push_str(word);
         }
         said
+    }
+
+    /// Whether `said` is a whole program: nothing after it is a subcommand, or it
+    /// is a program that another one starts.
+    pub fn is_program(&self) -> bool {
+        let starts = |sub: &&str| STARTERS.contains(&(self.program.as_str(), *sub));
+        self.words.is_empty()
+            || self.words.first().is_some_and(starts)
+            || PROGRAM_RUNNERS.contains(&self.program.as_str())
+            || RUNNERS
+                .iter()
+                .any(|(name, sub)| self.program == format!("{name} {sub}"))
+            || shell::is_launcher(&self.program)
     }
 
     /// Whether only `base`, and no regex for `said`, finds the command.

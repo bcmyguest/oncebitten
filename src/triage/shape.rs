@@ -13,6 +13,8 @@ use crate::triage::draft::{
 
 const GLOB_CHARS: [char; 3] = ['*', '?', '['];
 const GLOB_WORDS: &str = r"(?i)\b(?:glob(?:s|bing|bed)?|wildcards?|asterisks?)\b";
+/// Stands for an argument nobody would name.
+const ANY_ARGUMENT: &str = "x";
 const ELLIPSES: [&str; 2] = ["...", "…"];
 
 /// A command an agent ran by mistake, and what triage said about it.
@@ -35,13 +37,21 @@ pub struct Look {
     pub contains: Option<String>,
 }
 
-/// A rule that needs `flag`, because without it the rule would also block `spares`.
+/// A rule that needs `flag`, which nobody named.
 pub struct Narrowed<'a> {
     pub said: String,
     pub flag: &'a str,
-    pub spares: &'a str,
-    /// Whether `spares` is the allowed example, not a recorded command.
-    pub allowed: bool,
+    pub spares: Spares<'a>,
+}
+
+/// What the rule would block without the flag.
+pub enum Spares<'a> {
+    /// Every call of a program.
+    Program,
+    /// The allowed example.
+    Allowed(&'a str),
+    /// A recorded command.
+    Ran(&'a str),
 }
 
 impl Mistake<'_> {
@@ -55,6 +65,12 @@ impl Mistake<'_> {
             Some(head) => self.unnamed(&head),
             None => false,
         };
+        let whole = command_head(bad)
+            .filter(|head| unnamed && head.is_program())
+            .is_some_and(|head| trigger.finds(&format!("{} {ANY_ARGUMENT}", head.said())));
+        if whole {
+            return false;
+        }
         if trigger.is_precise() || !unnamed {
             return true;
         }
@@ -106,6 +122,9 @@ impl Mistake<'_> {
                 harmless: None,
             });
         }
+        if head.is_program() {
+            return Ok(Shape::default());
+        }
         let Some(harmless) = ran.iter().find(|ran| wide.finds(ran)) else {
             return Ok(Shape::of(wide));
         };
@@ -116,8 +135,7 @@ impl Mistake<'_> {
         })
     }
 
-    /// Why the rule needs a flag nobody named: the command without it would also be
-    /// the allowed example, or one of `ran`.
+    /// Why the rule needs a flag nobody named, given the commands that `ran`.
     pub fn narrowed_by<'c>(
         &'c self,
         trigger: &CommandTrigger,
@@ -126,24 +144,24 @@ impl Mistake<'_> {
         let bad = after_cd(self.bad.trim());
         let head = command_head(bad)?;
         let flag = head.flag.filter(|_| self.unnamed(&head))?;
-        if trigger.is_precise() || trigger.command != command_trigger(bad) {
+        let only_with_flag = trigger.finds(&format!("{} {flag}", head.said()))
+            && !trigger.finds(&without(bad, |word| word == flag));
+        let default = trigger.command == command_trigger(bad);
+        if trigger.is_precise() || !(default || only_with_flag) {
             return None;
         }
         let wide = Look::of(wide(&head, bad));
-        let narrowed = |spares, allowed| Narrowed {
+        let spares = match self.fixed.filter(|fixed| wide.finds(fixed)) {
+            Some(_) if self.missing(&head).as_deref() == Some(flag) => return None,
+            Some(fixed) => Spares::Allowed(fixed),
+            None if head.is_program() => Spares::Program,
+            None => Spares::Ran(ran.iter().find(|ran| wide.finds(ran))?),
+        };
+        Some(Narrowed {
             said: head.said(),
             flag,
             spares,
-            allowed,
-        };
-        match self.fixed.filter(|fixed| wide.finds(fixed)) {
-            Some(_) if self.missing(&head).as_deref() == Some(flag) => None,
-            Some(fixed) => Some(narrowed(fixed, true)),
-            None => {
-                let ran = ran.iter().find(|ran| wide.finds(ran))?;
-                Some(narrowed(ran, false))
-            }
-        }
+        })
     }
 
     /// Whether the first flag of the command is there by chance.

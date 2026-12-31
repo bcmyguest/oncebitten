@@ -387,6 +387,52 @@ fn show_says_so_when_the_allowed_command_keeps_the_rule_narrow() {
 }
 
 #[test]
+fn a_program_without_a_subcommand_keeps_its_flag_and_show_says_why() {
+    for (bad, flag, every, spared) in [
+        ("grep -rn x", "-rn", "grep", "grep x file"),
+        ("rm -r build", "-r", "rm", "rm notes.txt"),
+        ("ls -la", "-la", "ls", "ls src"),
+        ("npx jest -u", "-u", "npx jest", "npx jest src"),
+        (
+            "npm exec jest -u",
+            "-u",
+            "npm exec jest",
+            "npm exec jest src",
+        ),
+        (
+            "uv run pytest -x",
+            "-x",
+            "uv run pytest",
+            "uv run pytest a.py",
+        ),
+        ("rtk grep -rn x", "-rn", "rtk grep", "rtk grep x file"),
+        ("sudo grep -rn x", "-rn", "sudo grep", "sudo grep x file"),
+    ] {
+        let models_own = json!({
+            "command": format!("^{}\\s", regex::escape(every)), "contains": null, "piped_into": null
+        });
+        for trigger in [json!(null), models_own] {
+            let case = Case::new();
+            let cluster = case.corrected(bad);
+            let said = Said {
+                cause: "The agent searched the wrong folder.",
+                fixed: "git status",
+                why: "That is the wrong folder. Run git status first.",
+            };
+            let answer = verdict::parse_answer(&answer_text(bad, &said, trigger)).unwrap();
+            let blocks = case.blocks(&cluster, &answer);
+            assert!(blocks(bad), "{bad}");
+            assert!(!blocks(spared), "{bad}");
+            let shown = case.show(&cluster);
+            let note = format!(
+                "it blocks `{every}` only with `{flag}`: without `{flag}` it would block every `{every}`\neffect once accepted:"
+            );
+            assert!(shown.contains(&note), "{shown}");
+        }
+    }
+}
+
+#[test]
 fn a_command_of_the_corrected_turn_is_no_reason_to_stay_narrow() {
     let case = Case::new();
     for session in ["s1", "s2"] {

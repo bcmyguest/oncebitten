@@ -29,7 +29,7 @@ use crate::triage::draft::{
 };
 use crate::triage::flow::corrected_turns;
 use crate::triage::prompt::{bound, classes_block, context_block, KnownClass};
-use crate::triage::shape::Mistake;
+use crate::triage::shape::{Mistake, Spares};
 use crate::triage::verdict::Answer;
 
 pub const LIST_HINT: &str = "oncebitten proposals list";
@@ -709,13 +709,19 @@ pub fn narrow_note(row: &ProposalRow, rule: &Rule, dir: &Path) -> Option<String>
     };
     let narrow = mistake.narrowed_by(&trigger, &ran)?;
     let (said, flag) = (narrow.said, narrow.flag);
-    let why = match narrow.allowed {
-        true => "which is the allowed example",
-        false => "which succeeded here",
+    let shown = |command| bound(&redact(command), MAX_SHOWN_COMMAND);
+    let spares = match narrow.spares {
+        Spares::Program => format!("block every `{said}`"),
+        Spares::Allowed(command) => {
+            format!(
+                "also block `{}`, which is the allowed example",
+                shown(command)
+            )
+        }
+        Spares::Ran(command) => format!("also block `{}`, which succeeded here", shown(command)),
     };
     Some(format!(
-        "it blocks `{said}` only with `{flag}`: without `{flag}` it would also block `{}`, {why}",
-        bound(&redact(narrow.spares), MAX_SHOWN_COMMAND)
+        "it blocks `{said}` only with `{flag}`: without `{flag}` it would {spares}"
     ))
 }
 
