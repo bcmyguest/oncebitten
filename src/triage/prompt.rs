@@ -126,7 +126,10 @@ or a flag; it also sees here-document bodies, spans lines only with (?s), and ma
 piped_into is set when the pipe is the mistake: a regex on the command that takes the output, such as ^(tail|head)\\b. \
 bad is the full recorded command line and fixed the same work without the mistake, which the trigger must not match. \
 Set contains and piped_into to null when they do not apply. With trigger null, oncebitten triggers on the program \
-plus its first flag or subcommand. trigger is null in every other draft. \
+plus its subcommand. When one flag or argument is the mistake, name it in root_cause, alone in backticks, such as `--force`, \
+and oncebitten triggers on it too; do not name a flag that is there by chance. trigger is null in every other draft. \
+The agent reads a command steer's rationale at the moment the command is refused: \
+say why it is refused and what to run instead, never what to verify before finishing. \
 For a user-correction cluster, when a command listed under corrected turns is the mistake, \
 proposed_fix_kind is agent-workflow and the draft is a steer whose bad command is that command; \
 with no such command the draft is a prompt steer or null. \

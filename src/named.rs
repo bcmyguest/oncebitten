@@ -338,7 +338,7 @@ fn arguments(head: &Head, words: &[String]) -> Vec<String> {
 }
 
 /// `base` followed by every one of `pieces`, two of them in either order.
-fn with_words(base: &str, pieces: &[String]) -> String {
+pub fn with_words(base: &str, pieces: &[String]) -> String {
     let piece = |word: &String| {
         let word = shlex::try_quote(word).map_or_else(|_| word.clone(), |word| word.into_owned());
         format!(r"{WORDS}\s+{}", escape(&word))
@@ -352,7 +352,7 @@ fn with_words(base: &str, pieces: &[String]) -> String {
 }
 
 /// The words of the first command of `line`, unquoted.
-fn words_of(line: &str) -> Option<Vec<String>> {
+pub fn words_of(line: &str) -> Option<Vec<String>> {
     let words = shlex::split(line)?;
     let end = words
         .iter()

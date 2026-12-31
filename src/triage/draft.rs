@@ -72,10 +72,14 @@ const CHECK_FILE: &str = "check.yml";
 const FIXTURES_DIR: &str = "fixtures";
 const CORPUS_DIR: &str = "corpus";
 const EVENT_EXTENSION: &str = "json";
+/// Starts the name of a corpus file that holds a recorded command.
+pub const RECORDED_PREFIX: &str = "corpus-";
 /// The tool glob of a drafted command rule: the shell tool of every host.
 pub const SHELL_TOOLS: &str = "{bash,shell,run_shell_command}";
 /// The `[needs].model` a judge draft declares; `needs::MODELS` lists the known ones.
 const JUDGE_MODEL: &str = "claude-p";
+/// A message for the end of a turn: "Before you finish, verify ...".
+const CLOSING: &str = r"(?i)(?:^\s*(?:please\s+)?|\b(?:verify|check|confirm|ensure|review|make sure)\b[^.!?]*\s)before\s+(?:you\s+|you['’]re\s+|you are\s+)?(?:finish|complet|conclud|wrap|end(?:ing)?\b|done\b|declar|marking|reporting)";
 
 /// The rule a triage call drafts beside its verdict. Every optional key may be
 /// absent or `null`; the schema lists them all so strict hosts accept it.
@@ -155,6 +159,16 @@ impl CommandTrigger {
             message: String::new(),
         };
         Matcher::new(&steer).map_err(anyhow::Error::msg)
+    }
+
+    /// Whether the trigger finds `command` when an agent runs it.
+    pub fn finds(&self, command: &str) -> bool {
+        let event = SteerEvent::Tool {
+            tool: "Bash".to_owned(),
+            command: Some(command.to_owned()),
+            paths: Vec::new(),
+        };
+        self.matcher().is_ok_and(|matcher| matcher.matches(&event))
     }
 
     /// Whether text or a pipe, not the command alone, is the mistake.
@@ -697,7 +711,7 @@ impl Draft {
             let mut files = Vec::with_capacity(corpus.len());
             for (index, text) in corpus.iter().enumerate() {
                 files.push(DraftFile {
-                    name: format!("corpus-{index}.json"),
+                    name: format!("{RECORDED_PREFIX}{index}.json"),
                     content: serde_json::to_string(&SteerEvent::Tool {
                         tool: tool.to_owned(),
                         command: Some(text.clone()),
@@ -751,6 +765,20 @@ impl Draft {
                     bail!("the drafted prompt regex fails its fixtures: {reason}")
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses a command steer whose message suits the end of a turn, not a refused command.
+    pub fn check_refusal(&self) -> Result<()> {
+        let closing = regex::Regex::new(CLOSING).expect("the pattern is a constant");
+        let refuses = self.engine == Engine::Steer && self.prompt.is_none();
+        if refuses && closing.is_match(&self.rationale) {
+            bail!(
+                "the rationale `{}` reads as a checklist for the end of a turn, but the agent \
+                 reads it when the command is refused: say why, and what to run instead",
+                self.rationale.trim()
+            );
         }
         Ok(())
     }

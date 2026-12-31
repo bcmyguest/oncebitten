@@ -47,7 +47,7 @@ The model comes from the target: `triage.default` or `triage.<host>` in your own
 
 ## Steer drafts
 
-When the cluster's evidence is a command, the draft may use `engine = "steer"` (see [proposals.md](proposals.md#steer-drafts)). A user-correction cluster qualifies when a command in its corrected turns is the mistake: the prompt asks for `proposed_fix_kind = "agent-workflow"` and a steer draft on that command. Triage writes `action = "deny"` for a command steer, and the rule blocks only after a person accepts it; `oncebitten proposals accept <id> --remind` makes it a reminder instead. Its fixtures come from the recorded command, so triage does not invent the bad case.
+When the cluster's evidence is a command, the draft may use `engine = "steer"` (see [proposals.md](proposals.md#steer-drafts)). A user-correction cluster qualifies when a command in its corrected turns is the mistake: the prompt asks for `proposed_fix_kind = "agent-workflow"` and a steer draft on that command. Triage writes `action = "deny"` for a command steer, and the rule blocks only after a person accepts it; `oncebitten proposals accept <id> --remind` makes it a reminder instead. Its fixtures come from the recorded command, so triage does not invent the bad case. From 0.15.0 an answer whose command steer has [a closing checklist as its message](proposals.md#the-message) is refused.
 
 ### Corrections that need no model
 

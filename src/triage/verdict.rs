@@ -104,7 +104,10 @@ pub fn parse_answer(text: &str) -> Result<Answer> {
     let draft = match raw.draft {
         Some(draft) if verdict.is_rule_shaped() => {
             let draft = draft.without_unusable_trigger();
-            draft.validate().context("verdict draft is invalid")?;
+            draft
+                .validate()
+                .and_then(|()| draft.check_refusal())
+                .context("verdict draft is invalid")?;
             Some(draft)
         }
         _ => None,
