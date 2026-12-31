@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::workdir::{add, End, Place, Walk};
+use crate::workdir::{add, End, Made, Place, Walk};
 
 const MAX_DEPTH: usize = 8;
 const PLACEHOLDER: &str = "$()";
@@ -272,6 +272,8 @@ pub struct Line {
     /// command that runs in another directory than the line starts in is also
     /// here as `git -C <that directory> <subcommand>`.
     pub acts: Vec<Act>,
+    /// The folders its `git` commands make.
+    pub made: Vec<Made>,
     /// Each `a | b | c`, inside scripts and compound commands too.
     pipelines: Vec<Pipeline>,
     /// How many substitutions the text being read is in.
@@ -1074,6 +1076,7 @@ fn peel(
             inner.assign(&assigned);
             let (places, paths) = inner.git(&args[..args.len() - rest.len()], rest);
             walk.learn(inner);
+            out.made.extend(Made::by(&places, rest));
             for path in paths {
                 let mut moved = vec!["git".to_owned(), "-C".to_owned(), path];
                 moved.extend_from_slice(rest);

@@ -720,10 +720,16 @@ fn linked_main(root: &Path) -> Option<PathBuf> {
     let gitdir = root.join(text.strip_prefix("gitdir:")?.trim());
     let worktrees = gitdir.parent().filter(|dir| dir.ends_with("worktrees"))?;
     let git = worktrees.parent().filter(|dir| dir.ends_with(GIT_MARKER))?;
+    let main = git.parent()?;
+    holds_checkout(main).then(|| main.to_path_buf())
+}
+
+/// Whether `dir` is a main checkout, with its own repository in `.git`.
+pub(crate) fn holds_checkout(dir: &Path) -> bool {
+    let git = dir.join(GIT_MARKER);
     // A bare repository can also be named `.git`; its parent holds no checkout.
     let config = std::fs::read_to_string(git.join("config")).unwrap_or_default();
-    let bare = config.lines().any(|line| line.trim() == "bare = true");
-    (git.is_dir() && !bare).then(|| git.parent().map(Path::to_path_buf))?
+    git.is_dir() && !config.lines().any(|line| line.trim() == "bare = true")
 }
 
 pub fn project_config_path(cwd: &Path) -> Option<PathBuf> {

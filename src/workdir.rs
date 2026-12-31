@@ -71,6 +71,15 @@ impl Place {
         }
     }
 
+    /// The path on disk for a session in `cwd`.
+    pub fn on_disk(&self, cwd: &Path, home: Option<&Path>) -> Option<PathBuf> {
+        let path = self.path.as_deref()?;
+        match path.strip_prefix(HOME) {
+            Some(rest) => Some(home?.join(rest.trim_start_matches('/'))),
+            None => Some(cwd.join(native(path))),
+        }
+    }
+
     /// The directory `word` names for a command that runs in `self`.
     fn join(&self, word: &str) -> Place {
         let path = expanded(word).and_then(|step| {
@@ -111,6 +120,73 @@ fn expanded(word: &str) -> Option<String> {
 
 fn is_rooted(path: &str) -> bool {
     path.starts_with(['/', '\\', '~']) || path.as_bytes().get(1) == Some(&b':')
+}
+
+/// A folder that a `git` command makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub path: Place,
+    /// Where `git worktree add` runs; `None` for a clone or a new repository.
+    pub repository: Option<Place>,
+    /// The branch it creates.
+    pub branch: Option<String>,
+}
+
+impl Made {
+    /// What the `git` subcommand and arguments in `rest` make when they act on `places`.
+    pub fn by(places: &[Place], rest: &[String]) -> Vec<Made> {
+        let [dir] = places else {
+            return Vec::new();
+        };
+        let own = |path: Place| Made {
+            path,
+            repository: None,
+            branch: None,
+        };
+        let words = rest.iter().skip(1).filter(|word| !word.starts_with('-'));
+        match rest.first().map(String::as_str) {
+            Some("worktree") if rest.get(1).is_some_and(|word| word == "add") => {
+                let Some((path, branch)) = new_worktree(&rest[2..]) else {
+                    return Vec::new();
+                };
+                vec![Made {
+                    path: dir.join(path),
+                    repository: Some(dir.clone()),
+                    branch: branch.map(str::to_owned),
+                }]
+            }
+            // Which word is the folder depends on the options, so each may be.
+            Some("clone") => words
+                .flat_map(|word| {
+                    let name = word.trim_end_matches('/').trim_end_matches(".git");
+                    [word, name.rsplit(['/', ':']).next().unwrap_or_default()]
+                })
+                .map(|word| own(dir.join(word)))
+                .collect(),
+            Some("init") => match words.clone().next() {
+                None => vec![own(dir.clone())],
+                Some(_) => words.map(|word| own(dir.join(word))).collect(),
+            },
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The folder and the new branch in the arguments of `git worktree add`.
+fn new_worktree(args: &[String]) -> Option<(&str, Option<&str>)> {
+    let mut branch = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if WORKTREE_VALUE_OPTIONS.contains(&word.as_str()) {
+            let value = words.next().map(String::as_str);
+            if word != "--reason" {
+                branch = value;
+            }
+        } else if !word.starts_with('-') {
+            return Some((word, branch));
+        }
+    }
+    None
 }
 
 /// A compound command that is still open.
@@ -467,18 +543,9 @@ impl Walk {
     }
 
     fn make(&mut self, dirs: &[Place], args: &[String]) {
-        let mut words = args.iter();
-        while let Some(word) = words.next() {
-            if WORKTREE_VALUE_OPTIONS.contains(&word.as_str()) {
-                words.next();
-            } else if !word.starts_with('-') {
-                if let [Place {
-                    path: Some(path), ..
-                }] = &[dirs[0].join(word)]
-                {
-                    self.made.push((path.clone(), true));
-                }
-                return;
+        if let Some((word, _)) = new_worktree(args) {
+            if let Some(path) = dirs[0].join(word).path {
+                self.made.push((path, true));
             }
         }
     }
@@ -545,10 +612,10 @@ impl Here {
         let path = match place.path.as_deref() {
             None => return true,
             Some("") if self.main.is_none() => return true,
-            Some(path) => path,
+            Some(_) => place,
         };
-        let found = self
-            .on_disk(path)
+        let found = path
+            .on_disk(&self.cwd, self.home.as_deref())
             .and_then(|path| path.canonicalize().ok())
             .filter(|path| place.git_dir || path.is_dir());
         let (Some(found), Some(main)) = (found, &self.main) else {
@@ -560,13 +627,6 @@ impl Here {
         match found.parent() {
             Some(tree) if found.ends_with(GIT_MARKER) => tree == main,
             _ => found.starts_with(main.join(GIT_MARKER)) && !found.join(COMMON_DIR).is_file(),
-        }
-    }
-
-    fn on_disk(&self, path: &str) -> Option<PathBuf> {
-        match path.strip_prefix(HOME) {
-            Some(rest) => Some(self.home.as_ref()?.join(rest.trim_start_matches('/'))),
-            None => Some(self.cwd.join(native(path))),
         }
     }
 }

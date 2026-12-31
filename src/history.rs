@@ -2,6 +2,8 @@
 //! prompt and tool call through the code live capture runs, and changes nothing;
 //! `keep` stores what a person said yes to.
 
+mod trees;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -27,6 +29,8 @@ use crate::setup;
 use crate::signal::{KIND_PROMPT, USER_CORRECTION};
 use crate::store::{self, Filed, PastEvent, SignalRow, Store, StoredEvent};
 use crate::triage::prompt::bound;
+
+use trees::Trees;
 
 pub const DEFAULT_SINCE: &str = "30d";
 /// A mistake last seen before this many days needs a second session.
@@ -169,6 +173,8 @@ enum Place {
     Project {
         root: PathBuf,
         checkout: PathBuf,
+        /// For a deleted worktree, when it became one.
+        deleted: Option<i64>,
     },
     Gone,
     NoRepository,
@@ -206,6 +212,8 @@ pub struct Found {
     since: i64,
     folder: PathBuf,
     sessions: BTreeMap<PathBuf, HashSet<String>>,
+    /// Those of `sessions` that ran in a git worktree since deleted.
+    deleted: HashSet<String>,
     skipped: BTreeMap<Skip, usize>,
     /// Mistakes too old to count before they happen again.
     old: usize,
@@ -219,6 +227,8 @@ struct Reader<'a> {
     inputs: &'a Inputs,
     scope: &'a Scope,
     since: i64,
+    trees: Trees,
+    deleted: HashSet<String>,
     places: HashMap<String, Place>,
     settings: HashMap<PathBuf, Option<Rc<Settings>>>,
     seen: HashSet<String>,
@@ -348,11 +358,20 @@ impl Reader<'_> {
         }
         let dir = Path::new(cwd);
         let place = match config::repo_root(dir) {
-            _ if !dir.is_absolute() || !dir.is_dir() => Place::Gone,
+            _ if !dir.is_absolute() => Place::Gone,
+            _ if !dir.is_dir() => match self.trees.found(dir) {
+                Some(found) => Place::Project {
+                    root: found.root,
+                    checkout: found.checkout,
+                    deleted: Some(found.from),
+                },
+                None => Place::Gone,
+            },
             None => Place::NoRepository,
             Some(checkout) => Place::Project {
                 root: proposals::resolved(&config::main_repo(&checkout)),
                 checkout,
+                deleted: None,
             },
         };
         self.places.insert(cwd.to_owned(), place.clone());
@@ -451,10 +470,21 @@ impl Reader<'_> {
             return Ok(false);
         }
         let ts = line.timestamp.parse::<Timestamp>()?.as_millisecond();
-        let (root, wanted) = match self.place(&line.cwd) {
-            Place::Project { root, .. } => {
+        let place = match self.place(&line.cwd) {
+            Place::Project {
+                deleted: Some(from),
+                ..
+            } if ts < from => Place::Gone,
+            place => place,
+        };
+        let (root, wanted, tree) = match place {
+            Place::Project {
+                root,
+                checkout,
+                deleted,
+            } => {
                 let wanted = self.in_scope(&root);
-                (root, wanted)
+                (root, wanted, deleted.map(|_| checkout))
             }
             _ if *self.scope != Scope::All || ts < self.since => return Ok(false),
             Place::Gone => return Ok(self.leave_out(Skip::Gone, &line)),
@@ -475,6 +505,9 @@ impl Reader<'_> {
         };
         if counts {
             let session = line.session_id.clone();
+            if tree.is_some() {
+                self.deleted.insert(session.clone());
+            }
             self.read.entry(root).or_default().insert(session);
         }
         if line.is_sidechain == Some(true) {
@@ -505,7 +538,7 @@ impl Reader<'_> {
                 "hook_event_name": "UserPromptSubmit",
                 "prompt": text,
             });
-            self.take(&payload, ts, None, &settings, counts)?;
+            self.take(&payload, ts, None, tree.as_deref(), &settings, counts)?;
             return Ok(wanted);
         }
         for answer in answers {
@@ -532,7 +565,7 @@ impl Reader<'_> {
             if failed {
                 payload["error"] = json!(text);
             }
-            self.take(&payload, ts, Some(id), &settings, counts)?;
+            self.take(&payload, ts, Some(id), tree.as_deref(), &settings, counts)?;
         }
         Ok(wanted)
     }
@@ -551,20 +584,26 @@ impl Reader<'_> {
         false
     }
 
-    /// Runs one hook payload through live capture's code and keeps what it would store.
+    /// Runs one hook payload through live capture's code and keeps what it would
+    /// store. `tree` is the deleted worktree it ran in.
+    #[allow(clippy::too_many_arguments)]
     fn take(
         &mut self,
         payload: &Value,
         ts: i64,
         call: Option<&str>,
+        tree: Option<&Path>,
         settings: &Settings,
         counts: bool,
     ) -> Result<()> {
         let payload = payload.to_string();
         let read = capture::read_event(Host::Claude, &payload, ts, &settings.provenance)?;
-        let Some((event, relayed_only)) = read else {
+        let Some((mut event, relayed_only)) = read else {
             return Ok(());
         };
+        if let Some(tree) = tree {
+            event.repo = Some(tree.display().to_string());
+        }
         let session = self.sessions.entry(event.session_id.clone()).or_default();
         let from = session.calls.len().saturating_sub(HISTORY_LIMIT);
         let past = Past {
@@ -621,10 +660,13 @@ impl Reader<'_> {
 pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64) -> Result<Found> {
     let folder = projects_dir(inputs)?;
     let (sessions, agents) = transcripts(&folder, since)?;
+    let trees = Trees::find(inputs, store, scope, sessions.iter().chain(&agents))?;
     let mut reader = Reader {
         inputs,
         scope,
         since,
+        trees,
+        deleted: HashSet::new(),
         places: HashMap::new(),
         settings: HashMap::new(),
         seen: HashSet::new(),
@@ -684,7 +726,7 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         .places
         .values()
         .filter_map(|place| match place {
-            Place::Project { root, checkout } if *root != proposals::resolved(checkout) => {
+            Place::Project { root, checkout, .. } if *root != proposals::resolved(checkout) => {
                 Some((checkout.clone(), root.clone()))
             }
             _ => None,
@@ -776,6 +818,7 @@ pub fn scan(inputs: &Inputs, store: &Store, scope: &Scope, since: i64, now: i64)
         since,
         folder,
         sessions: reader.read,
+        deleted: reader.deleted,
         skipped: reader.skipped,
         old,
         candidates,
@@ -841,6 +884,12 @@ pub fn preview(found: &Found, excerpts: bool) -> Result<String> {
             counted(sessions, "session", "sessions"),
             counted(found.sessions.len(), "project", "projects")
         ));
+        if !found.deleted.is_empty() {
+            lines.push(format!(
+                "  {} of them ran in a git worktree since deleted, read with its repository",
+                found.deleted.len()
+            ));
+        }
     }
     let own = |project: &Path| {
         let own = found.candidates.iter();
