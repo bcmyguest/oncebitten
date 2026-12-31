@@ -9,6 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use oncebitten::steer::SteerEvent;
+use oncebitten::store::Store;
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::support::{both, code, stdout, Repo};
@@ -266,6 +268,29 @@ fn a_dry_run_counts_what_it_found_and_stores_nothing() {
     }
     assert!(!said.contains("git stash"), "only counts: {said}");
     assert!(!past.store().exists());
+}
+
+#[test]
+fn a_dry_run_reads_an_older_store_and_leaves_it_as_it_is() {
+    let past = Past::new();
+    let project = past.repo.project();
+    past.write(&Session::new("s1", &project, 3).corrected(STASH, CORRECTION));
+    drop(Store::open(&past.store()).unwrap());
+    let old = Connection::open(past.store()).unwrap();
+    old.execute_batch(
+        "DROP TABLE worktrees; PRAGMA journal_mode = DELETE; PRAGMA user_version = 3;",
+    )
+    .unwrap();
+    drop(old);
+    let before = fs::read(past.store()).unwrap();
+
+    let said = past.learn(&["--dry-run"]);
+    assert!(said.contains("1 correction"), "{said}");
+    assert!(said.contains("dry run: nothing stored"), "{said}");
+    assert!(
+        before == fs::read(past.store()).unwrap(),
+        "the store changed"
+    );
 }
 
 #[test]
