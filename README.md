@@ -4,7 +4,7 @@
 
 <img src="https://raw.githubusercontent.com/bcmyguest/oncebitten/main/docs/media/refused.png" alt="You say it once: never use git push --force, use git push --force-with-lease. Later the agent runs git push --force origin main. oncebitten refuses the command and tells the agent the rule." width="800">
 
-oncebitten stops a coding agent from running a command you have ruled out. You say the rule once, in a sentence, and approve it. From then on the agent's own hook refuses the command before it runs.
+**Stop your coding agent from repeating the same mistakes.** State a rule once, or turn on [background learning](docs/install.md#background-learning) and oncebitten drafts rules from your corrections, reverts and repeated failures. You approve each one. From then on the agent's own hook refuses the command before it runs.
 
 It works with Claude Code, Codex, Cursor, Copilot, opencode and pi, and can also [refuse a push](#block-a-push) that adds code you ruled out.
 
